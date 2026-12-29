@@ -32,6 +32,9 @@
 //     InternalTDigestPercentileRanks,InternalMedianAbsoluteDeviation,HistogramUnionState,
 //     TDigestState}.java (writeTo, write), metrics/{AbstractInternalHDRPercentiles,
 //     InternalHDRPercentiles,InternalHDRPercentileRanks}.java (doWriteTo, encode)
+//   metrics/{TopHitsAggregationBuilder,InternalTopHits}.java (their stream forms)
+// and server/src/main/java/org/elasticsearch/common/lucene/Lucene.java
+//   (writeTopDocs, writeTotalHits, writeFieldDoc, writeScoreDoc)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (the stream
 //   forms of TimeUnitRounding, TimeIntervalRounding and OffsetRounding)
 // and server/src/main/java/org/elasticsearch/common/io/stream/DelayableWriteable.java
@@ -40,7 +43,8 @@
 // The aggregations of a search source a joined coordinating node sends
 // (the terms, histogram, date_histogram, range, date_range, filter,
 // filters, missing and global bucket aggregations and the min, max, sum, avg, value_count,
-// stats and extended_stats metrics, at any depth), and the aggregation
+// stats, extended_stats, cardinality, percentiles, percentile_ranks,
+// median_absolute_deviation and top_hits metrics, at any depth), and the aggregation
 // results this node answers with (InternalAggregation's named writeables).
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -49,8 +53,8 @@ use core_codec_lucene::hdr_histogram::DoubleHistogram;
 use core_codec_lucene::tdigest::TDigest;
 use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
-use crate::search::{not_supported, Query, Result};
-use crate::search_phases::DocValueFormat;
+use crate::search::{not_supported, FetchSource, FieldAndFormat, Query, Result, SearchHits, SortBuilder, StoredFields};
+use crate::search_phases::{write_sort_fields, DocValueFormat, MergeSortField, SortFieldValue};
 use crate::version::TransportVersion;
 
 /// ValueType's ids and preferred names
@@ -78,11 +82,11 @@ pub struct AggregationTree {
 
 impl AggregationTree {
     /// Builder(StreamInput), refusing pipeline aggregations
-    pub fn read(input: &mut StreamIn<'_>) -> Result<AggregationTree> {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<AggregationTree> {
         let n = input.read_vint()?;
         let mut aggs = Vec::new();
         for _ in 0..n.max(0) {
-            aggs.push(AggregationBuilder::read(input)?);
+            aggs.push(AggregationBuilder::read(input, version)?);
         }
         if input.read_vint()? > 0 {
             let name = input.read_string()?;
@@ -91,9 +95,9 @@ impl AggregationTree {
         Ok(AggregationTree { aggs })
     }
 
-    pub fn write(&self, out: &mut StreamOut) {
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         out.write_vint(self.aggs.len() as i32);
-        self.aggs.iter().for_each(|a| a.write(out));
+        self.aggs.iter().for_each(|a| a.write(out, version));
         // no pipeline aggregations
         out.write_vint(0);
     }
@@ -133,6 +137,93 @@ pub enum BuilderKind {
     /// median_absolute_deviation: its values source, compression and
     /// execution hint (a TDigestExecutionHint id)
     Mad { source: ValuesSource, compression: f64, hint: Option<i32> },
+    TopHits(Box<TopHitsBuilder>),
+}
+
+/// TopHitsAggregationBuilder: what the aggregation's sub-search fetches
+/// and how it orders a bucket's docs. Highlighting and script fields are
+/// refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopHitsBuilder {
+    pub explain: bool,
+    pub fetch_source: Option<FetchSource>,
+    pub docvalue_fields: Option<Vec<FieldAndFormat>>,
+    pub stored_fields: Option<StoredFields>,
+    pub from: i32,
+    pub size: i32,
+    /// none: the default order, by score
+    pub sorts: Option<Vec<SortBuilder>>,
+    pub track_scores: bool,
+    pub version: bool,
+    pub seq_no_primary_term: bool,
+    pub fetch_fields: Option<Vec<FieldAndFormat>>,
+}
+
+impl TopHitsBuilder {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<TopHitsBuilder> {
+        let explain = input.read_bool()?;
+        let fetch_source = if input.read_bool()? { Some(FetchSource::read(input, version)?) } else { None };
+        let docvalue_fields = FieldAndFormat::read_list(input)?;
+        let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
+        let from = input.read_vint()?;
+        if input.read_bool()? {
+            return not_supported("the highlight of a top_hits aggregation");
+        }
+        if input.read_bool()? {
+            return not_supported("the script fields of a top_hits aggregation");
+        }
+        let size = input.read_vint()?;
+        let sorts = if input.read_bool()? {
+            let n = input.read_vint()?;
+            Some((0..n.max(0)).map(|_| SortBuilder::read(input)).collect::<Result<Vec<_>>>()?)
+        } else {
+            None
+        };
+        let track_scores = input.read_bool()?;
+        let hit_version = input.read_bool()?;
+        let seq_no_primary_term = input.read_bool()?;
+        let fetch_fields = FieldAndFormat::read_list(input)?;
+        Ok(TopHitsBuilder {
+            explain,
+            fetch_source,
+            docvalue_fields,
+            stored_fields,
+            from,
+            size,
+            sorts,
+            track_scores,
+            version: hit_version,
+            seq_no_primary_term,
+            fetch_fields,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_bool(self.explain);
+        out.write_bool(self.fetch_source.is_some());
+        if let Some(f) = &self.fetch_source {
+            f.write(out, version);
+        }
+        FieldAndFormat::write_list(self.docvalue_fields.as_deref(), out);
+        out.write_bool(self.stored_fields.is_some());
+        if let Some(f) = &self.stored_fields {
+            f.write(out);
+        }
+        out.write_vint(self.from);
+        // no highlight, no script fields
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_vint(self.size);
+        out.write_bool(self.sorts.is_some());
+        if let Some(sorts) = &self.sorts {
+            out.write_vint(sorts.len() as i32);
+            sorts.iter().for_each(|s| s.write(out));
+        }
+        out.write_bool(self.track_scores);
+        out.write_bool(self.version);
+        out.write_bool(self.seq_no_primary_term);
+        FieldAndFormat::write_list(self.fetch_fields.as_deref(), out);
+    }
 }
 
 /// AbstractPercentilesAggregationBuilder: the percents (percentile ranks:
@@ -220,7 +311,7 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 14] = [
+const BUILDER_TYPES: [&str; 15] = [
     "terms",
     "extended_stats",
     "histogram",
@@ -235,6 +326,7 @@ const BUILDER_TYPES: [&str; 14] = [
     "percentiles",
     "percentile_ranks",
     "median_absolute_deviation",
+    "top_hits",
 ];
 
 impl BuilderKind {
@@ -254,6 +346,7 @@ impl BuilderKind {
             BuilderKind::Cardinality { .. } => "cardinality",
             BuilderKind::Percentiles(p) => p.type_name(),
             BuilderKind::Mad { .. } => "median_absolute_deviation",
+            BuilderKind::TopHits(_) => "top_hits",
         }
     }
 }
@@ -298,7 +391,7 @@ impl MetricType {
 
 impl AggregationBuilder {
     /// StreamInput.readNamedWriteable(AggregationBuilder.class)
-    fn read(input: &mut StreamIn<'_>) -> Result<AggregationBuilder> {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<AggregationBuilder> {
         let ty = input.read_string()?;
         let metric = MetricType::of(&ty);
         if metric.is_none() && !BUILDER_TYPES.contains(&ty.as_str()) {
@@ -306,7 +399,7 @@ impl AggregationBuilder {
         }
         // AbstractAggregationBuilder(StreamInput)
         let name = input.read_string()?;
-        let subs = AggregationTree::read(input)?;
+        let subs = AggregationTree::read(input, version)?;
         let metadata = input.read_generic()?;
         let kind = match (metric, ty.as_str()) {
             (Some(m), _) => {
@@ -338,15 +431,16 @@ impl AggregationBuilder {
                 let source = ValuesSource::read(input, false, "median_absolute_deviation")?;
                 BuilderKind::Mad { source, compression: input.read_double()?, hint: input.read_optional_vint()? }
             }
+            (None, "top_hits") => BuilderKind::TopHits(Box::new(TopHitsBuilder::read(input, version)?)),
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
     }
 
-    fn write(&self, out: &mut StreamOut) {
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         out.write_string(self.kind.type_name());
         out.write_string(&self.name);
-        self.subs.write(out);
+        self.subs.write(out, version);
         out.write_generic(&self.metadata);
         match &self.kind {
             BuilderKind::Terms(t) => t.write(out),
@@ -376,6 +470,7 @@ impl AggregationBuilder {
                 out.write_double(*compression);
                 out.write_optional_vint(*hint);
             }
+            BuilderKind::TopHits(t) => t.write(out, version),
         }
     }
 }
@@ -983,6 +1078,59 @@ pub enum InternalBody {
     /// InternalHDRPercentiles and InternalHDRPercentileRanks (`ranks`): the
     /// keys, the histogram (none: no value collected) and keyed
     Hdr { ranks: bool, format: DocValueFormat, keys: Vec<f64>, state: Option<HdrState>, keyed: bool },
+    TopHits(Box<TopHitsResult>),
+}
+
+/// InternalTopHits: the sub-search's from and size, its top docs and its
+/// hits
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopHitsResult {
+    pub from: i32,
+    pub size: i32,
+    pub top_docs: TopHitsDocs,
+    pub hits: SearchHits,
+}
+
+/// A TopDocsAndMaxScore as Lucene.writeTopDocs writes it: the total hits
+/// (a lower bound or exact), the maximum score (NaN for none), the merged
+/// sort fields of sorted top docs (TopFieldDocs) and the docs
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopHitsDocs {
+    pub total: i64,
+    pub lower_bound: bool,
+    pub max_score: f32,
+    pub sort_fields: Option<Vec<MergeSortField>>,
+    pub docs: Vec<TopHitsDoc>,
+}
+
+/// A ScoreDoc, or with sort values a FieldDoc: the doc (its shard's),
+/// its score and its values
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopHitsDoc {
+    pub doc: i32,
+    pub score: f32,
+    pub fields: Vec<SortFieldValue>,
+}
+
+impl TopHitsDocs {
+    fn write(&self, out: &mut StreamOut) {
+        out.write_byte(u8::from(self.sort_fields.is_some()));
+        out.write_vlong(self.total);
+        out.write_vint(self.lower_bound as i32);
+        out.write_float(self.max_score);
+        if let Some(fields) = &self.sort_fields {
+            write_sort_fields(fields, out);
+        }
+        out.write_vint(self.docs.len() as i32);
+        for d in &self.docs {
+            if self.sort_fields.is_some() {
+                out.write_vint(d.fields.len() as i32);
+                d.fields.iter().for_each(|v| v.write(out));
+            }
+            out.write_vint(d.doc);
+            out.write_float(d.score);
+        }
+    }
 }
 
 /// An hdr result's DoubleHistogram, live (a data node merges the histograms
@@ -1290,16 +1438,17 @@ impl InternalAggregation {
             InternalBody::Mad { .. } => "median_absolute_deviation",
             InternalBody::Hdr { ranks: false, .. } => "hdr_percentiles",
             InternalBody::Hdr { ranks: true, .. } => "hdr_percentile_ranks",
+            InternalBody::TopHits(_) => "top_hits",
         }
     }
 
     /// StreamOutput.writeNamedWriteable
-    fn write(&self, out: &mut StreamOut) {
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         out.write_string(self.writeable_name());
         out.write_string(&self.name);
         out.write_generic(&self.metadata);
         match &self.body {
-            InternalBody::Terms(t) => t.write(out),
+            InternalBody::Terms(t) => t.write(out, version),
             InternalBody::Min { format, value, .. } | InternalBody::Max { format, value, .. } | InternalBody::Sum { format, value } => {
                 format.write(out);
                 out.write_double(*value);
@@ -1335,7 +1484,7 @@ impl InternalAggregation {
                     out.write_double(e.offset);
                     out.write_double(e.min_bound);
                     out.write_double(e.max_bound);
-                    write_aggregations(&e.aggs, out);
+                    write_aggregations(&e.aggs, out, version);
                 }
                 h.format.write(out);
                 out.write_bool(h.keyed);
@@ -1343,7 +1492,7 @@ impl InternalAggregation {
                 for b in &h.buckets {
                     out.write_double(b.key);
                     out.write_vlong(b.doc_count);
-                    write_aggregations(&b.aggs, out);
+                    write_aggregations(&b.aggs, out, version);
                 }
             }
             InternalBody::DateHistogram(h) => {
@@ -1352,7 +1501,7 @@ impl InternalAggregation {
                 if h.min_doc_count == 0 {
                     let e = h.empty.as_ref().expect("a date histogram of min_doc_count 0 has its empty bucket info");
                     e.rounding.write(out);
-                    write_aggregations(&e.aggs, out);
+                    write_aggregations(&e.aggs, out, version);
                     LongBounds::write_optional(e.bounds.as_ref(), out);
                 }
                 out.write_long(h.offset);
@@ -1363,12 +1512,12 @@ impl InternalAggregation {
                 for b in &h.buckets {
                     out.write_long(b.key);
                     out.write_vlong(b.doc_count);
-                    write_aggregations(&b.aggs, out);
+                    write_aggregations(&b.aggs, out, version);
                 }
             }
             InternalBody::Single { doc_count, aggs, .. } => {
                 out.write_vlong(*doc_count);
-                write_aggregations(aggs, out);
+                write_aggregations(aggs, out, version);
             }
             InternalBody::Filters { keyed, keyed_bucket, buckets } => {
                 out.write_bool(*keyed);
@@ -1377,7 +1526,7 @@ impl InternalAggregation {
                 for b in buckets {
                     out.write_optional_string(b.key.as_deref());
                     out.write_vlong(b.doc_count);
-                    write_aggregations(&b.aggs, out);
+                    write_aggregations(&b.aggs, out, version);
                 }
             }
             InternalBody::Range { format, keyed, buckets, .. } => {
@@ -1392,7 +1541,7 @@ impl InternalAggregation {
                     out.write_double(b.to);
                     write_optional_double(Some(b.to), out);
                     out.write_vlong(b.doc_count);
-                    write_aggregations(&b.aggs, out);
+                    write_aggregations(&b.aggs, out, version);
                 }
             }
             InternalBody::Cardinality { format, counts } => {
@@ -1452,12 +1601,18 @@ impl InternalAggregation {
                 }
                 out.write_bool(*keyed);
             }
+            InternalBody::TopHits(t) => {
+                out.write_vint(t.from);
+                out.write_vint(t.size);
+                t.top_docs.write(out);
+                t.hits.write(out, version);
+            }
         }
     }
 }
 
 impl InternalTerms {
-    fn write(&self, out: &mut StreamOut) {
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         self.reduce_order.write(out);
         self.order.write(out);
         write_size(self.required_size, out);
@@ -1480,7 +1635,7 @@ impl InternalTerms {
             if m.show_term_doc_count_error {
                 out.write_long(b.doc_count_error);
             }
-            write_aggregations(&b.aggs, out);
+            write_aggregations(&b.aggs, out, version);
             match &b.key {
                 TermKey::Bytes(t) => out.write_byte_array(t),
                 TermKey::Long(v) => out.write_long(*v),
@@ -1491,9 +1646,9 @@ impl InternalTerms {
 }
 
 /// InternalAggregations.writeTo: the results as named writeables
-pub fn write_aggregations(aggs: &[InternalAggregation], out: &mut StreamOut) {
+pub fn write_aggregations(aggs: &[InternalAggregation], out: &mut StreamOut, version: TransportVersion) {
     out.write_vint(aggs.len() as i32);
-    aggs.iter().for_each(|a| a.write(out));
+    aggs.iter().for_each(|a| a.write(out, version));
 }
 
 /// A node's partially reduced aggregations as its merge result carries
@@ -1508,7 +1663,7 @@ pub fn write_delayable_aggregations(aggs: &[InternalAggregation], out: &mut Stre
         return not_supported("aggregations for a node of an older transport version");
     }
     let mut plain = StreamOut::new();
-    write_aggregations(aggs, &mut plain);
+    write_aggregations(aggs, &mut plain, version);
     let plain = plain.into_bytes();
     let compressed = crate::compression::compress_deflate(&plain);
     out.write_int(compressed.len() as i32);
@@ -1524,10 +1679,10 @@ mod tests {
 
     fn round_trip(tree: &AggregationTree) -> AggregationTree {
         let mut out = StreamOut::new();
-        tree.write(&mut out);
+        tree.write(&mut out, TransportVersion::current());
         let bytes = out.into_bytes();
         let mut input = StreamIn::new(&bytes);
-        let read = AggregationTree::read(&mut input).expect("reads");
+        let read = AggregationTree::read(&mut input, TransportVersion::current()).expect("reads");
         assert_eq!(input.remaining(), 0);
         read
     }
@@ -1676,6 +1831,28 @@ mod tests {
                 ),
                 leaf("mad", BuilderKind::Mad { source: source("d", None), compression: 1000.0, hint: None }),
                 leaf(
+                    "top",
+                    BuilderKind::TopHits(Box::new(TopHitsBuilder {
+                        explain: false,
+                        fetch_source: Some(FetchSource {
+                            fetch_source: true,
+                            exclude_vectors: None,
+                            exclude_inference_fields: None,
+                            includes: vec!["a*".into()],
+                            excludes: Vec::new(),
+                        }),
+                        docvalue_fields: Some(vec![FieldAndFormat { field: "n".into(), format: Some("0.0".into()), include_unmapped: None }]),
+                        stored_fields: Some(StoredFields { fetch_fields: true, field_names: vec!["s".into()] }),
+                        from: 1,
+                        size: 2,
+                        sorts: Some(vec![SortBuilder::Score { order: crate::search::SortOrder::Asc }]),
+                        track_scores: true,
+                        version: true,
+                        seq_no_primary_term: false,
+                        fetch_fields: None,
+                    })),
+                ),
+                leaf(
                     "r",
                     BuilderKind::Range(Box::new(RangeBuilder {
                         date: true,
@@ -1701,16 +1878,16 @@ mod tests {
     fn other_aggregations_and_pipelines_are_refused_by_name() {
         let mut out = StreamOut::new();
         out.write_vint(1);
-        out.write_string("top_hits");
+        out.write_string("scripted_metric");
         let bytes = out.into_bytes();
-        let e = AggregationTree::read(&mut StreamIn::new(&bytes)).unwrap_err();
-        assert_eq!(e.to_string(), "the [top_hits] aggregation over the transport protocol is not supported yet");
+        let e = AggregationTree::read(&mut StreamIn::new(&bytes), TransportVersion::current()).unwrap_err();
+        assert_eq!(e.to_string(), "the [scripted_metric] aggregation over the transport protocol is not supported yet");
         let mut out = StreamOut::new();
         out.write_vint(0);
         out.write_vint(1);
         out.write_string("max_bucket");
         let bytes = out.into_bytes();
-        let e = AggregationTree::read(&mut StreamIn::new(&bytes)).unwrap_err();
+        let e = AggregationTree::read(&mut StreamIn::new(&bytes), TransportVersion::current()).unwrap_err();
         assert_eq!(e.to_string(), "the [max_bucket] pipeline aggregation over the transport protocol is not supported yet");
     }
 
@@ -1756,7 +1933,7 @@ mod tests {
 
     fn written(aggs: &[InternalAggregation]) -> Vec<u8> {
         let mut out = StreamOut::new();
-        write_aggregations(aggs, &mut out);
+        write_aggregations(aggs, &mut out, TransportVersion::current());
         out.into_bytes()
     }
 
@@ -1787,6 +1964,76 @@ mod tests {
             vec![("k0", 7, 0), ("k1", 13, 0), ("k2", 14, 0), ("k4", 14, 0)],
         );
         assert_eq!(written(&[max, terms]), include_bytes!("../testdata/aggregations_meta.bin").to_vec());
+    }
+
+    #[test]
+    fn top_hits_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of three shards' top_hits: by score with
+        // `stored_fields: _none_`, and sorted by a keyword with `_source:
+        // false` (captured from Elasticsearch)
+        use crate::search::{SearchHit, ShardTarget, NO_RANK, UNASSIGNED_PRIMARY_TERM, UNASSIGNED_SEQ_NO};
+        use crate::search_phases::{LuceneSortType, SortMissing};
+        let hit = |id: Option<&str>, score: f32, sort: Vec<SortFieldValue>, raw: Vec<SortFieldValue>| SearchHit {
+            score,
+            rank: NO_RANK,
+            id: id.map(str::to_string),
+            version: -1,
+            seq_no: UNASSIGNED_SEQ_NO,
+            primary_term: UNASSIGNED_PRIMARY_TERM,
+            source: None,
+            document_fields: Vec::new(),
+            meta_fields: Vec::new(),
+            matched_queries: Vec::new(),
+            shard: Some(ShardTarget {
+                node_id: Some("byG_M92BRnqPT--YxPiArw".into()),
+                index: "zz-g".into(),
+                index_uuid: "3EXP59oXSIqCcJUbh1_UkA".into(),
+                shard: 0,
+                cluster_alias: None,
+            }),
+            sort_formatted: sort,
+            sort_raw: raw,
+        };
+        let top_hits = |top_docs: TopHitsDocs, size: i32, hits: Vec<SearchHit>| InternalAggregation {
+            name: "h".into(),
+            metadata: Generic::Null,
+            body: InternalBody::TopHits(Box::new(TopHitsResult {
+                from: 0,
+                size,
+                hits: SearchHits { total: Some((48, false)), max_score: top_docs.max_score, hits },
+                top_docs,
+            })),
+        };
+        let by_score = top_hits(
+            TopHitsDocs {
+                total: 48,
+                lower_bound: false,
+                max_score: 1.0,
+                sort_fields: None,
+                docs: (0..2).map(|doc| TopHitsDoc { doc, score: 1.0, fields: Vec::new() }).collect(),
+            },
+            2,
+            vec![hit(None, 1.0, Vec::new(), Vec::new()), hit(None, 1.0, Vec::new(), Vec::new())],
+        );
+        assert_eq!(written(&[by_score]), include_bytes!("../testdata/aggregations_top_hits.bin").to_vec());
+        let k0 = || SortFieldValue::BytesRef(b"k0".to_vec());
+        let sorted = top_hits(
+            TopHitsDocs {
+                total: 48,
+                lower_bound: false,
+                max_score: f32::NAN,
+                sort_fields: Some(vec![MergeSortField {
+                    field: Some("k".into()),
+                    ty: LuceneSortType::String,
+                    missing: SortMissing::StringLast,
+                    reverse: false,
+                }]),
+                docs: [0, 5, 10, 12].into_iter().map(|doc| TopHitsDoc { doc, score: f32::NAN, fields: vec![k0()] }).collect(),
+            },
+            4,
+            ["0", "7", "21", "28"].into_iter().map(|id| hit(Some(id), f32::NAN, vec![SortFieldValue::String("k0".into())], vec![k0()])).collect(),
+        );
+        assert_eq!(written(&[sorted]), include_bytes!("../testdata/aggregations_top_hits_sorted.bin").to_vec());
     }
 
     #[test]
@@ -1906,7 +2153,7 @@ mod tests {
         assert_eq!(input.read_vlong().unwrap(), size);
         let plain = crate::compression::decompress(input.read_bytes(len).unwrap()).expect("inflates");
         let mut expected = StreamOut::new();
-        write_aggregations(&aggs, &mut expected);
+        write_aggregations(&aggs, &mut expected, TransportVersion::current());
         assert_eq!(plain, expected.into_bytes());
         assert_eq!(plain.len() as i64, size);
     }

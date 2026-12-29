@@ -2460,6 +2460,20 @@ pub struct WireSorted {
 }
 
 impl SortValue {
+    /// A FieldDoc's value as Lucene.readSortValue reads it
+    pub fn from_wire(v: &es_transport::search_phases::SortFieldValue) -> Result<SortValue, EsException> {
+        use es_transport::search_phases::SortFieldValue as W;
+        Ok(match v {
+            W::Int(i) => SortValue::Int(*i),
+            W::Long(l) => SortValue::Long(*l),
+            W::Float(f) => SortValue::Float(*f),
+            W::Double(d) => SortValue::Double(*d),
+            W::BytesRef(b) => SortValue::Bytes(Some(b.clone())),
+            W::Null => SortValue::Bytes(None),
+            other => return Err(EsException::internal(format!("a sort value of a field doc: {other:?}"))),
+        })
+    }
+
     /// The value as Lucene.writeSortValue writes it
     pub fn wire(&self) -> es_transport::search_phases::SortFieldValue {
         use es_transport::search_phases::SortFieldValue as W;
@@ -2885,27 +2899,101 @@ pub fn merge(sorts: &[&ShardSort], hits: Vec<Vec<SortedHit>>, from: usize, size:
 /// TopDocs.merge's order over every shard hit (the comparators of the
 /// first shard with hits, then the shard, then the doc): what
 /// TopFieldGroups.merge walks for a collapse.
-pub fn merge_all(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>) -> Result<Vec<(usize, SortedHit)>, EsException> {
+pub fn merge_all(sorts: &[&ShardSort], hits: Vec<Vec<SortedHit>>) -> Result<Vec<(usize, SortedHit)>, EsException> {
+    let entries: Vec<Vec<MergeEntry>> = sorts
+        .iter()
+        .map(|s| s.fields.iter().map(|f| MergeEntry { ty: f.ty, reverse: f.reverse, missing_last: f.missing_last, name: f.name_text() }).collect())
+        .collect();
+    Ok(merge_entries(&entries, hits)?.1)
+}
+
+/// A shard's sort entry as the merge checks and compares it
+struct MergeEntry<'a> {
+    ty: SortType,
+    reverse: bool,
+    missing_last: bool,
+    /// SortField.getField(), "null" for none
+    name: &'a str,
+}
+
+/// TopDocs.merge over shards' sorted top docs as a data node's reduce
+/// gets them, each shard's sort by its merged sort fields
+/// (InternalTopHits' reducer): the fields the docs merged by (the first
+/// shard with docs', their types as SortFieldValidation rewrote them;
+/// the first shard's without docs) and each doc of the window, with its
+/// shard and its values as rewritten.
+pub fn merge_wire(
+    shard_fields: &[Vec<es_transport::search_phases::MergeSortField>],
+    hits: Vec<Vec<SortedHit>>,
+    from: usize,
+    size: usize,
+) -> Result<(Vec<es_transport::search_phases::MergeSortField>, Vec<(usize, SortedHit)>), EsException> {
+    use es_transport::search_phases::{LuceneSortType as T, MergeSortField, SortMissing};
+    let first = (0..hits.len()).find(|&s| !hits[s].is_empty());
+    let entries: Vec<Vec<MergeEntry>> = shard_fields
+        .iter()
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|f| MergeEntry {
+                    ty: match f.ty {
+                        T::Score => SortType::Score,
+                        T::Doc => SortType::Doc,
+                        T::String => SortType::String,
+                        T::Int => SortType::Int,
+                        T::Float => SortType::Float,
+                        T::Long => SortType::Long,
+                        T::Double => SortType::Double,
+                    },
+                    reverse: f.reverse,
+                    missing_last: f.missing == SortMissing::StringLast,
+                    name: f.field.as_deref().unwrap_or("null"),
+                })
+                .collect()
+        })
+        .collect();
+    let (fields, merged) = merge_entries(&entries, hits)?;
+    let out = match first {
+        Some(first) => shard_fields[first]
+            .iter()
+            .zip(&fields)
+            .map(|(f, m)| {
+                let ty = match m.ty {
+                    SortType::Int => T::Int,
+                    SortType::Long => T::Long,
+                    SortType::Double => T::Double,
+                    _ => f.ty,
+                };
+                MergeSortField { ty, ..f.clone() }
+            })
+            .collect(),
+        None => shard_fields.first().cloned().unwrap_or_default(),
+    };
+    Ok((out, merged.into_iter().skip(from).take(size).collect()))
+}
+
+fn merge_entries(entries: &[Vec<MergeEntry>], mut hits: Vec<Vec<SortedHit>>) -> Result<(Vec<MergeField>, Vec<(usize, SortedHit)>), EsException> {
     let non_empty: Vec<usize> = (0..hits.len()).filter(|&s| !hits[s].is_empty()).collect();
     let Some(&first) = non_empty.first() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    let mut fields = sorts[first].merge_fields();
+    let mut fields: Vec<MergeField> =
+        entries[first].iter().map(|f| MergeField { ty: f.ty, reverse: f.reverse, missing_last: f.missing_last }).collect();
     // SortFieldValidation: a CUSTOM type ends the check, with nothing
     // rewritten
-    let custom = |s: usize| sorts[s].fields.iter().any(|f| f.ty == SortType::Custom);
+    let custom = |s: usize| entries[s].iter().any(|f| f.ty == SortType::Custom);
     let first_custom = custom(first);
     let custom_shard = non_empty[1..].iter().position(|&s| {
-        sorts[s].fields.iter().zip(&sorts[first].fields).any(|(f, a)| f.ty != a.ty && f.ty == SortType::Custom)
+        entries[s].iter().zip(&entries[first]).any(|(f, a)| f.ty != a.ty && f.ty == SortType::Custom)
     });
     if hits.len() >= 2 && !first_custom {
         let checked = &non_empty[1..custom_shard.map_or(non_empty.len(), |c| c + 1)];
-        let first_types: Vec<SortType> = sorts[first].fields.iter().map(|f| f.ty).collect();
+        let first_types: Vec<SortType> = entries[first].iter().map(|f| f.ty).collect();
         let mut floating: Vec<usize> = (0..first_types.len()).filter(|&i| first_types[i].is_floating()).collect();
         let mut int_and_long: Vec<usize> = Vec::new();
         let mut mixed_numeric: Vec<usize> = Vec::new();
         'shards: for &s in checked {
-            for (i, f) in sorts[s].fields.iter().enumerate() {
+            for (i, f) in entries[s].iter().enumerate() {
                 let (a, b) = (first_types[i], f.ty);
                 if a == b {
                     continue;
@@ -2931,7 +3019,7 @@ pub fn merge_all(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>) -> Result<
                 } else {
                     return Err(EsException::illegal_argument(format!(
                         "Can't sort on field [{}]; the field has incompatible sort types: [{}] and [{}] across shards!",
-                        f.name_text(),
+                        f.name,
                         a.name(),
                         b.name()
                     )));
@@ -2942,7 +3030,7 @@ pub fn merge_all(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>) -> Result<
         for &i in &int_and_long {
             // rewriteSortAndResultsToLong
             for &s in &non_empty {
-                if sorts[s].fields[i].ty == SortType::Int {
+                if entries[s][i].ty == SortType::Int {
                     for h in &mut hits[s] {
                         if let SortValue::Int(v) = h.values[i] {
                             h.values[i] = SortValue::Long(v as i64);
@@ -2971,7 +3059,7 @@ pub fn merge_all(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>) -> Result<
     let mut all: Vec<(usize, SortedHit)> =
         hits.into_iter().enumerate().flat_map(|(s, shard_hits)| shard_hits.into_iter().map(move |h| (s, h))).collect();
     all.sort_by(|(sa, a), (sb, b)| compare_all(&fields, &a.values, &b.values).then(sa.cmp(sb)).then(a.doc.cmp(&b.doc)));
-    Ok(all)
+    Ok((fields, all))
 }
 
 /// A float in a JSON response: non-finite values as strings.

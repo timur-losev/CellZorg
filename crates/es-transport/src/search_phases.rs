@@ -500,7 +500,7 @@ pub struct MergeSortField {
 
 impl MergeSortField {
     /// Lucene.writeSortField
-    fn write(&self, out: &mut StreamOut) {
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         out.write_optional_string(self.field.as_deref());
         out.write_vint(self.ty as i32);
         match self.missing {
@@ -516,27 +516,60 @@ impl MergeSortField {
     }
 }
 
-fn write_sort_fields(fields: &[MergeSortField], out: &mut StreamOut) {
+pub(crate) fn write_sort_fields(fields: &[MergeSortField], out: &mut StreamOut) {
     out.write_vint(fields.len() as i32);
     fields.iter().for_each(|f| f.write(out));
 }
 
 /// A FieldDoc's value for one sort entry (Lucene.writeSortValue): the
-/// Java classes a comparator gives
+/// Java classes a comparator gives, and those a DocValueFormat formats
+/// a value as (a String, a Boolean, a BigInteger)
 #[derive(Debug, Clone, PartialEq)]
 pub enum SortFieldValue {
     Null,
+    String(String),
     Int(i32),
     Long(i64),
     Float(f32),
     Double(f64),
+    Bool(bool),
     BytesRef(Vec<u8>),
+    /// a BigInteger, by its decimal digits
+    BigInteger(String),
 }
 
 impl SortFieldValue {
-    fn write(&self, out: &mut StreamOut) {
+    /// Lucene.readSortValue
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<SortFieldValue> {
+        Ok(match input.read_byte()? {
+            0 => SortFieldValue::Null,
+            1 => SortFieldValue::String(input.read_string()?),
+            2 => SortFieldValue::Int(input.read_int()?),
+            3 => SortFieldValue::Long(input.read_long()?),
+            4 => SortFieldValue::Float(input.read_float()?),
+            5 => SortFieldValue::Double(input.read_double()?),
+            8 => SortFieldValue::Bool(input.read_bool()?),
+            9 => SortFieldValue::BytesRef(input.read_byte_array()?),
+            10 => SortFieldValue::BigInteger(input.read_string()?),
+            other => return crate::search::not_supported(format!("a sort value of type [{other}]")),
+        })
+    }
+
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         match self {
             SortFieldValue::Null => out.write_byte(0),
+            SortFieldValue::String(s) => {
+                out.write_byte(1);
+                out.write_string(s);
+            }
+            SortFieldValue::Bool(b) => {
+                out.write_byte(8);
+                out.write_bool(*b);
+            }
+            SortFieldValue::BigInteger(digits) => {
+                out.write_byte(10);
+                out.write_string(digits);
+            }
             SortFieldValue::Int(i) => {
                 out.write_byte(2);
                 out.write_int(*i);
@@ -1104,6 +1137,8 @@ mod tests {
             meta_fields: Vec::new(),
             matched_queries: Vec::new(),
             shard: None,
+            sort_formatted: Vec::new(),
+            sort_raw: Vec::new(),
         }
     }
 

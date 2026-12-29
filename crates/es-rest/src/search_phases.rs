@@ -335,7 +335,17 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     let crate::remote_search::ShardRun { response, sorted, aggs } =
         crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
-        (Some(tree), Some(aggs)) => Some(crate::aggs::wire::shard_results(tree, &aggs)?),
+        (Some(tree), Some(aggs)) => {
+            // SearchShardTarget of the shard's top hits
+            let target = es_transport::search::ShardTarget {
+                node_id: Some(node.local.id.clone()),
+                index: shard.shard_id.index.clone(),
+                index_uuid: shard.shard_id.index_uuid.clone(),
+                shard: shard.shard_id.shard,
+                cluster_alias: r.search.local_cluster_alias.clone(),
+            };
+            Some(crate::aggs::wire::shard_results(tree, &aggs, &target)?)
+        }
         _ => None,
     };
     if let Some(w) = &sorted {

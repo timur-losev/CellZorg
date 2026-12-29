@@ -2254,12 +2254,20 @@ fn nested_values(path: &str, fetcher: &FieldFetcher, source: &Value, hit: &HitDa
 /// SearchHit.toInnerXContent's `fields` and `ignored_field_values`, each
 /// present when a field has such values (a leading comma before each).
 pub(crate) fn render(fields: &[DocumentField], out: &mut String) {
+    render_keeping(fields, out, false)
+}
+
+/// `render`, with `keep_empty` the fields without values kept in
+/// `fields` (as `[]`), for a node that reads them back as SearchHit holds
+/// them
+pub(crate) fn render_keeping(fields: &[DocumentField], out: &mut String, keep_empty: bool) {
     let section = |out: &mut String, key: &str, pick: &dyn Fn(&DocumentField) -> Vec<String>| {
         let parts: Vec<String> = fields
             .iter()
             .filter_map(|f| {
                 let values = pick(f);
-                (!values.is_empty()).then(|| format!("{}:[{}]", string(&f.name), values.join(",")))
+                let keep = !values.is_empty() || (keep_empty && key == "fields" && f.ignored.is_empty());
+                keep.then(|| format!("{}:[{}]", string(&f.name), values.join(",")))
             })
             .collect();
         if !parts.is_empty() {

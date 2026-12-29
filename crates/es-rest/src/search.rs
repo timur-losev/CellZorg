@@ -3291,6 +3291,7 @@ impl Node {
                     node_id: &self.local.id,
                     total_as_int: total_hits_as_int,
                     profiling: translated.profile,
+                    empty_fields: outer_params.shard_targets,
                 };
                 top_hits_profile = Some(cx.fetch(&mut reader, specs, shard_aggs)?);
             }
@@ -3705,6 +3706,7 @@ impl Node {
                         .shard_targets
                         .then(|| (crate::explain::shard_id(&targets[shards[i].1].name, shards[i].0), self.local.id.as_str())),
                     serialized,
+                    empty_fields: outer_params.shard_targets,
                 };
                 let highlight = highlight?.map(|(p, q)| (p, q, cache));
                 let result = &mut results[i];
@@ -4656,6 +4658,8 @@ struct TopHitsShard<'a> {
     total_as_int: bool,
     /// FetchProfiler: each bucket's fetch profiled
     profiling: bool,
+    /// the hits go to a node over the transport protocol (HitExtras)
+    empty_fields: bool,
 }
 
 /// A top_hits aggregation's sub-search on a target
@@ -4801,6 +4805,7 @@ impl TopHitsShard<'_> {
                     explanation: explanation.as_ref(),
                     target: None,
                     serialized: false,
+                    empty_fields: self.empty_fields,
                 };
                 let json = match nested_identity(reader, self.shard, doc, &translated.nested_parents, &mut inner_state)? {
                     // FetchPhase.prepareNestedHitContext: a nested doc of the
@@ -4973,6 +4978,10 @@ struct HitExtras<'a> {
     target: Option<(String, &'a str)>,
     /// the hit reaches the response serialized (a fetch phase of its own)
     serialized: bool,
+    /// the hit goes to a node over the transport protocol: its `fields`
+    /// keep the fields without values (a doc value field the doc lacks,
+    /// which SearchHit holds and writes, its response skips)
+    empty_fields: bool,
 }
 
 /// MatchedQueriesPhase.process, then SearchHit's `matched_queries`: the
@@ -5697,7 +5706,8 @@ fn fetch_hit(
         None => Vec::new(),
     };
     if !early.is_empty() || !fetched.is_empty() {
-        crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, extra.serialized), &mut one);
+        let fields = crate::fetch_doc_fields::hit_fields(early, fetched, extra.serialized);
+        crate::fetch_fields::render_keeping(&fields, &mut one, extra.empty_fields);
     }
     // HighlightPhase, then PercolatorHighlightSubFetchPhase, which puts the
     // percolated documents' fields into the same map
@@ -6014,6 +6024,7 @@ fn render_join_inner_hits(
                 explanation: None,
                 target: None,
                 serialized: cx.serialized,
+                empty_fields: false,
             };
         let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, &mut cache));
         match fetch_hit(reader, &mut stored, shard, doc, Some(score), extra, index, &plan.fetch, highlight, (&inner, state)) {

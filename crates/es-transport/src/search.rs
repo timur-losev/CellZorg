@@ -288,7 +288,7 @@ impl FieldAndFormat {
         out.write_optional_bool(self.include_unmapped);
     }
 
-    fn read_list(input: &mut StreamIn<'_>) -> Result<Option<Vec<FieldAndFormat>>> {
+    pub(crate) fn read_list(input: &mut StreamIn<'_>) -> Result<Option<Vec<FieldAndFormat>>> {
         if !input.read_bool()? {
             return Ok(None);
         }
@@ -296,7 +296,7 @@ impl FieldAndFormat {
         (0..n.max(0)).map(|_| FieldAndFormat::read(input)).collect::<Result<Vec<_>>>().map(Some)
     }
 
-    fn write_list(list: Option<&[FieldAndFormat]>, out: &mut StreamOut) {
+    pub(crate) fn write_list(list: Option<&[FieldAndFormat]>, out: &mut StreamOut) {
         match list {
             Some(list) => {
                 out.write_bool(true);
@@ -360,7 +360,7 @@ pub struct StoredFields {
 }
 
 impl StoredFields {
-    fn read(input: &mut StreamIn<'_>) -> Result<StoredFields> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<StoredFields> {
         let fetch_fields = input.read_bool()?;
         let mut field_names = Vec::new();
         if fetch_fields {
@@ -381,7 +381,7 @@ impl StoredFields {
         Ok(StoredFields { fetch_fields, field_names })
     }
 
-    fn write(&self, out: &mut StreamOut) {
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         out.write_bool(self.fetch_fields);
         if self.fetch_fields {
             out.write_generic(&Generic::List(self.field_names.iter().map(|s| Generic::String(s.clone())).collect()));
@@ -750,7 +750,7 @@ pub enum SortBuilder {
 
 impl SortBuilder {
     /// StreamInput.readNamedWriteable(SortBuilder.class)
-    fn read(input: &mut StreamIn<'_>) -> Result<SortBuilder> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<SortBuilder> {
         let name = input.read_string()?;
         match name.as_str() {
             "field_sort" => {
@@ -772,7 +772,7 @@ impl SortBuilder {
     }
 
     /// StreamOutput.writeNamedWriteable
-    fn write(&self, out: &mut StreamOut) {
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         match self {
             SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format } => {
                 out.write_string("field_sort");
@@ -841,7 +841,7 @@ impl SearchSource {
     /// SearchSourceBuilder(StreamInput), refusing the parts not handled
     pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchSource> {
         let aggregations =
-            if input.read_bool()? { Some(crate::aggregations::AggregationTree::read(input)?) } else { None };
+            if input.read_bool()? { Some(crate::aggregations::AggregationTree::read(input, version)?) } else { None };
         let explain = input.read_optional_bool()?;
         let fetch_source = if input.read_bool()? { Some(FetchSource::read(input, version)?) } else { None };
         let docvalue_fields = FieldAndFormat::read_list(input)?;
@@ -950,7 +950,7 @@ impl SearchSource {
         match &self.aggregations {
             Some(a) => {
                 out.write_bool(true);
-                a.write(out);
+                a.write(out, version);
             }
             None => out.write_bool(false),
         }
@@ -1364,6 +1364,10 @@ pub struct SearchHit {
     /// the matched queries' names and scores (NaN unscored), in order
     pub matched_queries: Vec<(String, f32)>,
     pub shard: Option<ShardTarget>,
+    /// SearchSortValues: the formatted values and the raw ones (both
+    /// empty without a sort)
+    pub sort_formatted: Vec<crate::search_phases::SortFieldValue>,
+    pub sort_raw: Vec<crate::search_phases::SortFieldValue>,
 }
 
 impl SearchHit {
@@ -1395,9 +1399,12 @@ impl SearchHit {
             return not_supported("the highlight of a hit");
         }
         // SearchSortValues: the formatted and the raw values
-        if input.read_vint()? != 0 || input.read_vint()? != 0 {
-            return not_supported("the sort values of a hit");
-        }
+        let read_values = |input: &mut StreamIn<'_>| -> Result<Vec<crate::search_phases::SortFieldValue>> {
+            let n = input.read_vint()?;
+            (0..n.max(0)).map(|_| crate::search_phases::SortFieldValue::read(input)).collect()
+        };
+        let sort_formatted = read_values(input)?;
+        let sort_raw = read_values(input)?;
         let n = input.read_vint()?;
         let mut matched_queries = Vec::new();
         for _ in 0..n.max(0) {
@@ -1420,6 +1427,8 @@ impl SearchHit {
             meta_fields,
             matched_queries,
             shard,
+            sort_formatted,
+            sort_raw,
         })
     }
 
@@ -1440,10 +1449,12 @@ impl SearchHit {
         out.write_bool(false);
         write_document_fields(&self.document_fields, out, version);
         write_document_fields(&self.meta_fields, out, version);
-        // no highlight fields, no sort values
+        // no highlight fields
         out.write_vint(0);
-        out.write_vint(0);
-        out.write_vint(0);
+        for values in [&self.sort_formatted, &self.sort_raw] {
+            out.write_vint(values.len() as i32);
+            values.iter().for_each(|v| v.write(out));
+        }
         out.write_vint(self.matched_queries.len() as i32);
         for (name, score) in &self.matched_queries {
             out.write_string(name);

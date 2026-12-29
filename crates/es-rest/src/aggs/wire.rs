@@ -45,7 +45,12 @@
 //   bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/filter/FiltersAggregator.java (the buckets' keys),
 //     bucket/BucketReducer.java, bucket/FixedMultiBucketAggregatorsReducer.java
+//   metrics/TopHitsAggregator.java (buildAggregation, buildEmptyAggregation),
+//     metrics/InternalTopHits.java (its reducer, extractSearchHits,
+//     buildFormattedSortValues)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
+// and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
+//   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
 // and server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java
 //   (DateFieldType.docValueFormat: an aggregation's dates in milliseconds)
 // and server/src/main/java/org/elasticsearch/action/search/QueryPhaseResultConsumer.java
@@ -72,9 +77,10 @@ use es_transport::aggregations::{
     HdrState, PercentilesConfig, DateHistogramBuilder, DateHistogramEmpty,
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
-    TermsBuilder, TermsKind, ValuesSource,
+    TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource,
 };
-use es_transport::search_phases::DocValueFormat;
+use es_transport::search::{SearchHits, ShardTarget};
+use es_transport::search_phases::{DocValueFormat, SortFieldValue};
 
 use super::reduced::java_double_compare;
 use super::histogram::HistFormat;
@@ -86,8 +92,41 @@ fn not_supported(what: &str) -> EsException {
 
 /// One shard's results of the request's aggregations (in request order),
 /// as InternalAggregations
-pub(crate) fn shard_results(tree: &AggregationTree, aggs: &[ShardAgg]) -> Result<Vec<InternalAggregation>, EsException> {
-    results_of(tree, aggs, false)
+/// as InternalAggregations; `target` the shard the top hits come from
+pub(crate) fn shard_results(tree: &AggregationTree, aggs: &[ShardAgg], target: &ShardTarget) -> Result<Vec<InternalAggregation>, EsException> {
+    let mut results = results_of(tree, aggs, false)?;
+    set_targets(&mut results, target);
+    Ok(results)
+}
+
+/// SearchHit.shard on each hit of the results' top_hits, at any depth
+fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
+    for a in aggs {
+        match &mut a.body {
+            InternalBody::TopHits(t) => t.hits.hits.iter_mut().for_each(|h| h.shard = Some(target.clone())),
+            InternalBody::Terms(t) => {
+                if let Some(m) = &mut t.mapped {
+                    m.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                }
+            }
+            InternalBody::Histogram(h) => {
+                h.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                if let Some(e) = &mut h.empty {
+                    set_targets(&mut e.aggs, target);
+                }
+            }
+            InternalBody::DateHistogram(h) => {
+                h.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                if let Some(e) = &mut h.empty {
+                    set_targets(&mut e.aggs, target);
+                }
+            }
+            InternalBody::Single { aggs, .. } => set_targets(aggs, target),
+            InternalBody::Filters { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::Range { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            _ => {}
+        }
+    }
 }
 
 /// The results of a level, collected or (`empty`) built as
@@ -237,9 +276,76 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
             let value = mad_value(&mut sketch)?;
             InternalBody::Mad { format: wire_format(*format, source.format.as_deref())?, sketch, value }
         }
+        (BuilderKind::TopHits(t), ShardAgg::TopHits(shard)) => InternalBody::TopHits(Box::new(shard_top_hits(t, shard, empty)?)),
         _ => return Err(EsException::internal(format!("the aggregation [{}] gave a result of another kind", b.name))),
     };
     Ok(InternalAggregation { name: b.name.clone(), metadata: b.metadata.clone(), body })
+}
+
+/// TopHitsAggregator.buildAggregation: a bucket's top docs (FieldDocs
+/// under a sort, by the shard's merged sort fields), its max score and
+/// its fetched hits, each with its score and, sorted, its sort values; a
+/// bucket that collected nothing builds buildEmptyAggregation's result
+/// (no docs, a total of 0, the sort fields kept, hits with a max score of
+/// 0). The hits' shard is set
+/// once the shard's results are built (`set_targets`).
+fn shard_top_hits(t: &TopHitsBuilder, shard: &super::top_hits::ShardTopHits, empty: bool) -> Result<TopHitsResult, EsException> {
+    let sort_fields = shard.sort.as_ref().map(|s| s.merge_sort_fields()).transpose()?;
+    // (the fetch has let the collected docs go; their count stays)
+    if empty || shard.total == 0 {
+        return Ok(TopHitsResult {
+            from: t.from,
+            size: t.size,
+            top_docs: TopHitsDocs { total: 0, lower_bound: false, max_score: f32::NAN, sort_fields, docs: Vec::new() },
+            // SearchHits.EMPTY_WITH_TOTAL_HITS: a max score of 0
+            hits: SearchHits { total: Some((0, false)), max_score: 0.0, hits: Vec::new() },
+        });
+    }
+    let sorted = sort_fields.is_some();
+    let mut docs = Vec::with_capacity(shard.hits.len());
+    let mut hits = Vec::with_capacity(shard.hits.len());
+    for h in &shard.hits {
+        let raw: Vec<SortFieldValue> = if sorted { h.values.iter().map(crate::sort::SortValue::wire).collect() } else { Vec::new() };
+        let mut hit = crate::remote_search::top_hit(&format!("{}{}", h.head, h.tail))?;
+        hit.score = h.score;
+        if sorted {
+            hit.sort_formatted = h.values.iter().zip(&h.formatted).map(|(v, f)| formatted_sort_value(v, f)).collect::<Result<_, _>>()?;
+            hit.sort_raw = raw.clone();
+        }
+        docs.push(TopHitsDoc { doc: h.doc, score: h.score, fields: raw });
+        hits.push(hit);
+    }
+    let total = shard.total as i64;
+    Ok(TopHitsResult {
+        from: t.from,
+        size: t.size,
+        top_docs: TopHitsDocs { total, lower_bound: false, max_score: shard.max_score, sort_fields, docs },
+        hits: SearchHits { total: Some((total, false)), max_score: shard.max_score, hits },
+    })
+}
+
+/// DocValueFormat.formatSortValue's object for a raw sort value, from
+/// what this node printed of it: a String (a BytesRef formatted, a date
+/// with a requested format), null (a missing value, a date's missing
+/// marker), a number as the raw value is unless the format changed it
+/// (an unsigned long's: a Long, or a BigInteger past Long.MAX_VALUE)
+fn formatted_sort_value(raw: &crate::sort::SortValue, printed: &str) -> Result<SortFieldValue, EsException> {
+    use crate::sort::SortValue;
+    let value: serde_json::Value =
+        serde_json::from_str(printed).map_err(|e| EsException::internal(format!("a printed sort value [{printed}]: {e}")))?;
+    Ok(match value {
+        serde_json::Value::String(s) => SortFieldValue::String(s),
+        serde_json::Value::Null => SortFieldValue::Null,
+        serde_json::Value::Bool(b) => SortFieldValue::Bool(b),
+        serde_json::Value::Number(_) => match raw {
+            SortValue::Long(l) if printed != l.to_string() => match printed.parse::<i64>() {
+                Ok(l) => SortFieldValue::Long(l),
+                Err(_) => SortFieldValue::BigInteger(printed.to_string()),
+            },
+            other => other.wire(),
+        },
+        other => return Err(not_supported(&format!("a sort value formatted as {other}"))),
+    })
 }
 
 /// PercentilesConfig.TDigest.DEFAULT_COMPRESSION
@@ -501,7 +607,7 @@ fn shard_terms(
     let key_order = t.order.is_key_order();
     let reduce_order = if key_order { t.order.clone() } else { BucketOrder::KeyAsc };
     let bucket = |key: TermKey, count: u64, subs: &[ShardAgg]| -> Result<TermsBucket, EsException> {
-        Ok(TermsBucket { doc_count: count as i64, doc_count_error: 0, aggs: shard_results(&b.subs, subs)?, key })
+        Ok(TermsBucket { doc_count: count as i64, doc_count_error: 0, aggs: results_of(&b.subs, subs, false)?, key })
     };
     let (kind, format, mut list) = match buckets {
         TermBuckets::Unmapped => {
@@ -883,8 +989,102 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
             let value = mad_value(&mut merged)?;
             InternalBody::Mad { format, sketch: merged, value }
         }
+        InternalBody::TopHits(_) => InternalBody::TopHits(Box::new(reduce_top_hits(&aggs)?)),
     };
     Ok(InternalAggregation { name, metadata, body })
+}
+
+/// InternalTopHits' reducer, partially: every hit of the window from 0
+/// to the leader's from + size kept (TopDocs.merge: by the sort, its
+/// types checked across shards and rewritten by SortFieldValidation, or
+/// by score; ties by shard and doc), the total hits summed, the highest
+/// max score; each merged hit's sort values its doc's, formatted RAW
+/// except a BytesRef's (the shard's formatting kept)
+fn reduce_top_hits(aggs: &[InternalAggregation]) -> Result<TopHitsResult, EsException> {
+    let results: Vec<&TopHitsResult> = aggs
+        .iter()
+        .map(|a| match &a.body {
+            InternalBody::TopHits(t) => Ok(t.as_ref()),
+            _ => Err(EsException::internal(format!("[{}] of another kind than top_hits", a.name))),
+        })
+        .collect::<Result<_, _>>()?;
+    let leader = results[0];
+    let size = (leader.from + leader.size).max(0) as usize;
+    let mut max_score = f32::NAN;
+    for r in &results {
+        let m = r.top_docs.max_score;
+        if !m.is_nan() {
+            max_score = if max_score.is_nan() { m } else { m.max(max_score) };
+        }
+    }
+    let total: i64 = results.iter().map(|r| r.top_docs.total).sum();
+    if results.iter().any(|r| r.top_docs.lower_bound) {
+        return Err(EsException::internal("top hits with a lower bound of their total"));
+    }
+    // (shard, position, values) of each merged doc
+    let (sort_fields, picked): (Option<Vec<_>>, Vec<(usize, usize, Vec<SortFieldValue>)>) = match &leader.top_docs.sort_fields {
+        Some(leader_fields) => {
+            let mut shard_fields = Vec::with_capacity(results.len());
+            let mut lists = Vec::with_capacity(results.len());
+            for r in &results {
+                shard_fields.push(r.top_docs.sort_fields.clone().unwrap_or_else(|| leader_fields.clone()));
+                let list = r
+                    .top_docs
+                    .docs
+                    .iter()
+                    .map(|d| {
+                        let values = d.fields.iter().map(crate::sort::SortValue::from_wire).collect::<Result<_, _>>()?;
+                        Ok(crate::sort::SortedHit { doc: d.doc, score: d.score, values })
+                    })
+                    .collect::<Result<Vec<_>, EsException>>()?;
+                lists.push(list);
+            }
+            let (fields, merged) = crate::sort::merge_wire(&shard_fields, lists, 0, size)?;
+            let picked = merged
+                .into_iter()
+                .map(|(s, h)| {
+                    let p = results[s].top_docs.docs.iter().position(|d| d.doc == h.doc).expect("a shard doc");
+                    (s, p, h.values.iter().map(crate::sort::SortValue::wire).collect())
+                })
+                .collect();
+            (Some(fields), picked)
+        }
+        None => {
+            let mut all: Vec<(f32, usize, i32, usize)> = Vec::new();
+            for (s, r) in results.iter().enumerate() {
+                all.extend(r.top_docs.docs.iter().enumerate().map(|(p, d)| (d.score, s, d.doc, p)));
+            }
+            all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            (None, all.into_iter().take(size).map(|(_, s, _, p)| (s, p, Vec::new())).collect())
+        }
+    };
+    let mut docs = Vec::with_capacity(picked.len());
+    let mut hits = Vec::with_capacity(picked.len());
+    for (s, p, fields) in picked {
+        let doc = &results[s].top_docs.docs[p];
+        let mut hit = results[s].hits.hits.get(p).cloned().ok_or_else(|| EsException::internal("a top doc without its hit"))?;
+        if !fields.is_empty() {
+            let bytes = fields.iter().any(|f| matches!(f, SortFieldValue::BytesRef(_)));
+            hit.sort_formatted = if bytes && hit.sort_formatted.len() == fields.len() {
+                fields
+                    .iter()
+                    .zip(&hit.sort_formatted)
+                    .map(|(raw, shard)| if matches!(raw, SortFieldValue::BytesRef(_)) { shard.clone() } else { raw.clone() })
+                    .collect()
+            } else {
+                fields.clone()
+            };
+            hit.sort_raw = fields.clone();
+        }
+        docs.push(TopHitsDoc { doc: doc.doc, score: doc.score, fields });
+        hits.push(hit);
+    }
+    Ok(TopHitsResult {
+        from: leader.from,
+        size: leader.size,
+        top_docs: TopHitsDocs { total, lower_bound: false, max_score, sort_fields, docs },
+        hits: SearchHits { total: Some((total, false)), max_score, hits },
+    })
 }
 
 /// InternalHistogram's leader reducer, partially: the buckets merged by
@@ -1225,6 +1425,7 @@ mod tests {
     // Method: original.
     use super::*;
     use es_codec::stream::Generic;
+    use es_transport::search_phases::{LuceneSortType, MergeSortField, SortMissing};
 
     fn terms(name: &str, order: BucketOrder, shard_size: i32, buckets: Vec<(&str, i64)>) -> InternalAggregation {
         let key_order = order.is_key_order();
@@ -1397,4 +1598,93 @@ mod tests {
         assert_eq!(terms_of(&out[0]).reduce_order, count);
     }
 
+    fn top_hits(shard: i32, sort: Option<LuceneSortType>, docs: Vec<(i32, f32, Option<SortFieldValue>, &str)>) -> InternalAggregation {
+        use es_transport::search::{SearchHit, NO_RANK};
+        let hits = docs
+            .iter()
+            .map(|(_, score, value, id)| SearchHit {
+                score: *score,
+                rank: NO_RANK,
+                id: Some(id.to_string()),
+                version: -1,
+                seq_no: -2,
+                primary_term: 0,
+                source: None,
+                document_fields: Vec::new(),
+                meta_fields: Vec::new(),
+                matched_queries: Vec::new(),
+                shard: Some(ShardTarget { node_id: None, index: "i".into(), index_uuid: "u".into(), shard, cluster_alias: None }),
+                sort_formatted: value
+                    .iter()
+                    .map(|v| match v {
+                        SortFieldValue::BytesRef(b) => SortFieldValue::String(format!("formatted {}", String::from_utf8_lossy(b))),
+                        other => other.clone(),
+                    })
+                    .collect(),
+                sort_raw: value.iter().cloned().collect(),
+            })
+            .collect();
+        let max_score = if sort.is_some() { f32::NAN } else { docs.first().map_or(f32::NAN, |d| d.1) };
+        InternalAggregation {
+            name: "h".into(),
+            metadata: Generic::Null,
+            body: InternalBody::TopHits(Box::new(TopHitsResult {
+                from: 1,
+                size: 2,
+                top_docs: TopHitsDocs {
+                    total: docs.len() as i64 * 10,
+                    lower_bound: false,
+                    max_score,
+                    sort_fields: sort.map(|ty| vec![MergeSortField { field: Some("f".into()), ty, missing: SortMissing::Null, reverse: true }]),
+                    docs: docs.iter().map(|(doc, score, value, _)| TopHitsDoc { doc: *doc, score: *score, fields: value.iter().cloned().collect() }).collect(),
+                },
+                hits: SearchHits { total: Some((docs.len() as i64 * 10, false)), max_score, hits },
+            })),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn picked(a: &InternalAggregation) -> (Vec<String>, i64, f32, Vec<Vec<SortFieldValue>>, Option<Vec<MergeSortField>>) {
+        let InternalBody::TopHits(t) = &a.body else { panic!("top hits") };
+        (
+            t.hits.hits.iter().map(|h| h.id.clone().unwrap()).collect(),
+            t.top_docs.total,
+            t.top_docs.max_score,
+            t.hits.hits.iter().map(|h| h.sort_formatted.clone()).collect(),
+            t.top_docs.sort_fields.clone(),
+        )
+    }
+
+    #[test]
+    fn top_hits_keep_the_window_from_zero_merged_by_score_or_by_their_sort() {
+        // by score: from 0 to from + size, ties by shard then doc
+        let a = top_hits(0, None, vec![(4, 2.0, None, "a4"), (1, 1.0, None, "a1")]);
+        let b = top_hits(1, None, vec![(0, 2.0, None, "b0"), (9, 1.5, None, "b9")]);
+        let r = reduce_group(vec![a, b], 2).unwrap();
+        let (ids, total, max, ..) = picked(&r);
+        assert_eq!((ids, total, max), (vec!["a4".to_string(), "b0".into(), "b9".into()], 40, 2.0));
+        // an int and a long sort merge as longs (SortFieldValidation),
+        // descending; the values formatted RAW
+        let int = |v: i32| Some(SortFieldValue::Int(v));
+        let a = top_hits(0, Some(LuceneSortType::Int), vec![(3, f32::NAN, int(7), "a3"), (5, f32::NAN, int(2), "a5")]);
+        let b = top_hits(1, Some(LuceneSortType::Long), vec![(1, f32::NAN, Some(SortFieldValue::Long(9)), "b1")]);
+        let r = reduce_group(vec![a, b], 2).unwrap();
+        let (ids, _, max, sort, fields) = picked(&r);
+        assert_eq!(ids, ["b1", "a3", "a5"]);
+        assert!(max.is_nan());
+        assert_eq!(sort, [[SortFieldValue::Long(9)], [SortFieldValue::Long(7)], [SortFieldValue::Long(2)]]);
+        assert_eq!(fields.unwrap()[0].ty, LuceneSortType::Long);
+        // a keyword's formatted values stay the shard's
+        let bytes = |s: &str| Some(SortFieldValue::BytesRef(s.as_bytes().to_vec()));
+        let a = top_hits(0, Some(LuceneSortType::String), vec![(0, f32::NAN, bytes("x"), "ax")]);
+        let b = top_hits(1, Some(LuceneSortType::String), vec![(0, f32::NAN, bytes("y"), "by")]);
+        let (ids, _, _, sort, _) = picked(&reduce_group(vec![a, b], 2).unwrap());
+        assert_eq!(ids, ["by", "ax"]);
+        assert_eq!(sort[0], [SortFieldValue::String("formatted y".into())]);
+        // a keyword and a long cannot merge
+        let a = top_hits(0, Some(LuceneSortType::String), vec![(0, f32::NAN, bytes("x"), "ax")]);
+        let b = top_hits(1, Some(LuceneSortType::Long), vec![(1, f32::NAN, Some(SortFieldValue::Long(9)), "b1")]);
+        let e = reduce_group(vec![a, b], 2).unwrap_err();
+        assert_eq!(e.reason, "Can't sort on field [f]; the field has incompatible sort types: [STRING] and [LONG] across shards!");
+    }
 }

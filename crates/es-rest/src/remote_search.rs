@@ -456,23 +456,10 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
         m.insert("explain".into(), Value::Bool(e));
     }
     if let Some(f) = &s.fetch_source {
-        if f.exclude_vectors.is_some() || f.exclude_inference_fields.is_some() {
-            return Err(not_supported("the exclude_vectors and exclude_inference_fields options of _source"));
-        }
-        let value = if !f.fetch_source {
-            Value::Bool(false)
-        } else {
-            let mut src = Map::new();
-            src.insert("includes".into(), Value::Array(f.includes.iter().map(|i| Value::String(i.clone())).collect()));
-            src.insert("excludes".into(), Value::Array(f.excludes.iter().map(|i| Value::String(i.clone())).collect()));
-            Value::Object(src)
-        };
-        m.insert("_source".into(), value);
+        m.insert("_source".into(), fetch_source_json(f)?);
     }
     if let Some(sf) = &s.stored_fields {
-        // StoredFieldsContext.toXContent: _none_ when stored fields are off
-        let names = if sf.fetch_fields { sf.field_names.clone() } else { vec!["_none_".to_string()] };
-        m.insert("stored_fields".into(), Value::Array(names.into_iter().map(Value::String).collect()));
+        m.insert("stored_fields".into(), stored_fields_json(sf));
     }
     if let Some(fields) = &s.docvalue_fields {
         m.insert("docvalue_fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
@@ -512,6 +499,27 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
         m.insert("aggs".into(), aggs_json(aggs)?);
     }
     Ok(Value::Object(m))
+}
+
+/// FetchSourceContext.toXContent
+fn fetch_source_json(f: &search::FetchSource) -> Result<Value, EsException> {
+    if f.exclude_vectors.is_some() || f.exclude_inference_fields.is_some() {
+        return Err(not_supported("the exclude_vectors and exclude_inference_fields options of _source"));
+    }
+    Ok(if !f.fetch_source {
+        Value::Bool(false)
+    } else {
+        let mut src = Map::new();
+        src.insert("includes".into(), Value::Array(f.includes.iter().map(|i| Value::String(i.clone())).collect()));
+        src.insert("excludes".into(), Value::Array(f.excludes.iter().map(|i| Value::String(i.clone())).collect()));
+        Value::Object(src)
+    })
+}
+
+/// StoredFieldsContext.toXContent: _none_ when stored fields are off
+fn stored_fields_json(sf: &search::StoredFields) -> Value {
+    let names = if sf.fetch_fields { sf.field_names.clone() } else { vec!["_none_".to_string()] };
+    Value::Array(names.into_iter().map(Value::String).collect())
 }
 
 /// The aggregations as AggregatorFactories.Builder.toXContent prints them:
@@ -613,6 +621,32 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                     o.insert("execution_hint".into(), Value::String(hint_name(*h)?.into()));
                 }
                 body.insert("median_absolute_deviation".into(), Value::Object(o));
+            }
+            // TopHitsAggregationBuilder.internalXContent
+            BuilderKind::TopHits(t) => {
+                let mut o = Map::new();
+                o.insert("from".into(), Value::from(t.from));
+                o.insert("size".into(), Value::from(t.size));
+                o.insert("version".into(), Value::Bool(t.version));
+                o.insert("seq_no_primary_term".into(), Value::Bool(t.seq_no_primary_term));
+                o.insert("explain".into(), Value::Bool(t.explain));
+                if let Some(f) = &t.fetch_source {
+                    o.insert("_source".into(), fetch_source_json(f)?);
+                }
+                if let Some(sorts) = &t.sorts {
+                    o.insert("sort".into(), Value::Array(sorts.iter().map(sort_json).collect::<Result<_, _>>()?));
+                }
+                o.insert("track_scores".into(), Value::Bool(t.track_scores));
+                if let Some(sf) = &t.stored_fields {
+                    o.insert("stored_fields".into(), stored_fields_json(sf));
+                }
+                if let Some(fields) = &t.docvalue_fields {
+                    o.insert("docvalue_fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+                }
+                if let Some(fields) = &t.fetch_fields {
+                    o.insert("fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+                }
+                body.insert("top_hits".into(), Value::Object(o));
             }
         }
         if a.metadata != Generic::Null {
@@ -917,6 +951,29 @@ fn shard_number(name: &str) -> Option<i32> {
 
 /// A hit of the response, as SearchHit holds it.
 fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>, sorted: bool) -> Result<search::SearchHit, EsException> {
+    let (mut hit, index, shard, node_id) = parse_hit(raw, sorted)?;
+    if let (Some(index), Some(shard)) = (index, shard) {
+        hit.shard = Some(search::ShardTarget {
+            node_id,
+            index_uuid: index_uuid(node, &index),
+            index,
+            shard,
+            cluster_alias: alias.map(str::to_string),
+        });
+    }
+    Ok(hit)
+}
+
+/// A hit a top_hits aggregation fetched, as this node printed it (without
+/// its sort values); its shard is the caller's to set
+pub(crate) fn top_hit(json: &str) -> Result<search::SearchHit, EsException> {
+    let raw: Box<RawValue> = serde_json::from_str(json).map_err(|e| internal(format!("a top hit [{json}]: {e}")))?;
+    Ok(parse_hit(&raw, false)?.0)
+}
+
+/// A printed hit's fields, and its index, shard and node
+#[allow(clippy::type_complexity)]
+fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<String>, Option<i32>, Option<String>), EsException> {
     let map = raw_map(raw)?;
     let mut hit = search::SearchHit {
         score: f32::NAN,
@@ -930,6 +987,8 @@ fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>, sorted: bool) -> Res
         meta_fields: Vec::new(),
         matched_queries: Vec::new(),
         shard: None,
+        sort_formatted: Vec::new(),
+        sort_raw: Vec::new(),
     };
     let (mut index, mut shard, mut node_id) = (None, None, None);
     for (key, value) in &map {
@@ -982,16 +1041,7 @@ fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>, sorted: bool) -> Res
             other => return Err(not_supported(&format!("the [{other}] of a search hit"))),
         }
     }
-    if let (Some(index), Some(shard)) = (index, shard) {
-        hit.shard = Some(search::ShardTarget {
-            node_id,
-            index_uuid: index_uuid(node, &index),
-            index,
-            shard,
-            cluster_alias: alias.map(str::to_string),
-        });
-    }
-    Ok(hit)
+    Ok((hit, index, shard, node_id))
 }
 
 /// An exception as the response printed it, back as the node's exception.
