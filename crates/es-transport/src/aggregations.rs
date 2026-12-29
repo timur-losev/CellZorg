@@ -9,24 +9,35 @@
 //   bucket/terms/TermsAggregationBuilder.java, bucket/terms/TermsAggregator.java
 //     (BucketCountThresholds), bucket/terms/IncludeExclude.java, Aggregator.java
 //     (SubAggCollectionMode), InternalOrder.java (Streams, isKeyOrder, isCountDesc)
-//   metrics/{Min,Max,Sum,Avg,ValueCount,Stats}AggregationBuilder.java
+//   metrics/{Min,Max,Sum,Avg,ValueCount,Stats,ExtendedStats}AggregationBuilder.java
+//   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder,
+//     DateIntervalWrapper,DateHistogramInterval,DoubleBounds,LongBounds}.java
+//   bucket/filter/{FilterAggregationBuilder,FiltersAggregationBuilder,FiltersAggregator}.java
+//     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
+//     bucket/global/GlobalAggregationBuilder.java
 //   InternalAggregation.java (writeTo, writeSize), InternalAggregations.java
 //   bucket/terms/{InternalTerms,InternalMappedTerms,StringTerms,LongTerms,DoubleTerms,
 //     UnmappedTerms}.java
 //   metrics/{InternalNumericMetricsAggregation,Min,Max,Sum,InternalAvg,InternalValueCount,
-//     InternalStats}.java
+//     InternalStats,InternalExtendedStats}.java
+//   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java,
+//     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java
+// and server/src/main/java/org/elasticsearch/common/Rounding.java (the stream
+//   forms of TimeUnitRounding, TimeIntervalRounding and OffsetRounding)
 // and server/src/main/java/org/elasticsearch/common/io/stream/DelayableWriteable.java
 //   (the compressed form a node's partially reduced aggregations travel in)
 //
 // The aggregations of a search source a joined coordinating node sends
-// (the `terms` bucket aggregation and the min, max, sum, avg, value_count
-// and stats metrics, at any depth), and the aggregation results this node
-// answers with (InternalAggregation's named writeables). Any other
-// aggregation, a pipeline aggregation and a script are refused by name.
+// (the terms, histogram, date_histogram, filter, filters, missing and
+// global bucket aggregations and the min, max, sum, avg, value_count,
+// stats and extended_stats metrics, at any depth), and the aggregation
+// results this node answers with (InternalAggregation's named writeables).
+// Any other aggregation, a pipeline aggregation and a script are refused
+// by name.
 
 use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
-use crate::search::{not_supported, Result};
+use crate::search::{not_supported, Query, Result};
 use crate::search_phases::DocValueFormat;
 use crate::version::TransportVersion;
 
@@ -90,6 +101,37 @@ pub struct AggregationBuilder {
 pub enum BuilderKind {
     Terms(Box<TermsBuilder>),
     Metric { ty: MetricType, source: ValuesSource },
+    /// extended_stats: its values source and sigma
+    ExtendedStats { source: ValuesSource, sigma: f64 },
+    Histogram(Box<HistogramBuilder>),
+    DateHistogram(Box<DateHistogramBuilder>),
+    /// filter: its query
+    Filter(Box<Query>),
+    Filters(Box<FiltersBuilder>),
+    /// missing: its values source
+    Missing(ValuesSource),
+    Global,
+}
+
+/// The aggregations other than the numeric metrics, by their builders'
+/// NAME
+const BUILDER_TYPES: [&str; 8] = ["terms", "extended_stats", "histogram", "date_histogram", "filter", "filters", "missing", "global"];
+
+impl BuilderKind {
+    /// The builder's NAME (its writeable name)
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            BuilderKind::Terms(_) => "terms",
+            BuilderKind::Metric { ty, .. } => ty.name(),
+            BuilderKind::ExtendedStats { .. } => "extended_stats",
+            BuilderKind::Histogram(_) => "histogram",
+            BuilderKind::DateHistogram(_) => "date_histogram",
+            BuilderKind::Filter(_) => "filter",
+            BuilderKind::Filters(_) => "filters",
+            BuilderKind::Missing(_) => "missing",
+            BuilderKind::Global => "global",
+        }
+    }
 }
 
 /// The numeric metrics, each a ValuesSourceAggregationBuilder without
@@ -135,34 +177,52 @@ impl AggregationBuilder {
     fn read(input: &mut StreamIn<'_>) -> Result<AggregationBuilder> {
         let ty = input.read_string()?;
         let metric = MetricType::of(&ty);
-        if ty != "terms" && metric.is_none() {
+        if metric.is_none() && !BUILDER_TYPES.contains(&ty.as_str()) {
             return not_supported(format!("the [{ty}] aggregation"));
         }
         // AbstractAggregationBuilder(StreamInput)
         let name = input.read_string()?;
         let subs = AggregationTree::read(input)?;
         let metadata = input.read_generic()?;
-        let kind = match metric {
-            Some(m) => {
+        let kind = match (metric, ty.as_str()) {
+            (Some(m), _) => {
                 let source = ValuesSource::read(input, m.serializes_target_value_type(), m.name())?;
                 BuilderKind::Metric { ty: m, source }
             }
-            None => BuilderKind::Terms(Box::new(TermsBuilder::read(input)?)),
+            (None, "terms") => BuilderKind::Terms(Box::new(TermsBuilder::read(input)?)),
+            (None, "extended_stats") => {
+                let source = ValuesSource::read(input, false, "extended_stats")?;
+                BuilderKind::ExtendedStats { source, sigma: input.read_double()? }
+            }
+            (None, "histogram") => BuilderKind::Histogram(Box::new(HistogramBuilder::read(input)?)),
+            (None, "date_histogram") => BuilderKind::DateHistogram(Box::new(DateHistogramBuilder::read(input)?)),
+            (None, "filter") => BuilderKind::Filter(Box::new(Query::read(input)?)),
+            (None, "filters") => BuilderKind::Filters(Box::new(FiltersBuilder::read(input)?)),
+            // MissingAggregationBuilder.serializeTargetValueType
+            (None, "missing") => BuilderKind::Missing(ValuesSource::read(input, true, "missing")?),
+            _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
     }
 
     fn write(&self, out: &mut StreamOut) {
-        match &self.kind {
-            BuilderKind::Terms(_) => out.write_string("terms"),
-            BuilderKind::Metric { ty, .. } => out.write_string(ty.name()),
-        }
+        out.write_string(self.kind.type_name());
         out.write_string(&self.name);
         self.subs.write(out);
         out.write_generic(&self.metadata);
         match &self.kind {
             BuilderKind::Terms(t) => t.write(out),
             BuilderKind::Metric { ty, source } => source.write(out, ty.serializes_target_value_type()),
+            BuilderKind::ExtendedStats { source, sigma } => {
+                source.write(out, false);
+                out.write_double(*sigma);
+            }
+            BuilderKind::Histogram(h) => h.write(out),
+            BuilderKind::DateHistogram(d) => d.write(out),
+            BuilderKind::Filter(q) => q.write(out),
+            BuilderKind::Filters(f) => f.write(out),
+            BuilderKind::Missing(source) => source.write(out, true),
+            BuilderKind::Global => {}
         }
     }
 }
@@ -296,6 +356,228 @@ impl TermsBuilder {
         self.order.write(out);
         out.write_bool(self.show_term_doc_count_error);
         out.write_bool(self.exclude_deleted_docs);
+    }
+}
+
+/// DoubleBounds: a histogram's extended or hard bounds
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DoubleBounds {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+fn read_optional_double(input: &mut StreamIn<'_>) -> Result<Option<f64>> {
+    Ok(if input.read_bool()? { Some(input.read_double()?) } else { None })
+}
+
+fn write_optional_double(v: Option<f64>, out: &mut StreamOut) {
+    out.write_bool(v.is_some());
+    if let Some(v) = v {
+        out.write_double(v);
+    }
+}
+
+impl DoubleBounds {
+    fn read_optional(input: &mut StreamIn<'_>) -> Result<Option<DoubleBounds>> {
+        if !input.read_bool()? {
+            return Ok(None);
+        }
+        Ok(Some(DoubleBounds { min: read_optional_double(input)?, max: read_optional_double(input)? }))
+    }
+
+    fn write_optional(b: Option<&DoubleBounds>, out: &mut StreamOut) {
+        out.write_bool(b.is_some());
+        if let Some(b) = b {
+            write_optional_double(b.min, out);
+            write_optional_double(b.max, out);
+        }
+    }
+}
+
+/// LongBounds: a date histogram's extended or hard bounds, each a number
+/// or, until parsed, a date text
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LongBounds {
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub min_text: Option<String>,
+    pub max_text: Option<String>,
+}
+
+impl LongBounds {
+    fn read_optional(input: &mut StreamIn<'_>) -> Result<Option<LongBounds>> {
+        if !input.read_bool()? {
+            return Ok(None);
+        }
+        Ok(Some(LongBounds {
+            min: input.read_optional_long()?,
+            max: input.read_optional_long()?,
+            min_text: input.read_optional_string()?,
+            max_text: input.read_optional_string()?,
+        }))
+    }
+
+    fn write_optional(b: Option<&LongBounds>, out: &mut StreamOut) {
+        out.write_bool(b.is_some());
+        if let Some(b) = b {
+            out.write_optional_long(b.min);
+            out.write_optional_long(b.max);
+            out.write_optional_string(b.min_text.as_deref());
+            out.write_optional_string(b.max_text.as_deref());
+        }
+    }
+}
+
+/// HistogramAggregationBuilder's own state
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistogramBuilder {
+    pub source: ValuesSource,
+    pub order: BucketOrder,
+    pub keyed: bool,
+    pub min_doc_count: i64,
+    pub interval: f64,
+    pub offset: f64,
+    pub extended_bounds: Option<DoubleBounds>,
+    pub hard_bounds: Option<DoubleBounds>,
+}
+
+impl HistogramBuilder {
+    fn read(input: &mut StreamIn<'_>) -> Result<HistogramBuilder> {
+        let source = ValuesSource::read(input, false, "histogram")?;
+        Ok(HistogramBuilder {
+            source,
+            order: BucketOrder::read(input)?,
+            keyed: input.read_bool()?,
+            min_doc_count: input.read_vlong()?,
+            interval: input.read_double()?,
+            offset: input.read_double()?,
+            extended_bounds: DoubleBounds::read_optional(input)?,
+            hard_bounds: DoubleBounds::read_optional(input)?,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        self.source.write(out, false);
+        self.order.write(out);
+        out.write_bool(self.keyed);
+        out.write_vlong(self.min_doc_count);
+        out.write_double(self.interval);
+        out.write_double(self.offset);
+        DoubleBounds::write_optional(self.extended_bounds.as_ref(), out);
+        DoubleBounds::write_optional(self.hard_bounds.as_ref(), out);
+    }
+}
+
+/// DateIntervalWrapper.IntervalTypeEnum, by ordinal (the two legacy types
+/// after these are refused)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntervalType {
+    None,
+    Fixed,
+    Calendar,
+}
+
+/// DateHistogramAggregationBuilder's own state
+#[derive(Debug, Clone, PartialEq)]
+pub struct DateHistogramBuilder {
+    pub source: ValuesSource,
+    pub order: BucketOrder,
+    pub keyed: bool,
+    pub min_doc_count: i64,
+    /// the DateHistogramInterval's expression
+    pub interval: Option<String>,
+    pub interval_type: IntervalType,
+    pub offset: i64,
+    pub extended_bounds: Option<LongBounds>,
+    pub hard_bounds: Option<LongBounds>,
+}
+
+impl DateHistogramBuilder {
+    fn read(input: &mut StreamIn<'_>) -> Result<DateHistogramBuilder> {
+        let source = ValuesSource::read(input, false, "date_histogram")?;
+        let order = BucketOrder::read(input)?;
+        let keyed = input.read_bool()?;
+        let min_doc_count = input.read_vlong()?;
+        // DateIntervalWrapper(StreamInput)
+        let interval = input.read_optional_string()?;
+        let interval_type = match input.read_enum(5)? {
+            0 => IntervalType::None,
+            1 => IntervalType::Fixed,
+            2 => IntervalType::Calendar,
+            _ => return not_supported("a legacy date histogram interval"),
+        };
+        Ok(DateHistogramBuilder {
+            source,
+            order,
+            keyed,
+            min_doc_count,
+            interval,
+            interval_type,
+            offset: input.read_long()?,
+            extended_bounds: LongBounds::read_optional(input)?,
+            hard_bounds: LongBounds::read_optional(input)?,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        self.source.write(out, false);
+        self.order.write(out);
+        out.write_bool(self.keyed);
+        out.write_vlong(self.min_doc_count);
+        out.write_optional_string(self.interval.as_deref());
+        out.write_enum(match self.interval_type {
+            IntervalType::None => 0,
+            IntervalType::Fixed => 1,
+            IntervalType::Calendar => 2,
+        });
+        out.write_long(self.offset);
+        LongBounds::write_optional(self.extended_bounds.as_ref(), out);
+        LongBounds::write_optional(self.hard_bounds.as_ref(), out);
+    }
+}
+
+/// FiltersAggregationBuilder's own state
+#[derive(Debug, Clone, PartialEq)]
+pub struct FiltersBuilder {
+    pub keyed: bool,
+    /// each filter's key and query (an anonymous filter's key is its
+    /// index)
+    pub filters: Vec<(String, Query)>,
+    pub other_bucket: bool,
+    pub other_bucket_key: String,
+    pub keyed_bucket: bool,
+}
+
+impl FiltersBuilder {
+    fn read(input: &mut StreamIn<'_>) -> Result<FiltersBuilder> {
+        let keyed = input.read_bool()?;
+        let n = input.read_vint()?;
+        let mut filters = Vec::new();
+        for i in 0..n.max(0) {
+            let key = if keyed { input.read_string()? } else { i.to_string() };
+            filters.push((key, Query::read(input)?));
+        }
+        Ok(FiltersBuilder {
+            keyed,
+            filters,
+            other_bucket: input.read_bool()?,
+            other_bucket_key: input.read_string()?,
+            keyed_bucket: input.read_bool()?,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_bool(self.keyed);
+        out.write_vint(self.filters.len() as i32);
+        for (key, query) in &self.filters {
+            if self.keyed {
+                out.write_string(key);
+            }
+            query.write(out);
+        }
+        out.write_bool(self.other_bucket);
+        out.write_string(&self.other_bucket_key);
+        out.write_bool(self.keyed_bucket);
     }
 }
 
@@ -461,6 +743,136 @@ pub enum InternalBody {
     Avg { format: DocValueFormat, sum: f64, count: i64 },
     ValueCount(i64),
     Stats { format: DocValueFormat, count: i64, min: f64, max: f64, sum: f64 },
+    ExtendedStats { format: DocValueFormat, count: i64, min: f64, max: f64, sum: f64, sum_of_squares: f64, sigma: f64 },
+    Histogram(Box<InternalHistogram>),
+    DateHistogram(Box<InternalDateHistogram>),
+    /// InternalFilter, InternalMissing and InternalGlobal: the bucket's
+    /// doc count and sub-aggregations
+    Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
+    /// InternalFilters
+    Filters { keyed: bool, keyed_bucket: bool, buckets: Vec<FiltersBucket> },
+}
+
+/// The single bucket aggregations, by their writeable names
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleKind {
+    Filter,
+    Missing,
+    Global,
+}
+
+impl SingleKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            SingleKind::Filter => "filter",
+            SingleKind::Missing => "missing",
+            SingleKind::Global => "global",
+        }
+    }
+}
+
+/// An InternalFilters bucket: its key (always written), doc count and
+/// sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct FiltersBucket {
+    pub key: Option<String>,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+/// InternalHistogram: buckets by double key
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalHistogram {
+    pub order: BucketOrder,
+    pub min_doc_count: i64,
+    /// EmptyBucketInfo, written when min_doc_count is 0
+    pub empty: Option<HistogramEmpty>,
+    pub format: DocValueFormat,
+    pub keyed: bool,
+    pub buckets: Vec<HistogramBucket>,
+}
+
+/// InternalHistogram.EmptyBucketInfo: what the final reduction fills the
+/// gaps with
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistogramEmpty {
+    pub interval: f64,
+    pub offset: f64,
+    pub min_bound: f64,
+    pub max_bound: f64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistogramBucket {
+    pub key: f64,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+/// InternalDateHistogram: buckets by long key
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalDateHistogram {
+    pub order: BucketOrder,
+    pub min_doc_count: i64,
+    /// EmptyBucketInfo, written when min_doc_count is 0
+    pub empty: Option<DateHistogramEmpty>,
+    /// the rounding's offset
+    pub offset: i64,
+    pub format: DocValueFormat,
+    pub keyed: bool,
+    pub downsampled_results_offset: bool,
+    pub buckets: Vec<DateHistogramBucket>,
+}
+
+/// InternalDateHistogram.EmptyBucketInfo: the rounding (without its
+/// offset), the sub-aggregations' empty results and the rounded extended
+/// bounds
+#[derive(Debug, Clone, PartialEq)]
+pub struct DateHistogramEmpty {
+    pub rounding: Rounding,
+    pub aggs: Vec<InternalAggregation>,
+    pub bounds: Option<LongBounds>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DateHistogramBucket {
+    pub key: i64,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+/// A Rounding's stream form: its id, then its own fields
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rounding {
+    /// TimeUnitRounding (1): a DateTimeUnit id and a zone id
+    TimeUnit { unit: u8, zone: String },
+    /// TimeIntervalRounding (2): milliseconds and a zone id
+    TimeInterval { interval: i64, zone: String },
+    /// OffsetRounding (3)
+    Offset { delegate: Box<Rounding>, offset: i64 },
+}
+
+impl Rounding {
+    fn write(&self, out: &mut StreamOut) {
+        match self {
+            Rounding::TimeUnit { unit, zone } => {
+                out.write_byte(1);
+                out.write_byte(*unit);
+                out.write_string(zone);
+            }
+            Rounding::TimeInterval { interval, zone } => {
+                out.write_byte(2);
+                out.write_vlong(*interval);
+                out.write_string(zone);
+            }
+            Rounding::Offset { delegate, offset } => {
+                out.write_byte(3);
+                delegate.write(out);
+                out.write_zlong(*offset);
+            }
+        }
+    }
 }
 
 /// InternalTerms: the orders, required size and min doc count, then the
@@ -539,6 +951,11 @@ impl InternalAggregation {
             InternalBody::Avg { .. } => "avg",
             InternalBody::ValueCount(_) => "value_count",
             InternalBody::Stats { .. } => "stats",
+            InternalBody::ExtendedStats { .. } => "extended_stats",
+            InternalBody::Histogram(_) => "histogram",
+            InternalBody::DateHistogram(_) => "date_histogram",
+            InternalBody::Single { kind, .. } => kind.name(),
+            InternalBody::Filters { .. } => "filters",
         }
     }
 
@@ -565,6 +982,69 @@ impl InternalAggregation {
                 out.write_double(*min);
                 out.write_double(*max);
                 out.write_double(*sum);
+            }
+            InternalBody::ExtendedStats { format, count, min, max, sum, sum_of_squares, sigma } => {
+                format.write(out);
+                out.write_vlong(*count);
+                out.write_double(*min);
+                out.write_double(*max);
+                out.write_double(*sum);
+                out.write_double(*sum_of_squares);
+                out.write_double(*sigma);
+            }
+            InternalBody::Histogram(h) => {
+                h.order.write(out);
+                out.write_vlong(h.min_doc_count);
+                if h.min_doc_count == 0 {
+                    let e = h.empty.as_ref().expect("a histogram of min_doc_count 0 has its empty bucket info");
+                    out.write_double(e.interval);
+                    out.write_double(e.offset);
+                    out.write_double(e.min_bound);
+                    out.write_double(e.max_bound);
+                    write_aggregations(&e.aggs, out);
+                }
+                h.format.write(out);
+                out.write_bool(h.keyed);
+                out.write_vint(h.buckets.len() as i32);
+                for b in &h.buckets {
+                    out.write_double(b.key);
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out);
+                }
+            }
+            InternalBody::DateHistogram(h) => {
+                h.order.write(out);
+                out.write_vlong(h.min_doc_count);
+                if h.min_doc_count == 0 {
+                    let e = h.empty.as_ref().expect("a date histogram of min_doc_count 0 has its empty bucket info");
+                    e.rounding.write(out);
+                    write_aggregations(&e.aggs, out);
+                    LongBounds::write_optional(e.bounds.as_ref(), out);
+                }
+                out.write_long(h.offset);
+                h.format.write(out);
+                out.write_bool(h.keyed);
+                out.write_bool(h.downsampled_results_offset);
+                out.write_vint(h.buckets.len() as i32);
+                for b in &h.buckets {
+                    out.write_long(b.key);
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out);
+                }
+            }
+            InternalBody::Single { doc_count, aggs, .. } => {
+                out.write_vlong(*doc_count);
+                write_aggregations(aggs, out);
+            }
+            InternalBody::Filters { keyed, keyed_bucket, buckets } => {
+                out.write_bool(*keyed);
+                out.write_bool(*keyed_bucket);
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_optional_string(b.key.as_deref());
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out);
+                }
             }
         }
     }
@@ -698,6 +1178,74 @@ mod tests {
     }
 
     #[test]
+    fn bucket_aggregations_and_extended_stats_round_trip() {
+        use crate::search::QueryKind;
+        let source = |field: &str, zone: Option<&str>| ValuesSource {
+            field: Some(field.into()),
+            value_type: None,
+            format: None,
+            missing: Generic::Null,
+            time_zone: zone.map(str::to_string),
+        };
+        let all = Query { boost: 1.0, name: None, kind: QueryKind::MatchAll };
+        let leaf = |name: &str, kind: BuilderKind| AggregationBuilder {
+            name: name.into(),
+            subs: AggregationTree::default(),
+            metadata: Generic::Null,
+            kind,
+        };
+        let tree = AggregationTree {
+            aggs: vec![
+                AggregationBuilder {
+                    name: "h".into(),
+                    subs: AggregationTree {
+                        aggs: vec![leaf("x", BuilderKind::ExtendedStats { source: source("d", None), sigma: 3.0 })],
+                    },
+                    metadata: Generic::Null,
+                    kind: BuilderKind::Histogram(Box::new(HistogramBuilder {
+                        source: source("n", None),
+                        order: BucketOrder::KeyAsc,
+                        keyed: true,
+                        min_doc_count: 0,
+                        interval: 2.5,
+                        offset: 0.5,
+                        extended_bounds: Some(DoubleBounds { min: Some(-1.0), max: None }),
+                        hard_bounds: None,
+                    })),
+                },
+                leaf(
+                    "dh",
+                    BuilderKind::DateHistogram(Box::new(DateHistogramBuilder {
+                        source: source("t", Some("Europe/Berlin")),
+                        order: BucketOrder::CountDesc,
+                        keyed: false,
+                        min_doc_count: 1,
+                        interval: Some("1d".into()),
+                        interval_type: IntervalType::Calendar,
+                        offset: 3_600_000,
+                        extended_bounds: Some(LongBounds { min: None, max: Some(5), min_text: Some("now-1d".into()), max_text: None }),
+                        hard_bounds: None,
+                    })),
+                ),
+                leaf("f", BuilderKind::Filter(Box::new(all.clone()))),
+                leaf(
+                    "fs",
+                    BuilderKind::Filters(Box::new(FiltersBuilder {
+                        keyed: false,
+                        filters: vec![("0".into(), all.clone()), ("1".into(), all)],
+                        other_bucket: true,
+                        other_bucket_key: "_other_".into(),
+                        keyed_bucket: true,
+                    })),
+                ),
+                leaf("m", BuilderKind::Missing(source("n", None))),
+                leaf("g", BuilderKind::Global),
+            ],
+        };
+        assert_eq!(round_trip(&tree), tree);
+    }
+
+    #[test]
     fn other_aggregations_and_pipelines_are_refused_by_name() {
         let mut out = StreamOut::new();
         out.write_vint(1);
@@ -787,6 +1335,43 @@ mod tests {
             vec![("k0", 7, 0), ("k1", 13, 0), ("k2", 14, 0), ("k4", 14, 0)],
         );
         assert_eq!(written(&[max, terms]), include_bytes!("../testdata/aggregations_meta.bin").to_vec());
+    }
+
+    #[test]
+    fn filters_and_histograms_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of three shards' anonymous filters with the
+        // other bucket, and of their `interval: 2` histogram with hard
+        // bounds and the default min_doc_count of 0 (captured from
+        // Elasticsearch)
+        let bucket = |key: &str, doc_count: i64| FiltersBucket { key: Some(key.into()), doc_count, aggs: Vec::new() };
+        let filters = InternalAggregation {
+            name: "f".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Filters { keyed: false, keyed_bucket: true, buckets: vec![bucket("0", 16), bucket("1", 43), bucket("_other_", 3)] },
+        };
+        assert_eq!(written(&[filters]), include_bytes!("../testdata/aggregations_filters.bin").to_vec());
+        let histogram = InternalAggregation {
+            name: "a".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Histogram(Box::new(InternalHistogram {
+                order: BucketOrder::KeyAsc,
+                min_doc_count: 0,
+                empty: Some(HistogramEmpty {
+                    interval: 2.0,
+                    offset: 0.0,
+                    min_bound: f64::INFINITY,
+                    max_bound: f64::NEG_INFINITY,
+                    aggs: Vec::new(),
+                }),
+                format: DocValueFormat::Raw,
+                keyed: false,
+                buckets: [(2.0, 8), (4.0, 7), (6.0, 7), (8.0, 7)]
+                    .into_iter()
+                    .map(|(key, doc_count)| HistogramBucket { key, doc_count, aggs: Vec::new() })
+                    .collect(),
+            })),
+        };
+        assert_eq!(written(&[histogram]), include_bytes!("../testdata/aggregations_histogram.bin").to_vec());
     }
 
     #[test]

@@ -50,16 +50,23 @@ pub fn hash_code_order(hashes: &[i32]) -> Vec<usize> {
 /// grows before an insertion that finds the size past the threshold (so
 /// it ends one insertion later than with put).
 pub fn compute_if_absent_order(keys: &[&str]) -> Vec<usize> {
+    let hashes: Vec<i32> = keys.iter().map(|k| string_hash_code(k)).collect();
+    compute_if_absent_hash_order(&hashes)
+}
+
+/// compute_if_absent_order of distinct keys given by their hashCode() (a
+/// Long's, a Double's, a String's) in the order they are added.
+pub fn compute_if_absent_hash_order(hashes: &[i32]) -> Vec<usize> {
     let mut capacity = 16usize;
-    while keys.len().saturating_sub(1) * 4 > capacity * 3 {
+    while hashes.len().saturating_sub(1) * 4 > capacity * 3 {
         capacity *= 2;
     }
-    let bucket = |k: &str| {
-        let h = string_hash_code(k) as u32;
+    let bucket = |h: i32| {
+        let h = h as u32;
         (h ^ (h >> 16)) as usize & (capacity - 1)
     };
-    let mut idx: Vec<usize> = (0..keys.len()).collect();
-    idx.sort_by_key(|&i| (bucket(keys[i]), std::cmp::Reverse(i)));
+    let mut idx: Vec<usize> = (0..hashes.len()).collect();
+    idx.sort_by_key(|&i| (bucket(hashes[i]), std::cmp::Reverse(i)));
     idx
 }
 

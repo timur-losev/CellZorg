@@ -22,6 +22,12 @@
 //     (internalXContent), search/aggregations/bucket/terms/TermsAggregationBuilder.java
 //     (doXContentBody), search/aggregations/bucket/terms/IncludeExclude.java
 //     (toXContent), search/aggregations/InternalOrder.java (toXContent)
+//   search/aggregations/bucket/histogram/{HistogramAggregationBuilder,
+//     DateHistogramAggregationBuilder}.java (doXContentBody),
+//     bucket/histogram/{DateIntervalWrapper,DoubleBounds,LongBounds}.java (toXContent)
+//   search/aggregations/bucket/filter/{FilterAggregationBuilder,
+//     FiltersAggregationBuilder}.java, metrics/ExtendedStatsAggregationBuilder.java
+//     (doXContentBody)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //
@@ -518,6 +524,42 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             BuilderKind::Metric { ty, source } => {
                 body.insert(ty.name().into(), Value::Object(values_source_json(source, ty.name())?));
             }
+            BuilderKind::ExtendedStats { source, sigma } => {
+                let mut o = values_source_json(source, "extended_stats")?;
+                o.insert("sigma".into(), float_json(*sigma));
+                body.insert("extended_stats".into(), Value::Object(o));
+            }
+            BuilderKind::Histogram(h) => {
+                body.insert("histogram".into(), histogram_json(h)?);
+            }
+            BuilderKind::DateHistogram(d) => {
+                body.insert("date_histogram".into(), date_histogram_json(d)?);
+            }
+            BuilderKind::Filter(q) => {
+                body.insert("filter".into(), query_json(q)?);
+            }
+            BuilderKind::Filters(f) => {
+                let mut o = Map::new();
+                if f.keyed {
+                    let mut filters = Map::new();
+                    for (key, q) in &f.filters {
+                        filters.insert(key.clone(), query_json(q)?);
+                    }
+                    o.insert("filters".into(), Value::Object(filters));
+                } else {
+                    o.insert("filters".into(), Value::Array(f.filters.iter().map(|(_, q)| query_json(q)).collect::<Result<_, _>>()?));
+                }
+                o.insert("other_bucket".into(), Value::Bool(f.other_bucket));
+                o.insert("other_bucket_key".into(), Value::String(f.other_bucket_key.clone()));
+                o.insert("keyed".into(), Value::Bool(f.keyed_bucket));
+                body.insert("filters".into(), Value::Object(o));
+            }
+            BuilderKind::Missing(source) => {
+                body.insert("missing".into(), Value::Object(values_source_json(source, "missing")?));
+            }
+            BuilderKind::Global => {
+                body.insert("global".into(), Value::Object(Map::new()));
+            }
         }
         if a.metadata != Generic::Null {
             body.insert("meta".into(), generic_json(&a.metadata)?);
@@ -528,6 +570,76 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
         m.insert(a.name.clone(), Value::Object(body));
     }
     Ok(Value::Object(m))
+}
+
+/// HistogramAggregationBuilder.doXContentBody
+fn histogram_json(h: &es_transport::aggregations::HistogramBuilder) -> Result<Value, EsException> {
+    let mut o = values_source_json(&h.source, "histogram")?;
+    o.insert("interval".into(), float_json(h.interval));
+    o.insert("offset".into(), float_json(h.offset));
+    o.insert("order".into(), order_json(&h.order));
+    o.insert("keyed".into(), Value::Bool(h.keyed));
+    o.insert("min_doc_count".into(), Value::from(h.min_doc_count));
+    let bounds = |b: &es_transport::aggregations::DoubleBounds| {
+        let mut m = Map::new();
+        if let Some(v) = b.min {
+            m.insert("min".into(), float_json(v));
+        }
+        if let Some(v) = b.max {
+            m.insert("max".into(), float_json(v));
+        }
+        Value::Object(m)
+    };
+    if let Some(b) = &h.extended_bounds {
+        o.insert("extended_bounds".into(), bounds(b));
+    }
+    if let Some(b) = &h.hard_bounds {
+        o.insert("hard_bounds".into(), bounds(b));
+    }
+    Ok(Value::Object(o))
+}
+
+/// DateHistogramAggregationBuilder.doXContentBody, with the time zone the
+/// values source carries
+fn date_histogram_json(d: &es_transport::aggregations::DateHistogramBuilder) -> Result<Value, EsException> {
+    use es_transport::aggregations::IntervalType;
+    let zoneless = es_transport::aggregations::ValuesSource { time_zone: None, ..d.source.clone() };
+    let mut o = values_source_json(&zoneless, "date_histogram")?;
+    if let Some(z) = &d.source.time_zone {
+        o.insert("time_zone".into(), Value::String(z.clone()));
+    }
+    match (d.interval_type, &d.interval) {
+        (IntervalType::Fixed, Some(i)) => {
+            o.insert("fixed_interval".into(), Value::String(i.clone()));
+        }
+        (IntervalType::Calendar, Some(i)) => {
+            o.insert("calendar_interval".into(), Value::String(i.clone()));
+        }
+        _ => {}
+    }
+    o.insert("offset".into(), Value::from(d.offset));
+    o.insert("order".into(), order_json(&d.order));
+    o.insert("keyed".into(), Value::Bool(d.keyed));
+    o.insert("min_doc_count".into(), Value::from(d.min_doc_count));
+    // LongBounds.toXContent: each bound's number, else its text
+    let bounds = |b: &es_transport::aggregations::LongBounds| {
+        let mut m = Map::new();
+        let one = |n: Option<i64>, t: &Option<String>| match (n, t) {
+            (Some(n), _) => Value::from(n),
+            (None, Some(t)) => Value::String(t.clone()),
+            (None, None) => Value::Null,
+        };
+        m.insert("min".into(), one(b.min, &b.min_text));
+        m.insert("max".into(), one(b.max, &b.max_text));
+        Value::Object(m)
+    };
+    if let Some(b) = &d.extended_bounds {
+        o.insert("extended_bounds".into(), bounds(b));
+    }
+    if let Some(b) = &d.hard_bounds {
+        o.insert("hard_bounds".into(), bounds(b));
+    }
+    Ok(Value::Object(o))
 }
 
 /// ValuesSourceAggregationBuilder's fields as its toXContent prints them
@@ -546,7 +658,8 @@ fn values_source_json(s: &es_transport::aggregations::ValuesSource, agg: &str) -
     if s.missing != Generic::Null {
         o.insert("missing".into(), generic_json(&s.missing)?);
     }
-    // the formats of the results are in UTC only
+    // the formats of the results are in UTC only (a date histogram's
+    // excepted)
     if s.time_zone.is_some() {
         return Err(not_supported(&format!("the [time_zone] of a [{agg}] aggregation")));
     }

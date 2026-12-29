@@ -8,7 +8,13 @@
 //     the leader), InternalMultiBucketAggregation.java and
 //     metrics/InternalNumericMetricsAggregation.java (mustReduceOnSingleInternalAgg)
 //   bucket/terms/AbstractInternalTerms.java (TermsAggregationReducer: the
-//     partial reduction, reduceMergeSort, reduceBucket, getDocCountError)
+//     partial reduction, reduceMergeSort, reduceLegacy, reduceBucket,
+//     getDocCountError), bucket/terms/{StringTerms,LongTerms,DoubleTerms}.java
+//     (Bucket.getKey: what reduceLegacy groups by)
+//   bucket/terms/AbstractStringTermsAggregator.java (buildEmptyTermsAggregation),
+//     bucket/terms/GlobalOrdinalsStringTermsAggregator.java (buildNoValuesResult
+//     when the shard has no value), bucket/terms/NumericTermsAggregator.java
+//     (buildEmptyResult)
 //   bucket/terms/{GlobalOrdinalsStringTermsAggregator,MapStringTermsAggregator,
 //     NumericTermsAggregator}.java (buildResult: a shard's reduce order, its
 //     buckets sorted by key, no doc count error)
@@ -17,6 +23,19 @@
 //   metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,InternalStats}.java
 //     (their reducers), metrics/MinAggregator.java (an empty Min)
 //   AggregationErrors.java (reduceTypeMismatch)
+//   metrics/InternalExtendedStats.java (its reducer)
+//   bucket/histogram/{AbstractHistogramAggregator,DateHistogramAggregator}.java
+//     (a shard's histogram: its buckets by key and its EmptyBucketInfo),
+//     bucket/histogram/DateHistogramAggregationBuilder.java (innerBuild: the
+//     rounding), bucket/histogram/DateIntervalWrapper.java (createRounding),
+//     bucket/histogram/DoubleBounds.java (getEffectiveMin, getEffectiveMax)
+//   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java (their
+//     leader reducers: buckets merged by key, kept whatever their counts in a
+//     partial reduction)
+//   bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
+//     bucket/filter/FiltersAggregator.java (the buckets' keys),
+//     bucket/BucketReducer.java, bucket/FixedMultiBucketAggregatorsReducer.java
+// and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java
 //   (DateFieldType.docValueFormat: an aggregation's dates in milliseconds)
 // and server/src/main/java/org/elasticsearch/action/search/QueryPhaseResultConsumer.java
@@ -33,18 +52,22 @@
 
 use std::cmp::Ordering;
 
-use core_codec_lucene::java_hash::JavaHashSet;
+use core_codec_lucene::java_hash::{compute_if_absent_hash_order, string_hash_code, JavaHashSet};
 use core_codec_lucene::priority_queue::PriorityQueue;
 use core_codec_lucene::segment_writer::sortable_long_to_double;
 use es_index::errors::EsException;
+use es_data::rounding::DateTimeUnit;
 use es_transport::aggregations::{
-    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, InternalAggregation, InternalBody, InternalTerms, MappedTerms,
-    MetricType, TermKey, TermsBucket, TermsBuilder, TermsKind,
+    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBucket, DateHistogramBuilder, DateHistogramEmpty,
+    FiltersBucket, HistogramBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
+    InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
+    TermsBuilder, TermsKind, ValuesSource,
 };
 use es_transport::search_phases::DocValueFormat;
 
 use super::reduced::java_double_compare;
-use super::{java_max, java_min, Format, KeyFormat, Kahan, ShardAgg, TermBuckets};
+use super::histogram::HistFormat;
+use super::{java_max, java_min, Bucket, Format, KeyFormat, Kahan, ShardAgg, TermBuckets};
 
 fn not_supported(what: &str) -> EsException {
     EsException::not_supported(format!("{what} over the transport protocol is not supported yet"))
@@ -53,15 +76,29 @@ fn not_supported(what: &str) -> EsException {
 /// One shard's results of the request's aggregations (in request order),
 /// as InternalAggregations
 pub(crate) fn shard_results(tree: &AggregationTree, aggs: &[ShardAgg]) -> Result<Vec<InternalAggregation>, EsException> {
+    results_of(tree, aggs, false)
+}
+
+/// The results of a level, collected or (`empty`) built as
+/// buildEmptySubAggregations builds them: Aggregator.buildEmptyAggregation
+/// at every depth below
+fn results_of(tree: &AggregationTree, aggs: &[ShardAgg], empty: bool) -> Result<Vec<InternalAggregation>, EsException> {
     if tree.aggs.len() != aggs.len() {
         return Err(EsException::internal(format!("{} aggregation results for {} aggregations", aggs.len(), tree.aggs.len())));
     }
-    tree.aggs.iter().zip(aggs).map(|(b, a)| shard_result(b, a)).collect()
+    tree.aggs.iter().zip(aggs).map(|(b, a)| shard_result(b, a, empty)).collect()
 }
 
-fn shard_result(b: &AggregationBuilder, a: &ShardAgg) -> Result<InternalAggregation, EsException> {
+fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<InternalAggregation, EsException> {
     let body = match (&b.kind, a) {
-        (BuilderKind::Terms(t), ShardAgg::Terms { buckets, other, shard_size }) => {
+        // buildEmptyResult: the order as the reduce order, no buckets, a
+        // doc count error of 0
+        // (and buildNoValuesResult: global ordinals with no value on the
+        // shard)
+        (BuilderKind::Terms(t), ShardAgg::Terms { buckets, shard_size, no_values, .. }) if empty || *no_values => {
+            InternalBody::Terms(Box::new(empty_terms(t, buckets, *shard_size)?))
+        }
+        (BuilderKind::Terms(t), ShardAgg::Terms { buckets, other, shard_size, .. }) => {
             InternalBody::Terms(Box::new(shard_terms(b, t, buckets, *other, *shard_size)?))
         }
         (BuilderKind::Metric { ty, source }, ShardAgg::Metric { format, count, min, max, sum, .. }) => {
@@ -77,6 +114,43 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg) -> Result<InternalAggregat
                 MetricType::ValueCount => InternalBody::ValueCount(count),
                 MetricType::Stats => InternalBody::Stats { format, count, min: *min, max: *max, sum: *sum },
             }
+        }
+        (BuilderKind::ExtendedStats { source, sigma }, ShardAgg::Metric { format, count, min, max, sum, sum_of_squares, .. }) => {
+            InternalBody::ExtendedStats {
+                format: wire_format(*format, source.format.as_deref())?,
+                count: *count as i64,
+                min: *min,
+                max: *max,
+                sum: *sum,
+                sum_of_squares: *sum_of_squares,
+                sigma: *sigma,
+            }
+        }
+        (BuilderKind::Histogram(h), ShardAgg::Histogram { format, buckets, empty: empty_aggs, .. }) => {
+            InternalBody::Histogram(Box::new(shard_histogram(b, h, *format, buckets, empty_aggs.as_deref(), empty)?))
+        }
+        (BuilderKind::DateHistogram(d), ShardAgg::Histogram { format, buckets, empty: empty_aggs, bounds }) => {
+            InternalBody::DateHistogram(Box::new(shard_date_histogram(b, d, *format, buckets, empty_aggs.as_deref(), *bounds, empty)?))
+        }
+        (BuilderKind::Filter(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Filter, *doc_count, aggs, empty)?,
+        (BuilderKind::Missing(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Missing, *doc_count, aggs, empty)?,
+        (BuilderKind::Global, ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Global, *doc_count, aggs, empty)?,
+        (BuilderKind::Filters(f), ShardAgg::Filters(list)) => {
+            // FiltersAggregator.buildAggregations: the filters' buckets in
+            // order, then the other bucket's
+            let keys: Vec<&str> =
+                f.filters.iter().map(|(k, _)| k.as_str()).chain(f.other_bucket.then_some(f.other_bucket_key.as_str())).collect();
+            if keys.len() != list.len() {
+                return Err(EsException::internal(format!("{} buckets for the {} of filters [{}]", list.len(), keys.len(), b.name)));
+            }
+            let buckets = keys
+                .into_iter()
+                .zip(list)
+                .map(|(key, (count, subs))| {
+                    Ok(FiltersBucket { key: Some(key.to_string()), doc_count: *count as i64, aggs: results_of(&b.subs, subs, empty)? })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::Filters { keyed: f.keyed, keyed_bucket: f.keyed_bucket, buckets }
         }
         _ => return Err(EsException::internal(format!("the aggregation [{}] gave a result of another kind", b.name))),
     };
@@ -104,12 +178,184 @@ fn wire_format(f: Format, requested: Option<&str>) -> Result<DocValueFormat, EsE
     })
 }
 
+/// InternalSingleBucketAggregation: the bucket's doc count and
+/// sub-aggregations
+fn single(b: &AggregationBuilder, kind: SingleKind, doc_count: u64, aggs: &[ShardAgg], empty: bool) -> Result<InternalBody, EsException> {
+    Ok(InternalBody::Single { kind, doc_count: doc_count as i64, aggs: results_of(&b.subs, aggs, empty)? })
+}
+
+/// The zone of a values source's results: its time zone's id as the
+/// coordinating node sent it (ZoneId.getId), UTC's ("Z") without one
+fn zone_id(source: &ValuesSource) -> String {
+    source.time_zone.clone().unwrap_or_else(|| "Z".to_string())
+}
+
+/// The DocValueFormat of a histogram's keys
+fn hist_format(f: HistFormat, source: &ValuesSource) -> Result<DocValueFormat, EsException> {
+    Ok(match f {
+        HistFormat::Raw => DocValueFormat::Raw,
+        HistFormat::Date(df, _) => DocValueFormat::DateTime {
+            pattern: df.pattern().to_string(),
+            locale: es_data::date::locale_string(df.locale()).to_string(),
+            zone: zone_id(source),
+            nanos: false,
+            format_sort_values: false,
+        },
+        HistFormat::Decimal(_) => match &source.format {
+            Some(p) => DocValueFormat::Decimal(p.clone()),
+            None => return Err(EsException::internal("a decimal format without its pattern")),
+        },
+    })
+}
+
+/// AbstractHistogramAggregator.buildAggregations: the buckets by key
+/// ascending (whatever the order) and, with min_doc_count 0, the
+/// EmptyBucketInfo of the interval, offset, extended bounds (open bounds
+/// infinite, inverted) and the sub-aggregations' empty results
+fn shard_histogram(
+    b: &AggregationBuilder,
+    h: &HistogramBuilder,
+    format: HistFormat,
+    buckets: &[Bucket<i64>],
+    empty_aggs: Option<&[ShardAgg]>,
+    empty: bool,
+) -> Result<InternalHistogram, EsException> {
+    let empty_info = match (h.min_doc_count, empty_aggs) {
+        (0, Some(aggs)) => Some(HistogramEmpty {
+            interval: h.interval,
+            offset: h.offset,
+            min_bound: h.extended_bounds.and_then(|e| e.min).unwrap_or(f64::INFINITY),
+            max_bound: h.extended_bounds.and_then(|e| e.max).unwrap_or(f64::NEG_INFINITY),
+            aggs: results_of(&b.subs, aggs, true)?,
+        }),
+        (0, None) => return Err(EsException::internal(format!("the histogram [{}] without its empty bucket info", b.name))),
+        _ => None,
+    };
+    let buckets = buckets
+        .iter()
+        .map(|x| {
+            Ok(HistogramBucket {
+                key: sortable_long_to_double(x.key),
+                doc_count: x.count as i64,
+                aggs: results_of(&b.subs, &x.subs, empty)?,
+            })
+        })
+        .collect::<Result<Vec<_>, EsException>>()?;
+    Ok(InternalHistogram {
+        order: h.order.clone(),
+        min_doc_count: h.min_doc_count,
+        empty: empty_info,
+        format: hist_format(format, &h.source)?,
+        keyed: h.keyed,
+        buckets,
+    })
+}
+
+/// DateTimeUnit's ids
+fn unit_id(unit: DateTimeUnit) -> u8 {
+    match unit {
+        DateTimeUnit::WeekOfWeekyear => 1,
+        DateTimeUnit::YearOfCentury => 2,
+        DateTimeUnit::QuarterOfYear => 3,
+        DateTimeUnit::MonthOfYear => 4,
+        DateTimeUnit::DayOfMonth => 5,
+        DateTimeUnit::HourOfDay => 6,
+        DateTimeUnit::MinuteOfHour => 7,
+        DateTimeUnit::SecondOfMinute => 8,
+        DateTimeUnit::YearsOfCentury => 9,
+        DateTimeUnit::MonthsOfYear => 10,
+    }
+}
+
+/// DateIntervalWrapper.createRounding, without its offset: a calendar
+/// interval's TimeUnitRounding, a fixed interval's TimeIntervalRounding,
+/// in the time zone
+fn date_rounding(d: &DateHistogramBuilder) -> Result<Rounding, EsException> {
+    let expr = d.interval.as_deref().unwrap_or_default();
+    let zone = zone_id(&d.source);
+    match d.interval_type {
+        IntervalType::Calendar => DateTimeUnit::of_calendar_interval(expr)
+            .map(|u| Rounding::TimeUnit { unit: unit_id(u), zone })
+            .ok_or_else(|| EsException::internal(format!("the calendar interval [{expr}]"))),
+        IntervalType::Fixed => es_index::settings::parse_time_value(expr, "date_histogram.fixedInterval")
+            .map(|interval| Rounding::TimeInterval { interval, zone }),
+        IntervalType::None => Err(EsException::internal(format!("the date histogram interval [{expr}]"))),
+    }
+}
+
+/// DateHistogramAggregator.buildAggregations: the buckets by key
+/// ascending, the rounding's offset and, with min_doc_count 0, the
+/// EmptyBucketInfo of the rounding without its offset, the
+/// sub-aggregations' empty results and the parsed, rounded extended
+/// bounds. (downsampledResultsOffset: the time zone offsets over
+/// downsampled indices are not applied here.)
+fn shard_date_histogram(
+    b: &AggregationBuilder,
+    d: &DateHistogramBuilder,
+    format: HistFormat,
+    buckets: &[Bucket<i64>],
+    empty_aggs: Option<&[ShardAgg]>,
+    bounds: Option<(Option<i64>, Option<i64>)>,
+    empty: bool,
+) -> Result<InternalDateHistogram, EsException> {
+    let empty_info = match (d.min_doc_count, empty_aggs) {
+        (0, Some(aggs)) => Some(DateHistogramEmpty {
+            rounding: date_rounding(d)?,
+            aggs: results_of(&b.subs, aggs, true)?,
+            bounds: bounds.map(|(min, max)| LongBounds { min, max, min_text: None, max_text: None }),
+        }),
+        (0, None) => return Err(EsException::internal(format!("the date histogram [{}] without its empty bucket info", b.name))),
+        _ => None,
+    };
+    let buckets = buckets
+        .iter()
+        .map(|x| Ok(DateHistogramBucket { key: x.key, doc_count: x.count as i64, aggs: results_of(&b.subs, &x.subs, empty)? }))
+        .collect::<Result<Vec<_>, EsException>>()?;
+    Ok(InternalDateHistogram {
+        order: d.order.clone(),
+        min_doc_count: d.min_doc_count,
+        empty: empty_info,
+        offset: d.offset,
+        format: hist_format(format, &d.source)?,
+        keyed: d.keyed,
+        downsampled_results_offset: false,
+        buckets,
+    })
+}
+
 fn key_format(f: KeyFormat) -> Result<DocValueFormat, EsException> {
     Ok(match f {
         KeyFormat::Raw => DocValueFormat::Raw,
         KeyFormat::Tsid => DocValueFormat::Tsid,
         KeyFormat::Ip => DocValueFormat::Ip,
         KeyFormat::RoutingHash => return Err(not_supported("a terms aggregation on [_ts_routing_hash]")),
+    })
+}
+
+/// buildEmptyTermsAggregation (and the numeric terms' buildEmptyResult):
+/// the order as the reduce order, no buckets and nothing other, a doc
+/// count error of 0; an unmapped field's UnmappedTerms
+fn empty_terms(t: &TermsBuilder, buckets: &TermBuckets, shard_size: usize) -> Result<InternalTerms, EsException> {
+    let (kind, format) = match buckets {
+        TermBuckets::Unmapped => (None, DocValueFormat::Raw),
+        TermBuckets::Bytes(kf, _) => (Some(TermsKind::String), key_format(*kf)?),
+        TermBuckets::Long(f, _) => (Some(TermsKind::Long), wire_format(*f, t.source.format.as_deref())?),
+        TermBuckets::Double(f, _) => (Some(TermsKind::Double), wire_format(*f, t.source.format.as_deref())?),
+    };
+    Ok(InternalTerms {
+        reduce_order: t.order.clone(),
+        order: t.order.clone(),
+        required_size: t.required_size,
+        min_doc_count: t.min_doc_count,
+        mapped: kind.map(|kind| MappedTerms {
+            kind,
+            doc_count_error: Some(0),
+            format,
+            shard_size: shard_size.min(i32::MAX as usize) as i32,
+            show_term_doc_count_error: t.show_term_doc_count_error,
+            other_doc_count: 0,
+            buckets: Vec::new(),
+        }),
     })
 }
 
@@ -221,7 +467,12 @@ fn reduce_list(lists: Vec<Vec<InternalAggregation>>) -> Result<Vec<InternalAggre
 fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>, EsException> {
     aggs.into_iter()
         .map(|a| match a.body {
-            InternalBody::Terms(_) => reduce_group(vec![a], 1),
+            // mustReduceOnSingleInternalAgg: the bucket aggregations
+            InternalBody::Terms(_)
+            | InternalBody::Histogram(_)
+            | InternalBody::DateHistogram(_)
+            | InternalBody::Single { .. }
+            | InternalBody::Filters { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
         .collect()
@@ -329,8 +580,127 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
             }
             InternalBody::Stats { format, count, min, max, sum: sum.value }
         }
+        InternalBody::ExtendedStats { format, sigma, .. } => {
+            let (format, sigma) = (format.clone(), *sigma);
+            let (mut count, mut min, mut max, mut sum, mut squares) = (0i64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new(), Kahan::new());
+            for a in &aggs {
+                if let InternalBody::ExtendedStats { count: c, min: lo, max: hi, sum: s, sum_of_squares: q, .. } = a.body {
+                    count += c;
+                    min = java_min(min, lo);
+                    max = java_max(max, hi);
+                    sum.add(s);
+                    squares.add(q);
+                }
+            }
+            InternalBody::ExtendedStats { format, count, min, max, sum: sum.value, sum_of_squares: squares.value, sigma }
+        }
+        InternalBody::Single { kind, .. } => {
+            // the leader's sub-aggregations size the reducer of them all
+            let kind = *kind;
+            let mut doc_count = 0i64;
+            let mut lists = Vec::with_capacity(aggs.len());
+            for a in aggs {
+                if let InternalBody::Single { doc_count: c, aggs, .. } = a.body {
+                    doc_count += c;
+                    lists.push(aggs);
+                }
+            }
+            InternalBody::Single { kind, doc_count, aggs: reduce_several(lists, size)? }
+        }
+        InternalBody::Filters { keyed, keyed_bucket, buckets } => {
+            // FixedMultiBucketAggregatorsReducer: each position's buckets,
+            // keyed as the leader's
+            let (keyed, keyed_bucket) = (*keyed, *keyed_bucket);
+            let keys: Vec<Option<String>> = buckets.iter().map(|b| b.key.clone()).collect();
+            let mut counts = vec![0i64; keys.len()];
+            let mut lists: Vec<Vec<Vec<InternalAggregation>>> = keys.iter().map(|_| Vec::with_capacity(aggs.len())).collect();
+            for a in aggs {
+                let InternalBody::Filters { buckets, .. } = a.body else { continue };
+                if buckets.len() != keys.len() {
+                    return Err(EsException::internal(format!("filters results of {} and {} buckets", buckets.len(), keys.len())));
+                }
+                for (i, b) in buckets.into_iter().enumerate() {
+                    counts[i] += b.doc_count;
+                    lists[i].push(b.aggs);
+                }
+            }
+            let buckets = keys
+                .into_iter()
+                .zip(counts)
+                .zip(lists)
+                .map(|((key, doc_count), lists)| Ok(FiltersBucket { key, doc_count, aggs: reduce_several(lists, size)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::Filters { keyed, keyed_bucket, buckets }
+        }
+        InternalBody::Histogram(_) => return reduce_histogram(aggs),
+        InternalBody::DateHistogram(_) => return reduce_date_histogram(aggs),
     };
     Ok(InternalAggregation { name, metadata, body })
+}
+
+/// InternalHistogram's leader reducer, partially: the buckets merged by
+/// key (Double.compare), each key's reduced (BucketReducer: the counts
+/// summed, the sub-aggregations through an AggregatorsReducer), every one
+/// kept; the leader's order, min_doc_count, empty bucket info, format
+fn reduce_histogram(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    let mut leader: Option<(String, es_codec::stream::Generic, InternalHistogram)> = None;
+    let mut lists = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        let InternalBody::Histogram(mut h) = a.body else { continue };
+        let buckets = std::mem::take(&mut h.buckets);
+        if !buckets.is_empty() {
+            lists.push(buckets);
+        }
+        leader.get_or_insert((a.name, a.metadata, *h));
+    }
+    let (name, metadata, mut h) = leader.expect("a leading histogram");
+    let groups = merge_groups(
+        lists,
+        |a: &HistogramBucket, b: &HistogramBucket| java_double_compare(a.key, b.key) == Ordering::Less,
+        |a, b| java_double_compare(a.key, b.key) == Ordering::Equal,
+    );
+    h.buckets = groups
+        .into_iter()
+        .map(|g| {
+            let (key, n) = (g[0].key, g.len());
+            let doc_count = g.iter().map(|b| b.doc_count).sum();
+            let aggs = reduce_several(g.into_iter().map(|b| b.aggs).collect(), n)?;
+            Ok(HistogramBucket { key, doc_count, aggs })
+        })
+        .collect::<Result<Vec<_>, EsException>>()?;
+    Ok(InternalAggregation { name, metadata, body: InternalBody::Histogram(Box::new(h)) })
+}
+
+/// InternalDateHistogram's leader reducer, partially, as a histogram's;
+/// its keys compared as doubles (reduceBuckets holds the current key in
+/// a double)
+fn reduce_date_histogram(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    let mut leader: Option<(String, es_codec::stream::Generic, InternalDateHistogram)> = None;
+    let mut lists = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        let InternalBody::DateHistogram(mut h) = a.body else { continue };
+        let buckets = std::mem::take(&mut h.buckets);
+        if !buckets.is_empty() {
+            lists.push(buckets);
+        }
+        leader.get_or_insert((a.name, a.metadata, *h));
+    }
+    let (name, metadata, mut h) = leader.expect("a leading date histogram");
+    let groups = merge_groups(
+        lists,
+        |a: &DateHistogramBucket, b: &DateHistogramBucket| a.key < b.key,
+        |a, b| a.key as f64 == b.key as f64,
+    );
+    h.buckets = groups
+        .into_iter()
+        .map(|g| {
+            let (key, n) = (g[0].key, g.len());
+            let doc_count = g.iter().map(|b| b.doc_count).sum();
+            let aggs = reduce_several(g.into_iter().map(|b| b.aggs).collect(), n)?;
+            Ok(DateHistogramBucket { key, doc_count, aggs })
+        })
+        .collect::<Result<Vec<_>, EsException>>()?;
+    Ok(InternalAggregation { name, metadata, body: InternalBody::DateHistogram(Box::new(h)) })
 }
 
 fn terms_of(a: &InternalAggregation) -> &InternalTerms {
@@ -420,13 +790,11 @@ fn reduce_terms(aggs: Vec<InternalAggregation>, size: usize) -> Result<InternalA
         }
     }
     let reduce_order = this_reduce_order.unwrap_or_else(|| this.order.clone());
-    // shard and partial results travel in key order: a merge sort (the
-    // legacy hash reduction of results in other orders is not ported)
-    if !reduce_order.is_key_order() {
-        return Err(not_supported("reducing terms results that are not sorted by key"));
-    }
+    // reduceBuckets: results in key order merge sorted; otherwise (an empty
+    // result's reduce order is its order) grouped through a HashMap
+    let key_order = reduce_order.is_key_order();
     let asc = reduce_order.is_key_asc();
-    let groups = merge_by_key(lists, asc);
+    let groups = if key_order { merge_by_key(lists, asc) } else { legacy_groups(lists, &this_mapped.format)? };
     let mut result = Vec::new();
     if this.order.is_key_order() && this.min_doc_count <= 1 {
         for g in groups {
@@ -457,7 +825,11 @@ fn reduce_terms(aggs: Vec<InternalAggregation>, size: usize) -> Result<InternalA
         name,
         metadata,
         body: InternalBody::Terms(Box::new(InternalTerms {
-            reduce_order: if asc { BucketOrder::KeyAsc } else { BucketOrder::KeyDesc },
+            reduce_order: match (key_order, asc) {
+                (true, true) => BucketOrder::KeyAsc,
+                (true, false) => BucketOrder::KeyDesc,
+                (false, _) => reduce_order,
+            },
             order: this.order.clone(),
             required_size: this.required_size,
             min_doc_count: this.min_doc_count,
@@ -488,32 +860,82 @@ fn doc_count_error(order: &BucketOrder, m: &MappedTerms) -> i64 {
     }
 }
 
+/// reduceLegacy: the buckets grouped by their getKey() in a `new
+/// HashMap<>()` filled by computeIfAbsent, the groups in its iteration
+/// order, each group's buckets in the order they came
+fn legacy_groups(lists: Vec<Vec<TermsBucket>>, format: &DocValueFormat) -> Result<Vec<Vec<TermsBucket>>, EsException> {
+    #[derive(PartialEq)]
+    enum Key {
+        Text(String),
+        Long(i64),
+        /// Double.equals: by doubleToLongBits
+        Bits(i64),
+    }
+    let mut keys: Vec<Key> = Vec::new();
+    let mut hashes: Vec<i32> = Vec::new();
+    let mut groups: Vec<Vec<TermsBucket>> = Vec::new();
+    for b in lists.into_iter().flatten() {
+        let key = match &b.key {
+            // StringTerms.Bucket.getKey: the key as its format prints it
+            TermKey::Bytes(t) => Key::Text(match format {
+                DocValueFormat::Raw => String::from_utf8_lossy(t).into_owned(),
+                DocValueFormat::Ip => match <&[u8; 16]>::try_from(t.as_slice()) {
+                    Ok(b) => es_data::inet::to_addr_string(es_data::inet::Addr::decode(b)),
+                    Err(_) => return Err(EsException::internal("an ip term that is not 16 bytes")),
+                },
+                other => return Err(not_supported(&format!("reducing terms of the format {other:?} out of key order"))),
+            }),
+            TermKey::Long(v) => Key::Long(*v),
+            TermKey::Double(v) => Key::Bits(if v.is_nan() { 0x7ff8_0000_0000_0000 } else { v.to_bits() as i64 }),
+        };
+        match keys.iter().position(|k| *k == key) {
+            Some(i) => groups[i].push(b),
+            None => {
+                hashes.push(match &key {
+                    Key::Text(s) => string_hash_code(s),
+                    // Long.hashCode and Double.hashCode
+                    Key::Long(v) | Key::Bits(v) => (v ^ ((*v as u64) >> 32) as i64) as i32,
+                });
+                keys.push(key);
+                groups.push(vec![b]);
+            }
+        }
+    }
+    let mut slots: Vec<Option<Vec<TermsBucket>>> = groups.into_iter().map(Some).collect();
+    Ok(compute_if_absent_hash_order(&hashes).into_iter().map(|i| slots[i].take().expect("each group once")).collect())
+}
+
 /// reduceMergeSort: the lists' buckets merged by key through a Lucene
 /// PriorityQueue, each key's buckets in the order the queue gives them
 fn merge_by_key(lists: Vec<Vec<TermsBucket>>, asc: bool) -> Vec<Vec<TermsBucket>> {
-    let cmp = |a: &TermKey, b: &TermKey| if asc { key_cmp(a, b) } else { key_cmp(b, a) };
-    // first the places, in order, then the buckets moved out
+    let cmp = move |a: &TermKey, b: &TermKey| if asc { key_cmp(a, b) } else { key_cmp(b, a) };
+    merge_groups(lists, |a, b| cmp(&a.key, &b.key) == Ordering::Less, |a, b| cmp(&a.key, &b.key) == Ordering::Equal)
+}
+
+/// Sorted lists merged through a Lucene PriorityQueue of their heads
+/// (`less` its lessThan), the items `same` as the one before them grouped
+/// with it, each group's items in the order the queue gives them
+fn merge_groups<T>(lists: Vec<Vec<T>>, less: impl Fn(&T, &T) -> bool, same: impl Fn(&T, &T) -> bool) -> Vec<Vec<T>> {
+    // first the places, in order, then the items moved out
     let mut places: Vec<Vec<(usize, usize)>> = Vec::new();
     {
         let lists = &lists;
-        let mut pq = PriorityQueue::new(|a: &(usize, usize), b: &(usize, usize)| {
-            cmp(&lists[a.0][a.1].key, &lists[b.0][b.1].key) == Ordering::Less
-        });
+        let mut pq = PriorityQueue::new(|a: &(usize, usize), b: &(usize, usize)| less(&lists[a.0][a.1], &lists[b.0][b.1]));
         for (i, l) in lists.iter().enumerate() {
             if !l.is_empty() {
                 pq.add((i, 0));
             }
         }
-        let mut same: Vec<(usize, usize)> = Vec::new();
+        let mut group: Vec<(usize, usize)> = Vec::new();
         let mut last: Option<(usize, usize)> = None;
         while let Some(&top) = pq.top() {
             if let Some(l) = last {
-                if cmp(&lists[top.0][top.1].key, &lists[l.0][l.1].key) != Ordering::Equal {
-                    places.push(std::mem::take(&mut same));
+                if !same(&lists[top.0][top.1], &lists[l.0][l.1]) {
+                    places.push(std::mem::take(&mut group));
                 }
             }
             last = Some(top);
-            same.push(top);
+            group.push(top);
             if top.1 + 1 < lists[top.0].len() {
                 pq.top_mut().expect("a top").1 += 1;
                 pq.update_top();
@@ -521,12 +943,12 @@ fn merge_by_key(lists: Vec<Vec<TermsBucket>>, asc: bool) -> Vec<Vec<TermsBucket>
                 pq.pop();
             }
         }
-        if !same.is_empty() {
-            places.push(same);
+        if !group.is_empty() {
+            places.push(group);
         }
     }
-    let mut slots: Vec<Vec<Option<TermsBucket>>> = lists.into_iter().map(|l| l.into_iter().map(Some).collect()).collect();
-    places.into_iter().map(|g| g.into_iter().map(|(l, p)| slots[l][p].take().expect("each bucket once")).collect()).collect()
+    let mut slots: Vec<Vec<Option<T>>> = lists.into_iter().map(|l| l.into_iter().map(Some).collect()).collect();
+    places.into_iter().map(|g| g.into_iter().map(|(l, p)| slots[l][p].take().expect("each item once")).collect()).collect()
 }
 
 /// reduceBucket: the doc counts summed, the doc count errors summed
@@ -644,4 +1066,86 @@ mod tests {
         let m = out.iter().find(|a| a.name == "m").unwrap();
         assert_eq!(m.body, InternalBody::Min { format: DocValueFormat::Bool, value: 3.0, non_empty: true });
     }
+
+    fn histogram(buckets: Vec<(f64, i64, f64)>) -> InternalAggregation {
+        let sum = |v: f64| InternalAggregation { name: "s".into(), metadata: Generic::Null, body: InternalBody::Sum { format: DocValueFormat::Raw, value: v } };
+        InternalAggregation {
+            name: "h".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Histogram(Box::new(InternalHistogram {
+                order: BucketOrder::CountDesc,
+                min_doc_count: 3,
+                empty: None,
+                format: DocValueFormat::Raw,
+                keyed: false,
+                buckets: buckets
+                    .into_iter()
+                    .map(|(key, doc_count, s)| HistogramBucket { key, doc_count, aggs: vec![sum(s)] })
+                    .collect(),
+            })),
+        }
+    }
+
+    #[test]
+    fn a_partial_histogram_reduction_merges_by_key_and_keeps_buckets_under_min_doc_count() {
+        let a = histogram(vec![(0.0, 1, 1.0), (2.0, 4, 2.0)]);
+        let b = histogram(vec![(-2.0, 2, 5.0), (2.0, 1, 0.5)]);
+        let out = partial_reduce(vec![vec![a], vec![b]]).unwrap().unwrap();
+        let InternalBody::Histogram(h) = &out[0].body else { panic!("a histogram") };
+        let got: Vec<(f64, i64, &InternalBody)> = h.buckets.iter().map(|b| (b.key, b.doc_count, &b.aggs[0].body)).collect();
+        let sum = |v: f64| InternalBody::Sum { format: DocValueFormat::Raw, value: v };
+        assert_eq!(got, vec![(-2.0, 2, &sum(5.0)), (0.0, 1, &sum(1.0)), (2.0, 5, &sum(2.5))]);
+        // the order is the final reduction's to apply
+        assert_eq!(h.order, BucketOrder::CountDesc);
+    }
+
+    #[test]
+    fn filters_reduce_by_position_and_single_buckets_sum() {
+        let filters = |counts: [i64; 2]| InternalAggregation {
+            name: "f".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Filters {
+                keyed: true,
+                keyed_bucket: true,
+                buckets: vec![
+                    FiltersBucket { key: Some("a".into()), doc_count: counts[0], aggs: Vec::new() },
+                    FiltersBucket { key: Some("_other_".into()), doc_count: counts[1], aggs: Vec::new() },
+                ],
+            },
+        };
+        let missing = |n: i64| InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Single { kind: SingleKind::Missing, doc_count: n, aggs: Vec::new() },
+        };
+        let out = partial_reduce(vec![vec![filters([1, 2]), missing(3)], vec![filters([4, 0]), missing(5)]]).unwrap().unwrap();
+        let f = out.iter().find(|a| a.name == "f").unwrap();
+        let InternalBody::Filters { buckets, .. } = &f.body else { panic!("filters") };
+        assert_eq!(buckets.iter().map(|b| (b.key.as_deref().unwrap(), b.doc_count)).collect::<Vec<_>>(), vec![("a", 5), ("_other_", 2)]);
+        let m = out.iter().find(|a| a.name == "m").unwrap();
+        assert_eq!(m.body, InternalBody::Single { kind: SingleKind::Missing, doc_count: 8, aggs: Vec::new() });
+    }
+
+
+    #[test]
+    fn an_empty_result_in_count_order_sends_the_reduction_through_a_hash_map() {
+        let count = BucketOrder::Compound(vec![BucketOrder::CountDesc, BucketOrder::KeyAsc]);
+        let collected = terms("t", count.clone(), 25, vec![("k1", 3), ("b", 2), ("k0", 1)]);
+        // buildNoValuesResult: the order as its reduce order, no buckets
+        let mut empty = terms("t", count.clone(), 25, vec![]);
+        if let InternalBody::Terms(t) = &mut empty.body {
+            t.reduce_order = count.clone();
+            t.mapped.as_mut().unwrap().doc_count_error = Some(0);
+        }
+        let out = partial_reduce(vec![vec![collected], vec![empty]]).unwrap().unwrap();
+        let keys: Vec<&[u8]> =
+            mapped(&out[0]).buckets.iter().map(|b| if let TermKey::Bytes(k) = &b.key { k.as_slice() } else { panic!("bytes") }).collect();
+        // the keys in the order they were added
+        let added = ["k1", "b", "k0"];
+        let order = compute_if_absent_hash_order(&added.map(string_hash_code));
+        let expected: Vec<&[u8]> = order.into_iter().map(|i| added[i].as_bytes()).collect();
+        assert_eq!(keys, expected);
+        assert_eq!(terms_of(&out[0]).reduce_order, count);
+    }
+
 }

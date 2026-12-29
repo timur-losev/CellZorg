@@ -553,7 +553,7 @@ pub(super) fn collect_terms(
                 }
             }
             let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
-            Ok(ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, b), other, shard_size })
+            Ok(ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, b), other, shard_size, no_values: false })
         }
         _ => {
             let filter = match &opts.include_exclude {
@@ -593,7 +593,7 @@ pub(super) fn collect_terms(
             let (b, other) = terms_buckets(reader, keyed, zero_keys, spec, r, types, &thresholds)?;
             let format = r.format.unwrap_or(Format::Raw);
             let buckets = if floating { TermBuckets::Double(format, b) } else { TermBuckets::Long(format, b) };
-            Ok(ShardAgg::Terms { buckets, other, shard_size })
+            Ok(ShardAgg::Terms { buckets, other, shard_size, no_values: false })
         }
     }
 }

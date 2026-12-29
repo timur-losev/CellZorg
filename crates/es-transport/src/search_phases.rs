@@ -958,6 +958,7 @@ mod tests {
                 .map(|a| match &a.kind {
                     BuilderKind::Terms(t) => (a.name.clone(), format!("terms {} {:?}", t.required_size, t.order), t.source.field.clone()),
                     BuilderKind::Metric { ty, source } => (a.name.clone(), ty.name().to_string(), source.field.clone()),
+                    other => (a.name.clone(), other.type_name().to_string(), None),
                 })
                 .collect()
         };

@@ -1339,6 +1339,10 @@ pub enum ShardAgg {
         /// doc counts of the buckets outside the shard's top shard_size
         other: u64,
         shard_size: usize,
+        /// global ordinals over a shard holding no value of the field
+        /// (valueCount 0): Elasticsearch answers buildNoValuesResult, the
+        /// empty aggregation, which the transport form tells apart
+        no_values: bool,
     },
     /// InternalHistogram and InternalDateHistogram
     Histogram {
@@ -2987,6 +2991,7 @@ fn collect_terms(
         order.is_count_desc() && distinct.len() >= size
     };
     let mut thresholds = Thresholds { shard_size, shard_min, order, below_min_uncounted: false };
+    let mut no_values = false;
     let (buckets, other) = match r.source {
         Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         // UnmappedTerms: no values, no missing value to read instead
@@ -3015,6 +3020,9 @@ fn collect_terms(
             let missing = missing.filter(|m| filter.as_ref().is_none_or(|f| f.accept(m)));
             let mut keyed = Vec::with_capacity(matching.len());
             let mut all_terms: Vec<Vec<u8>> = Vec::new();
+            // the shard's global ordinals' valueCount is 0 when no segment
+            // holds a term
+            let mut any_term = false;
             for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
                 let mut pairs = Vec::new();
                 let doc_counts = DocCounts::load(leaf).map_err(internal)?;
@@ -3025,6 +3033,7 @@ fn collect_terms(
                 };
                 match ordinals {
                     Some((ords, terms)) => {
+                        any_term |= !terms.is_empty();
                         let accepted: Option<Vec<bool>> =
                             filter.as_ref().map(|f| terms.iter().map(|t| f.accept(t)).collect());
                         let ok = |o: usize| accepted.as_ref().is_none_or(|a| a[o]);
@@ -3068,6 +3077,7 @@ fn collect_terms(
                 }
                 keyed.push(pairs);
             }
+            no_values = mode == ExecutionMode::GlobalOrdinals && opts.missing.is_none() && !any_term;
             // global ordinals always fill in the blanks, and hold the
             // missing value even over no segment
             if zeros && mode == ExecutionMode::GlobalOrdinals {
@@ -3153,7 +3163,7 @@ fn collect_terms(
         }
         Source::GeoPoint => unreachable!("resolve refuses terms on a geo_point field"),
     };
-    Ok(ShardAgg::Terms { buckets, other, shard_size })
+    Ok(ShardAgg::Terms { buckets, other, shard_size, no_values })
 }
 
 /// A numeric source's shard buckets: each matching doc's keys (`key` of
@@ -3704,7 +3714,7 @@ fn reduce_terms(
 ) -> Result<Reduced, DslError> {
     fn terms(a: &ShardAgg) -> (&TermBuckets, u64, usize) {
         match a {
-            ShardAgg::Terms { buckets, other, shard_size } => (buckets, *other, *shard_size),
+            ShardAgg::Terms { buckets, other, shard_size, .. } => (buckets, *other, *shard_size),
             _ => unreachable!("a terms aggregation's shard results are terms"),
         }
     }
@@ -4458,7 +4468,7 @@ mod tests {
         let counts: HashMap<i64, u64> = buckets.iter().copied().collect();
         let shard_size = suggest_shard_side_queue_size(size);
         let (b, other) = shard_top(counts, &Thresholds { shard_size, shard_min: 0, order: &TermsOrder::default(), below_min_uncounted: false });
-        ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size }
+        ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size, no_values: false }
     }
 
     /// DocValueFormat.Decimal of a metric: its text, and the
@@ -4570,7 +4580,7 @@ mod tests {
             let counts: HashMap<i64, u64> = buckets.iter().copied().collect();
             let shard_size = if order.is_key_order() { size } else { suggest_shard_side_queue_size(size) };
             let (b, other) = shard_top(counts, &Thresholds { shard_size, shard_min: 0, order, below_min_uncounted: false });
-            ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size }
+            ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size, no_values: false }
         };
         // shard 1 keeps 9 and 5 (other 4), shard 2 9 and 7; the merge
         // drops 5 (other 4 + 1)
@@ -4597,7 +4607,7 @@ mod tests {
         // sorts before 0xF0... though "8AAAAA" < "EAAAAA" as text
         let specs = [spec("t", AggKind::Terms { size: 10, order: TermsOrder::default(), opts: TermsOpts::default() })];
         let buckets = vec![(vec![0xF0, 0, 0, 0], 2), (vec![0x10, 0, 0, 0], 2)];
-        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, plain(buckets)), other: 0, shard_size: 25 }];
+        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, plain(buckets)), other: 0, shard_size: 25, no_values: false }];
         assert_eq!(
             reduce(&specs, &[], &[shard], false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"EAAAAA","doc_count":2},{"key":"8AAAAA","doc_count":2}]}}"#
@@ -4622,14 +4632,14 @@ mod tests {
         );
         // an unmapped first shard does not lead; a mapped one later does
         let shards = vec![
-            vec![ShardAgg::Terms { buckets: TermBuckets::Unmapped, other: 0, shard_size: 11 }],
+            vec![ShardAgg::Terms { buckets: TermBuckets::Unmapped, other: 0, shard_size: 11, no_values: false }],
             vec![long_terms(&[(5, 4)], 1)],
         ];
         assert_eq!(
             reduce(&specs, &[], &shards, false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":5,"doc_count":4}]}}"#
         );
-        let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, plain(vec![(b"a".to_vec(), 1)])), other: 0, shard_size: 11 };
+        let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, plain(vec![(b"a".to_vec(), 1)])), other: 0, shard_size: 11, no_values: false };
         let shards = vec![vec![bytes], vec![long_terms(&[(5, 4)], 1)]];
         assert_eq!(reduce(&specs, &[], &shards, false).unwrap_err().kind, "unsupported_query_exception");
     }
@@ -4721,7 +4731,7 @@ mod tests {
             count,
             subs: vec![metric(Format::Raw, true, values), metric(Format::Raw, true, values)],
         };
-        let shard = |b: Vec<Bucket<i64>>| vec![ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other: 0, shard_size: 10 }];
+        let shard = |b: Vec<Bucket<i64>>| vec![ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, b), other: 0, shard_size: 10, no_values: false }];
         // key 1 on both shards: its two lists reduce through the HashMap
         // (zz in bucket 0 of 2, then a); key 2 on one shard keeps its order
         let shards = [shard(vec![bucket(1, 1, &[3.0]), bucket(2, 1, &[-0.0])]), shard(vec![bucket(1, 2, &[5.0, 1.0])])];
@@ -4737,7 +4747,7 @@ mod tests {
         let mut t2 = spec("d", AggKind::Terms { size: 10, order: TermsOrder(vec![(OrderBy::Key, true)]), opts: TermsOpts::default() });
         t2.subs = Vec::new();
         let keys = plain(vec![(double_to_sortable_long(-1.5), 1), (double_to_sortable_long(0.25), 2)]);
-        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Double(Format::Raw, keys), other: 0, shard_size: 10 }];
+        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Double(Format::Raw, keys), other: 0, shard_size: 10, no_values: false }];
         assert_eq!(
             reduce(&[t2], &[], &[shard], false).unwrap(),
             r#"{"d":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":-1.5,"doc_count":1},{"key":0.25,"doc_count":2}]}}"#
