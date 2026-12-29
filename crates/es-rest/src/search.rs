@@ -2839,6 +2839,28 @@ impl Node {
         // the DFS phase, dfs_query_then_fetch over more than one shard (a
         // scroll's rounds search with the statistics its opening gathered)
         let dfs = !continuing && (knn_count > 0 || (dfs_requested && total_shards > 1));
+        // the DFS phase of a coordinating node's dfs_query_then_fetch
+        // search, for the one shard it names (DfsPhase.collectStatistics):
+        // the statistics its query and rescore queries read and the
+        // shard's document count, in place of the query phase
+        if let Some(slot) = &outer_params.wire_dfs {
+            let [(_, t)] = shards[..] else {
+                return Err(EsException::internal(format!("the DFS phase of {} shards", shards.len())));
+            };
+            let no_knn: Vec<Vec<Vec<LeafHit>>> = vec![vec![Vec::new(); 1]; knn_count];
+            let (query, _) = tr(t)
+                .shard_queries(&mut readers[0], &no_knn, 0, (slots[0], num_shards))
+                .map_err(|e| shard_exception_of(e, &targets[t]))?;
+            let mut queries = vec![query];
+            queries.extend(
+                tr(t).rescore.iter().filter(|r| matches!(r.kind, crate::rescore::Kind::Query)).map(|r| r.query.clone()),
+            );
+            let stats = core_codec_lucene::statistics::note_statistics(&mut readers[0], &queries, ES_DEFAULT_SIMILARITY)
+                .map_err(|(i, e)| shard_exception_of(search_failure(&queries[i])(e), &targets[t]))?;
+            let max_doc = readers[0].leaves.iter().map(|l| l.seg.max_doc).sum::<i32>();
+            *slot.lock().unwrap() = Some((stats, max_doc));
+            return Ok(Response::json(200, "{}".to_string()));
+        }
         // DfsPhase.collectStatistics on each shard: the statistics the
         // weights of its query and rescore queries read, then
         // DfsQueryPhase.aggregateDfs: summed, every shard searching with
@@ -2874,6 +2896,13 @@ impl Node {
             let aggregated = Arc::new(core_codec_lucene::statistics::SearcherStatistics::merge(&noted));
             for reader in readers.iter_mut() {
                 reader.statistics.given = Some(aggregated.clone());
+            }
+        }
+        // the query phase after a coordinating node's DFS phase: the
+        // statistics of every shard, summed (ContextIndexSearcher.setAggregatedDfs)
+        if let Some(given) = &outer_params.given_statistics {
+            for reader in readers.iter_mut() {
+                reader.statistics.given = Some(given.clone());
             }
         }
         // with profile: each shard's knn searches, profiled
@@ -2925,14 +2954,15 @@ impl Node {
             _ => vec![None; shards.len()],
         };
         // IndicesService.canCache: not a scroll, not DFS (a knn section
-        // searches dfs_query_then_fetch), not profiled, not
+        // searches dfs_query_then_fetch, and so does the query phase of a
+        // coordinator's DFS search of a shard here), not profiled, not
         // request_cache=false, and, without
         // the parameter, the index's setting on and no hits asked for; then
         // SearchExecutionContext.isCacheable: a query that read the
         // request's current time is not cached (scripts and unseeded random
         // scores are not served, so nothing else makes it uncacheable).
         let request_key =
-            (!is_scroll && !dfs && !profiling && request.request_cache != Some(false))
+            (!is_scroll && !dfs && outer_params.given_statistics.is_none() && !profiling && request.request_cache != Some(false))
                 .then(|| request_cache_key(req, is_search, &request.body));
         let cache_entry = |s: usize, t: usize, reader: &IndexReader| -> Option<CacheEntry> {
             let key = request_key.as_ref()?;

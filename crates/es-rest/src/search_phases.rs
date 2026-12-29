@@ -20,6 +20,10 @@
 //   search/SearchService.java (executeQueryPhase: the null result of a
 //     shard that cannot match, the fetch of a search of one shard)
 //   search/query/QuerySearchResult.java (nullInstance)
+//   search/SearchService.java (executeDfsPhase, executeQueryPhase of a
+//     QuerySearchRequest, executeFetchPhase: the aggregated DFS),
+//     search/dfs/DfsPhase.java (collectStatistics),
+//     search/internal/LegacyReaderContext.java (getShardSearchRequest)
 //   search/SearchService.java (canMatch(CanMatchNodeRequest), canMatch)
 //   common/lucene/Lucene.java (TopDocs.merge of field documents:
 //     mergeTopDocs over TopFieldDocs)
@@ -57,8 +61,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use core_codec_lucene::statistics::{CollectionStats, SearcherStatistics, TermStats};
 use es_codec::stream::StreamOut;
 use es_index::errors::EsException;
+use es_transport::dfs::{DfsResult, FieldStatistic, QuerySearchRequest, TermStatistic};
 use es_transport::exception::{from_es_exception, WireException};
 use es_transport::search::{SearchHit, WireError};
 use es_transport::search_phases::{
@@ -104,6 +110,8 @@ struct PhaseContext {
     fetch_scores: bool,
     /// each rescorer's rescored documents, as the query result named them
     rescored: Vec<(i32, Vec<i32>)>,
+    /// after a DFS phase, the statistics the query scored with
+    statistics: Option<Arc<SearcherStatistics>>,
     last_access: Instant,
     keep_alive_ms: i64,
 }
@@ -122,7 +130,31 @@ fn reap(map: &mut HashMap<(String, i64), PhaseContext>) {
 }
 
 fn free(id: &ContextId) -> bool {
-    contexts().lock().unwrap().remove(&(id.session_id.clone(), id.id)).is_some()
+    let key = (id.session_id.clone(), id.id);
+    let freed = contexts().lock().unwrap().remove(&key).is_some();
+    dfs_contexts().lock().unwrap().remove(&key).is_some() || freed
+}
+
+/// A shard's context between its DFS and query phases: the search it
+/// runs, and when it was last used
+struct DfsContext {
+    request: ShardSearchRequest,
+    last_access: Instant,
+    keep_alive_ms: i64,
+}
+
+/// The contexts the DFS phase opened, by session and id
+fn dfs_contexts() -> &'static Mutex<HashMap<(String, i64), DfsContext>> {
+    static CONTEXTS: OnceLock<Mutex<HashMap<(String, i64), DfsContext>>> = OnceLock::new();
+    CONTEXTS.get_or_init(Default::default)
+}
+
+/// The keep alive of a shard request's context: the request's, else
+/// search.default_keep_alive
+fn keep_alive_ms(node: &Node, r: &ShardSearchRequest) -> i64 {
+    r.keep_alive
+        .map(|t| t.millis())
+        .unwrap_or_else(|| node.indices.as_ref().map_or(300_000, |i| i.cluster_settings().default_keep_alive_ms()))
 }
 
 /// SearchContextMissingException
@@ -198,7 +230,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     let keep_alive_ms = indices.cluster_settings().default_keep_alive_ms();
     let mut outcomes: Vec<Result<ShardOutcome, EsException>> = Vec::with_capacity(r.shards.len());
     for shard in &r.shards {
-        outcomes.push(query_shard(node, r, shard, top_n));
+        outcomes.push(query_shard(node, r, shard, top_n, None));
     }
     // the reduction: the shards' top documents merged (by score or sort
     // values, then the data node's index of the shard, then the document),
@@ -370,6 +402,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                             docs: o.docs,
                             fetch_scores,
                             rescored: o.rescored.clone(),
+                            statistics: None,
                             last_access: Instant::now(),
                             keep_alive_ms,
                         },
@@ -411,25 +444,144 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
 pub fn query_handler(node: Arc<Node>) -> RequestHandler {
     Arc::new(move |body: &[u8], version| {
         let request = ShardSearchRequest::read_request(body, version).map_err(unreadable)?;
-        shard_query(&node, &request, version).map_err(|e| from_es_exception(&e))
+        shard_query(&node, &request, version, None).map_err(|e| from_es_exception(&e))
     })
 }
 
-/// SearchService.executeQueryPhase for one shard: a request that may be
-/// answered with a null result is, when the query cannot match there;
-/// otherwise the shard's query runs as in a node's batched query, and its
-/// result carries its own top documents and aggregations. A search of one
-/// shard fetches its hits at once (QueryFetchSearchResult) and frees its
-/// context; otherwise the context is kept for the fetch when the shard
-/// has hits.
-fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+/// The handler of the DFS phase (search[phase/dfs])
+pub fn dfs_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = es_transport::dfs::read_dfs_request(body, version).map_err(unreadable)?;
+        shard_dfs(&node, &request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// The handler of the query phase after the DFS phase (search[phase/query/id])
+pub fn query_id_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = QuerySearchRequest::read_request(body, version).map_err(unreadable)?;
+        shard_query_id(&node, &request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// What this node refuses of a shard request
+fn check_shard_request(r: &ShardSearchRequest) -> Result<(), EsException> {
     if !r.enable_shard_results_skip_request {
         return Err(not_supported("a query phase whose result carries its shard request"));
     }
     if r.wait_for_checkpoint != -2 {
         return Err(not_supported("a query phase that waits for a checkpoint"));
     }
-    let search = es_transport::search::SearchRequest {
+    Ok(())
+}
+
+/// SearchService.executeDfsPhase: the statistics the shard's query and
+/// rescore queries read (DfsPhase.collectStatistics), the fields in the
+/// order of the HashMap Elasticsearch gathers them in, the terms by field
+/// and bytes (Elasticsearch's order follows their salted hashes); the
+/// context, holding the shard's search, is kept for the query phase
+fn shard_dfs(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    // (knn searches and profiling, which the DFS phase also answers, are
+    // refused as the source is read)
+    check_shard_request(r)?;
+    crate::shard_get::index_service_safe(node, &r.shard_id)?;
+    if r.alias_filter.filter.is_some() {
+        return Err(not_supported("the filter of an alias"));
+    }
+    let mut search = shard_search_of(r);
+    search.indices = vec![r.shard_id.index.clone()];
+    search.preference = Some(format!("_shards:{}", r.shard_id.shard));
+    let (stats, max_doc) = crate::remote_search::dfs_shard(node, &search).map_err(one_shard_failure)?;
+    let mut terms: Vec<TermStatistic> = stats
+        .terms
+        .iter()
+        .map(|((field, term), t)| TermStatistic {
+            field: field.clone(),
+            term: term.clone(),
+            doc_freq: t.doc_freq as i64,
+            total_term_freq: t.total_term_freq as i64,
+        })
+        .collect();
+    terms.sort_by(|a, b| (&a.field, &a.term).cmp(&(&b.field, &b.term)));
+    let mut names: Vec<&str> = stats.fields.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let fields = core_codec_lucene::java_hash::hash_map_order(&names)
+        .into_iter()
+        .map(|i| {
+            let c = &stats.fields[names[i]];
+            FieldStatistic {
+                field: names[i].to_string(),
+                max_doc: c.max_doc as i64,
+                doc_count: c.doc_count as i64,
+                sum_total_term_freq: c.sum_total_term_freq as i64,
+                sum_doc_freq: c.sum_doc_freq as i64,
+            }
+        })
+        .collect();
+    let session_id = node.scrolls.session_id().to_string();
+    let id = node.scrolls.next_context_id();
+    let context_id = ContextId { id, session_id: session_id.clone(), searcher_id: None };
+    {
+        let mut map = dfs_contexts().lock().unwrap();
+        map.retain(|_, c| (c.last_access.elapsed().as_millis() as i64) < c.keep_alive_ms);
+        map.insert((session_id, id), DfsContext { request: r.clone(), last_access: Instant::now(), keep_alive_ms: keep_alive_ms(node, r) });
+    }
+    let mut out = StreamOut::new();
+    es_transport::dfs::write_dfs_result(&DfsResult { context_id, terms, fields, max_doc }, &mut out, version);
+    Ok(out.into_bytes())
+}
+
+/// SearchService.executeQueryPhase of a QuerySearchRequest: the search the
+/// DFS phase kept, its query scoring with the statistics of every shard
+/// (an aggregated DFS's own, the shard's for what it does not hold), the
+/// result in the same context
+fn shard_query_id(node: &Node, r: &QuerySearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    let key = (r.context_id.session_id.clone(), r.context_id.id);
+    let context = {
+        let mut map = dfs_contexts().lock().unwrap();
+        map.retain(|_, c| (c.last_access.elapsed().as_millis() as i64) < c.keep_alive_ms);
+        map.remove(&key)
+    };
+    let Some(context) = context else {
+        return Err(context_missing(&r.context_id));
+    };
+    // LegacyReaderContext.getShardSearchRequest: the context's search, with
+    // the source of the one sent back (a top level knn search changes it
+    // after the DFS phase)
+    let mut request = context.request;
+    if let Some(sent) = &r.shard_request {
+        request.source = sent.source.clone();
+    }
+    shard_query(node, &request, version, Some((r.context_id.clone(), Arc::new(statistics_of(&r.dfs)))))
+}
+
+/// An aggregated DFS's statistics, as a searcher is given them
+fn statistics_of(dfs: &es_transport::dfs::AggregatedDfs) -> SearcherStatistics {
+    let mut statistics = SearcherStatistics::default();
+    for t in &dfs.terms {
+        statistics.terms.insert(
+            (t.field.clone(), t.term.clone()),
+            TermStats { doc_freq: t.doc_freq.max(0) as u64, total_term_freq: t.total_term_freq.max(0) as u64 },
+        );
+    }
+    for f in &dfs.fields {
+        statistics.fields.insert(
+            f.field.clone(),
+            CollectionStats {
+                max_doc: f.max_doc.max(0) as u64,
+                doc_count: f.doc_count.max(0) as u64,
+                sum_total_term_freq: f.sum_total_term_freq.max(0) as u64,
+                sum_doc_freq: f.sum_doc_freq.max(0) as u64,
+            },
+        );
+    }
+    statistics
+}
+
+/// The search of a shard request, as the search action of this node reads
+/// one
+fn shard_search_of(r: &ShardSearchRequest) -> es_transport::search::SearchRequest {
+    es_transport::search::SearchRequest {
         parent_task: None,
         search_type: r.search_type,
         indices: r.original_indices.indices.clone(),
@@ -453,9 +605,27 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
         force_synthetic_source: r.force_synthetic_source,
         project_routing: None,
         routing_from_slice: false,
-    };
+    }
+}
+
+/// SearchService.executeQueryPhase for one shard: a request that may be
+/// answered with a null result is, when the query cannot match there;
+/// otherwise the shard's query runs as in a node's batched query, and its
+/// result carries its own top documents and aggregations. A search of one
+/// shard fetches its hits at once (QueryFetchSearchResult) and frees its
+/// context; otherwise the context is kept for the fetch when the shard
+/// has hits. After a DFS phase (`dfs`: its context and the summed
+/// statistics) the query scores with those statistics, in that context.
+fn shard_query(
+    node: &Node,
+    r: &ShardSearchRequest,
+    version: TransportVersion,
+    dfs: Option<(ContextId, Arc<SearcherStatistics>)>,
+) -> Result<Vec<u8>, EsException> {
+    check_shard_request(r)?;
+    let search = shard_search_of(r);
     // the shortcut of a request that may go unanswered (its shard skipped)
-    if r.can_return_null_response_if_match_no_docs && r.alias_filter.filter.is_none() {
+    if dfs.is_none() && r.can_return_null_response_if_match_no_docs && r.alias_filter.filter.is_none() {
         crate::shard_get::index_service_safe(node, &r.shard_id)?;
         let mut one = search.clone();
         one.indices = vec![r.shard_id.index.clone()];
@@ -473,14 +643,13 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
         Some(s) => (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size }),
         None => (DEFAULT_FROM, DEFAULT_SIZE),
     };
-    let top_n = from + size;
-    // a rescorer's window wider than the top documents keeps more
-    // documents than this node's search of the shard returns
-    if source.and_then(|s| s.rescorers.as_ref()).is_some_and(|rs| {
-        rs.iter().any(|x| x.window_size.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE) > top_n)
-    }) {
-        return Err(not_supported("the query phase of one shard with a rescore window wider than from + size"));
-    }
+    // the shard's top documents: from + size, or each rescorer's window
+    // when wider (QueryPhaseCollectorManager widens numDocs to the
+    // windows), all of them in the result
+    let top_n = source
+        .and_then(|s| s.rescorers.as_ref())
+        .and_then(|rs| rs.iter().map(|x| x.window_size.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE)).max())
+        .map_or(from + size, |w| w.max(from + size));
     let suggest_only = source.is_some_and(|s| s.suggest.is_some() && s.aggregations.is_none() && s.query.is_none());
     let has_top_docs = source.is_none() || size != 0;
     let request = NodeQueryRequest {
@@ -500,7 +669,7 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
         local_cluster_alias: r.cluster_alias.clone(),
         skip_shard_request: r.enable_shard_results_skip_request,
     };
-    let o = query_shard(node, &request, &request.shards[0], top_n)?;
+    let o = query_shard(node, &request, &request.shards[0], top_n, dfs.as_ref().map(|(_, s)| s.clone()))?;
     let track_scores = source.is_some_and(|s| s.track_scores);
     // a collapse's groups (a search that wants no hits does not collapse)
     let groups = o.groups.as_ref().filter(|_| has_top_docs);
@@ -541,9 +710,10 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
         Some(g) => g.by_request_sort && track_scores,
         None => o.sorted.is_some() && track_scores,
     };
-    let session_id = node.scrolls.session_id().to_string();
-    let id = node.scrolls.next_context_id();
-    let context_id = ContextId { id, session_id: session_id.clone(), searcher_id: None };
+    let context_id = match &dfs {
+        Some((id, _)) => id.clone(),
+        None => ContextId { id: node.scrolls.next_context_id(), session_id: node.scrolls.session_id().to_string(), searcher_id: None },
+    };
     let result = ShardQueryResult {
         context_id: Some(context_id.clone()),
         from: if suggest_only { 0 } else { from },
@@ -565,14 +735,15 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
     let mut out = StreamOut::new();
     // (a rank builder, which would keep the phases apart, is refused as the
     // source is read)
-    if r.number_of_shards == 1 {
-        // the fetch of the hits from `from` on, in their order, the context
-        // then freed
+    if r.number_of_shards == 1 && dfs.is_none() {
+        // the fetch of the hits from `from` to `from` + `size`, in their
+        // order (FetchPhase: docIdsToLoad), the context then freed
         let hits: Vec<(i32, SearchHit)> = o
             .hits
             .into_iter()
             .zip(o.docs)
             .skip(from.max(0) as usize)
+            .take(size.max(0) as usize)
             .map(|(mut hit, doc)| {
                 if !fetch_scores {
                     hit.score = f32::NAN;
@@ -584,15 +755,20 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
         es_transport::search_phases::write_query_fetch_result(&result, &context_id, hits, &mut out, version)
     } else {
         if !o.hits.is_empty() {
-            let keep_alive_ms = r
-                .keep_alive
-                .map(|t| t.millis())
-                .unwrap_or_else(|| node.indices.as_ref().map_or(300_000, |i| i.cluster_settings().default_keep_alive_ms()));
+            let keep_alive_ms = keep_alive_ms(node, r);
             let mut map = contexts().lock().unwrap();
             reap(&mut map);
             map.insert(
-                (session_id, id),
-                PhaseContext { hits: o.hits, docs: o.docs, fetch_scores, rescored: o.rescored, last_access: Instant::now(), keep_alive_ms },
+                (context_id.session_id.clone(), context_id.id),
+                PhaseContext {
+                    hits: o.hits,
+                    docs: o.docs,
+                    fetch_scores,
+                    rescored: o.rescored,
+                    statistics: dfs.map(|(_, s)| s),
+                    last_access: Instant::now(),
+                    keep_alive_ms,
+                },
             );
         }
         es_transport::search_phases::write_query_result(&result, &mut out, version)
@@ -603,7 +779,13 @@ fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -
 
 /// A shard's query: the request's search on that shard alone, its top
 /// documents without an offset
-fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_phases::ShardToQuery, top_n: i32) -> Result<ShardOutcome, EsException> {
+fn query_shard(
+    node: &Node,
+    r: &NodeQueryRequest,
+    shard: &es_transport::search_phases::ShardToQuery,
+    top_n: i32,
+    statistics: Option<Arc<SearcherStatistics>>,
+) -> Result<ShardOutcome, EsException> {
     if shard.context_id.is_some() {
         return Err(not_supported("a point in time search"));
     }
@@ -629,7 +811,7 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
     let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest } =
-        crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
+        crate::remote_search::run_shard(node, &search, statistics).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
             // SearchShardTarget of the shard's top hits
@@ -762,6 +944,20 @@ fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsExcep
     };
     if as_sets(&r.rescore_doc_ids) != as_sets(&context.rescored) {
         return Err(not_supported("the fetch of documents rescored other than as the shard's query phase rescored them"));
+    }
+    // a DFS search's fetch scores with the summed statistics
+    // (SearchService.executeFetchPhase: setAggregatedDfs); the hits were
+    // scored and explained with the query phase's, so they must be those
+    let same_statistics = match (&r.dfs, &context.statistics) {
+        (None, None) => true,
+        (Some(dfs), Some(given)) => {
+            let fetch = statistics_of(dfs);
+            fetch.terms == given.terms && fetch.fields == given.fields
+        }
+        _ => false,
+    };
+    if !same_statistics {
+        return Err(not_supported("the fetch of a shard with other term statistics than its query phase scored with"));
     }
     let mut hits = Vec::with_capacity(r.doc_ids.len());
     for &doc in &r.doc_ids {

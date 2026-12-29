@@ -94,7 +94,7 @@ impl ContextId {
     }
 }
 
-fn read_optional_context(input: &mut StreamIn<'_>) -> Result<Option<ContextId>> {
+pub(crate) fn read_optional_context(input: &mut StreamIn<'_>) -> Result<Option<ContextId>> {
     Ok(if input.read_bool()? { Some(ContextId::read(input)?) } else { None })
 }
 
@@ -344,7 +344,7 @@ pub fn write_can_match_response(results: &[std::result::Result<CanMatchShardResp
 }
 
 /// InboundHandler's check that a request was read whole
-fn expect_end(input: &StreamIn<'_>, action: &str) -> Result<()> {
+pub(crate) fn expect_end(input: &StreamIn<'_>, action: &str) -> Result<()> {
     if input.remaining() != 0 {
         return Err(StreamError(format!(
             "Message not fully read (request) for action [{action}], available [{}]",
@@ -541,7 +541,7 @@ fn write_shard_top_docs(t: &ShardTopDocs, sort_fields: Option<&[MergeSortField]>
 }
 
 /// DirectoryMetrics: no metric collected
-fn write_directory_metrics(out: &mut StreamOut, version: TransportVersion) {
+pub(crate) fn write_directory_metrics(out: &mut StreamOut, version: TransportVersion) {
     if version.supports(self::version("search_phase_bytes_read")) {
         out.write_vint(0);
     }
@@ -920,7 +920,7 @@ const MAX_SEARCH_TYPE: u8 = 1;
 pub const QUERY_ACTION_NAME: &str = "indices:data/read/search[phase/query]";
 
 impl ShardSearchRequest {
-    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ShardSearchRequest> {
+    pub(crate) fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ShardSearchRequest> {
         let parent_task = read_parent_task(input)?;
         let shard_id = ShardId::read(input)?;
         let search_type = input.read_byte()?;
@@ -1021,9 +1021,9 @@ pub fn write_query_fetch_result(
 }
 
 /// ShardFetchSearchRequest: the context, the documents to fetch (in the
-/// coordinator's order) and the shard request; a request holding rescored
-/// documents, aggregated term statistics, rank documents or the last
-/// document a scroll emitted fails as not supported
+/// coordinator's order), the shard request, the rescored documents and a
+/// DFS search's summed statistics; a request holding rank documents or the
+/// last document a scroll emitted fails as not supported
 #[derive(Debug, Clone, PartialEq)]
 pub struct FetchRequest {
     pub context_id: ContextId,
@@ -1034,6 +1034,9 @@ pub struct FetchRequest {
     pub rescore_doc_ids: Vec<(i32, Vec<i32>)>,
     /// the coordinating node asked for its hits in chunks
     pub chunked: bool,
+    /// a DFS search's statistics of every shard, summed, as its query
+    /// phase had them
+    pub dfs: Option<crate::dfs::AggregatedDfs>,
 }
 
 impl FetchRequest {
@@ -1059,9 +1062,7 @@ impl FetchRequest {
             let docs = (0..m.max(0)).map(|_| input.read_vint()).collect::<std::result::Result<Vec<_>, _>>()?;
             rescore_doc_ids.push((rescorer, docs));
         }
-        if input.read_bool()? {
-            return not_supported("the aggregated term statistics of a fetch");
-        }
+        let dfs = if input.read_bool()? { Some(crate::dfs::AggregatedDfs::read(&mut input)?) } else { None };
         if input.read_bool()? {
             return not_supported("the rank documents of a fetch");
         }
@@ -1075,7 +1076,7 @@ impl FetchRequest {
             input.read_long()?;
         }
         expect_end(&input, FETCH_ID_ACTION_NAME)?;
-        Ok(FetchRequest { context_id, doc_ids, shard_request, rescore_doc_ids, chunked })
+        Ok(FetchRequest { context_id, doc_ids, shard_request, rescore_doc_ids, chunked, dfs })
     }
 }
 

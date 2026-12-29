@@ -20,6 +20,7 @@ pub mod coordination;
 pub mod create_index;
 pub mod data_stream_metadata;
 pub mod delete_index;
+pub mod dfs;
 pub mod discovery;
 pub mod exception;
 mod exception_ids;

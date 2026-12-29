@@ -74,6 +74,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use core_codec_lucene::statistics::SearcherStatistics;
 use es_codec::stream::{Generic, StreamIn, StreamOut};
 use es_index::errors::EsException;
 use es_transport::exception::{from_es_exception, WireException};
@@ -206,7 +207,7 @@ pub(crate) struct ShardRun {
     pub suggest: Option<Vec<search::TermSuggestionResult>>,
 }
 
-pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun, EsException> {
+pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option<Arc<SearcherStatistics>>) -> Result<ShardRun, EsException> {
     let sort = Arc::new(std::sync::Mutex::new(None));
     let aggs = Arc::new(std::sync::Mutex::new(None));
     let docs = Arc::new(std::sync::Mutex::new(None));
@@ -225,6 +226,8 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
         suggest: Some(suggest.clone()),
         failures: None,
         shards: None,
+        dfs: None,
+        given: statistics,
     };
     let response = execute(node, request, slots)?;
     let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
@@ -266,6 +269,15 @@ pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::s
     Ok(can_match.unwrap_or((true, None)))
 }
 
+/// The DFS phase of the one shard the search names: the statistics its
+/// queries read and the shard's document count
+pub(crate) fn dfs_shard(node: &Node, request: &SearchRequest) -> Result<(SearcherStatistics, i32), EsException> {
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    execute(node, request, Slots { dfs: Some(slot.clone()), ..Slots::default() })?;
+    let dfs = slot.lock().unwrap().take();
+    dfs.ok_or_else(|| EsException::internal("the search gathered no statistics"))
+}
+
 /// A shard of a search_shards request: its index and number, whether a
 /// copy of it is active, whether the query can match there, and whether
 /// the request reached its index through a filtering alias
@@ -299,6 +311,8 @@ struct Slots {
     suggest: Option<Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
     failures: Option<Arc<std::sync::Mutex<Option<Vec<(u32, String, EsException)>>>>>,
     shards: Option<Arc<std::sync::Mutex<Option<Vec<WireShard>>>>>,
+    dfs: Option<Arc<std::sync::Mutex<Option<(SearcherStatistics, i32)>>>>,
+    given: Option<Arc<SearcherStatistics>>,
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -362,6 +376,8 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_suggest = slots.suggest;
     params.wire_failures = slots.failures;
     params.wire_shards = slots.shards;
+    params.wire_dfs = slots.dfs;
+    params.given_statistics = slots.given;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();

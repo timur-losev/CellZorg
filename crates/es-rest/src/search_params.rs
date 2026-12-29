@@ -173,6 +173,13 @@ pub struct SearchParams {
     /// a search_shards request's: the resolved shards, without running
     /// the search
     pub(crate) wire_shards: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::remote_search::WireShard>>>>>,
+    /// the DFS phase of a coordinating node, for one shard: where the
+    /// search leaves the statistics its queries read and the shard's
+    /// document count, in place of running the query
+    pub(crate) wire_dfs: Option<std::sync::Arc<std::sync::Mutex<Option<(core_codec_lucene::statistics::SearcherStatistics, i32)>>>>,
+    /// the query phase after a coordinating node's DFS phase: the
+    /// statistics of every shard, summed, that the query scores with
+    pub(crate) given_statistics: Option<std::sync::Arc<core_codec_lucene::statistics::SearcherStatistics>>,
     /// a collapsed search's groups, for the query phase of a joined node
     pub(crate) wire_groups: Option<std::sync::Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     /// the query phase of a node that joined this one, searching one shard:
