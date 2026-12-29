@@ -43,6 +43,7 @@ pub mod merge_policy;
 pub mod merge_scheduler;
 pub mod node_stats;
 pub mod recovery_state;
+pub mod replication_tracker;
 pub mod blob_store_format;
 pub mod repositories_metadata;
 pub mod request_cache;

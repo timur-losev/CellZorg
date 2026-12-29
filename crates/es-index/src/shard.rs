@@ -32,16 +32,16 @@
 // writes when the translog thresholds are crossed, and once when the shard
 // turns inactive).
 //
-// Scope limits: one copy per shard (replicas stay unassigned, so the
-// primary's own lease is the only peer-recovery lease); the timers are
-// driven by the node's scheduler (indices.rs) instead of thread pools.
+// The copies on other nodes, and the leases kept for them, are followed by
+// replication_tracker.rs. Scope limit: the timers are driven by the node's
+// scheduler (indices.rs) instead of thread pools.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use es_codec::state_format::{
-    self, RetentionLease, RetentionLeases, ShardStateMetadata, RETENTION_LEASES_PREFIX, SHARD_STATE_PREFIX,
+    self, RetentionLeases, ShardStateMetadata, RETENTION_LEASES_PREFIX, SHARD_STATE_PREFIX,
 };
 use core_codec_lucene::segment_infos;
 use es_data::mapping::Mapping;
@@ -83,16 +83,11 @@ pub const SEARCH_IDLE_AFTER: Duration = Duration::from_secs(30);
 pub const RETENTION_LEASE_PERIOD_MS: i64 = 12 * 60 * 60 * 1000;
 /// indices.memory.shard_inactive_time default
 pub const SHARD_INACTIVE_TIME: Duration = Duration::from_secs(5 * 60);
-/// ReplicationTracker.PEER_RECOVERY_RETENTION_LEASE_SOURCE
-pub const PEER_RECOVERY_RETENTION_LEASE_SOURCE: &str = "peer recovery";
+pub use crate::replication_tracker::{peer_recovery_lease_id, PEER_RECOVERY_RETENTION_LEASE_SOURCE};
+use crate::replication_tracker::{add_sole_primary_lease, ReplicationTracker};
 
 pub fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-/// ReplicationTracker.getPeerRecoveryRetentionLeaseId
-pub fn peer_recovery_lease_id(node_id: &str) -> String {
-    format!("peer_recovery/{node_id}")
 }
 
 /// RetentionLeases.supersedes
@@ -107,6 +102,8 @@ pub struct IndexShard {
     allocation_id: String,
     leases: RetentionLeases,
     persisted_leases: RetentionLeases,
+    /// the copies on other nodes
+    tracker: ReplicationTracker,
     last_searcher_access: Instant,
     /// index.search.idle.after
     search_idle_after: Duration,
@@ -402,6 +399,7 @@ impl IndexShard {
             allocation_id: allocation_id.to_string(),
             leases,
             persisted_leases,
+            tracker: ReplicationTracker::default(),
             last_searcher_access: now,
             search_idle_after: SEARCH_IDLE_AFTER,
             refresh_pending: None,
@@ -466,7 +464,7 @@ impl IndexShard {
     /// ReplicationTracker.activatePrimaryMode ->
     /// addPeerRecoveryRetentionLeaseForSolePrimary
     fn activate_primary_mode(&mut self) {
-        add_sole_primary_lease(&mut self.leases, &self.node_id, self.engine.primary_term());
+        add_sole_primary_lease(&mut self.leases, &self.node_id, self.engine.primary_term(), now_millis());
         self.publish_leases_to_engine();
     }
 
@@ -609,8 +607,10 @@ impl IndexShard {
     pub fn sync_retention_leases(&mut self) -> Result<(), BoxErr> {
         let now = now_millis();
         let (gcp, term) = (self.engine.global_checkpoint(), self.engine.primary_term());
-        renew_peer_recovery_lease(&mut self.leases, &self.node_id, gcp, term, now);
-        expire_leases(&mut self.leases, &self.node_id, term, now);
+        let period = RETENTION_LEASE_PERIOD_MS;
+        self.tracker.renew_peer_recovery_leases(&mut self.leases, &self.node_id, gcp, term, now, period);
+        let safe_commit = self.engine.safe_commit_info();
+        self.tracker.expire_leases(&mut self.leases, &self.node_id, term, now, period, safe_commit);
         self.publish_leases_to_engine();
         persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)?;
         // RetentionLeaseBackgroundSyncAction is a replication action: it
@@ -620,73 +620,6 @@ impl IndexShard {
     }
 }
 
-
-/// ReplicationTracker.addPeerRecoveryRetentionLeaseForSolePrimary: the
-/// copy's own peer-recovery lease, unless it holds one. It retains from
-/// the copy's known persisted global checkpoint + 1, and at activation
-/// (the end of recovery, before any replication response) that knowledge
-/// is still UNASSIGNED_SEQ_NO: the lease retains from 0, also when a
-/// restarted or reopened copy has operations.
-fn add_sole_primary_lease(leases: &mut RetentionLeases, node_id: &str, primary_term: i64) {
-    let id = peer_recovery_lease_id(node_id);
-    if !leases.leases.iter().any(|l| l.id == id) {
-        let known_global_checkpoint = es_codec::translog_ops::UNASSIGNED_SEQ_NO;
-        leases.leases.push(RetentionLease {
-            id,
-            retaining_sequence_number: (known_global_checkpoint + 1).max(0),
-            timestamp: now_millis(),
-            source: PEER_RECOVERY_RETENTION_LEASE_SOURCE.to_string(),
-        });
-        leases.version += 1;
-        leases.primary_term = primary_term;
-    }
-}
-
-/// ReplicationTracker.renewPeerRecoveryRetentionLeases for the only
-/// assigned copy.
-fn renew_peer_recovery_lease(leases: &mut RetentionLeases, node_id: &str, gcp: i64, primary_term: i64, now: i64) {
-    let renewal_time = now - RETENTION_LEASE_PERIOD_MS / 2;
-    let id = peer_recovery_lease_id(node_id);
-    let Some(lease) = leases.leases.iter().find(|l| l.id == id).cloned() else {
-        return;
-    };
-    let renewal_needed = lease.timestamp <= renewal_time || lease.retaining_sequence_number <= gcp;
-    if !renewal_needed {
-        return;
-    }
-    let new_retained = (gcp + 1).max(0);
-    if lease.retaining_sequence_number <= new_retained {
-        // renewRetentionLease: the renewed lease moves to the end
-        leases.leases.retain(|l| l.id != id);
-        leases.leases.push(RetentionLease {
-            id,
-            retaining_sequence_number: new_retained,
-            timestamp: now,
-            source: PEER_RECOVERY_RETENTION_LEASE_SOURCE.to_string(),
-        });
-        leases.version += 1;
-        leases.primary_term = primary_term;
-    }
-}
-
-/// ReplicationTracker.getRetentionLeases(expireLeases = true) with every
-/// shard copy started: peer-recovery leases of other copies expire, as
-/// do other leases older than the lease period.
-fn expire_leases(leases: &mut RetentionLeases, node_id: &str, primary_term: i64, now: i64) {
-    let own = peer_recovery_lease_id(node_id);
-    let before = leases.leases.len();
-    leases.leases.retain(|l| {
-        if l.source == PEER_RECOVERY_RETENTION_LEASE_SOURCE {
-            l.id == own
-        } else {
-            now - l.timestamp <= RETENTION_LEASE_PERIOD_MS
-        }
-    });
-    if leases.leases.len() != before {
-        leases.version += 1;
-        leases.primary_term = primary_term;
-    }
-}
 
 /// The background sync's primary-side persistRetentionLeases: written
 /// when they supersede the persisted ones.
@@ -740,6 +673,10 @@ pub struct ClosedShard {
     local_checkpoint: i64,
     leases: RetentionLeases,
     persisted_leases: RetentionLeases,
+    /// the copies on other nodes
+    tracker: ReplicationTracker,
+    /// SegmentInfos.totalMaxDoc of the commit
+    total_max_doc: i64,
     /// translogStats: the translog holds bytes besides its uncommitted ones
     trimmable: bool,
     /// ReadOnlyEngine.translogStats, taken when the translog was opened
@@ -784,7 +721,8 @@ impl ClosedShard {
         drop(translog);
         let mut leases = load_leases(shard_path)?;
         let persisted_leases = leases.clone();
-        add_sole_primary_lease(&mut leases, node_id, primary_term);
+        add_sole_primary_lease(&mut leases, node_id, primary_term, now_millis());
+        let total_max_doc = crate::store_metadata::latest_commit_total_max_doc(&index_dir).map_err(|e| e.reason)?;
         // ReadOnlyEngine.recoverFromTranslog replays an empty snapshot
         recovery.set_translog(0, 0);
         recovery.set_stage(Stage::Finalize);
@@ -797,6 +735,8 @@ impl ClosedShard {
             local_checkpoint,
             leases,
             persisted_leases,
+            tracker: ReplicationTracker::default(),
+            total_max_doc,
             trimmable,
             translog_stats,
             created: Instant::now(),
@@ -852,8 +792,11 @@ impl ClosedShard {
     /// checkpoint.
     pub fn sync_retention_leases(&mut self) -> Result<(), BoxErr> {
         let now = now_millis();
-        renew_peer_recovery_lease(&mut self.leases, &self.node_id, self.local_checkpoint, self.primary_term, now);
-        expire_leases(&mut self.leases, &self.node_id, self.primary_term, now);
+        let period = RETENTION_LEASE_PERIOD_MS;
+        self.tracker.renew_peer_recovery_leases(&mut self.leases, &self.node_id, self.local_checkpoint, self.primary_term, now, period);
+        // ReadOnlyEngine.getSafeCommitInfo
+        let safe_commit = (self.local_checkpoint, self.total_max_doc);
+        self.tracker.expire_leases(&mut self.leases, &self.node_id, self.primary_term, now, period, safe_commit);
         persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
     }
 

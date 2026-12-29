@@ -125,6 +125,17 @@ pub const FORCE_MERGE_UUID_KEY: &str = "force_merge_uuid";
 /// global checkpoint that the retention leases still hold, and those above
 /// the safe commit's local checkpoint (index.soft_deletes.retention.operations
 /// is 0); the minimum (`floor`, from the commit at start) never moves back.
+/// What the in-sync copies of the shard on other nodes allow its global
+/// checkpoint: nothing (no such copy), no move (a copy's local checkpoint
+/// is unknown, or a copy waits to be marked in sync), or at most their
+/// lowest local checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteCopiesFloor {
+    None,
+    Unknown,
+    At(i64),
+}
+
 fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64, safe_commit_local_checkpoint: i64) -> i64 {
     let for_changes = (1 + global_checkpoint).min(min_lease);
     let to_retain = for_changes.min(1 + safe_commit_local_checkpoint);
@@ -758,6 +769,8 @@ pub struct Engine {
     /// the local checkpoint of the safe commit (CombinedDeletionPolicy
     /// .updateRetentionPolicy: SoftDeletesPolicy's view of it)
     safe_commit_local_checkpoint: i64,
+    /// the in-sync copies on other nodes, for the global checkpoint
+    remote_copies_floor: RemoteCopiesFloor,
     internal_view: Arc<View>,
     external_view: Arc<View>,
     last_refreshed_checkpoint: i64,
@@ -1080,6 +1093,7 @@ impl Engine {
             writer,
             committed_local_checkpoint: local_checkpoint,
             safe_commit_local_checkpoint: local_checkpoint,
+            remote_copies_floor: RemoteCopiesFloor::None,
             internal_view: view.clone(),
             external_view: view,
             last_refreshed_checkpoint: local_checkpoint,
@@ -1687,10 +1701,32 @@ impl Engine {
     /// (ReplicationTracker.updateGlobalCheckpointOnPrimary) only moves
     /// forward. With request durability it is there already.
     pub fn update_global_checkpoint_on_primary(&mut self) {
-        if self.persisted_checkpoint > self.global_checkpoint {
-            self.global_checkpoint = self.persisted_checkpoint;
+        // ReplicationTracker.computeGlobalCheckpoint: the lowest local
+        // checkpoint of the in-sync copies, this one's being its persisted
+        // checkpoint; unchanged while a copy's is unknown
+        let computed = match self.remote_copies_floor {
+            RemoteCopiesFloor::None => self.persisted_checkpoint,
+            RemoteCopiesFloor::Unknown => return,
+            RemoteCopiesFloor::At(floor) => self.persisted_checkpoint.min(floor),
+        };
+        if computed > self.global_checkpoint {
+            self.global_checkpoint = computed;
             self.translog.set_global_checkpoint(self.global_checkpoint);
         }
+    }
+
+    /// What the in-sync copies on other nodes allow the global checkpoint
+    /// (replication_tracker.rs).
+    pub fn set_remote_copies_floor(&mut self, floor: RemoteCopiesFloor) {
+        self.remote_copies_floor = floor;
+        self.update_global_checkpoint_on_primary();
+    }
+
+    /// CombinedDeletionPolicy.getSafeCommitInfo: the safe commit's local
+    /// checkpoint and SegmentInfos.totalMaxDoc.
+    pub fn safe_commit_info(&self) -> (i64, i64) {
+        let docs = self.writer.oldest_commit_info().map(|(_, d)| d).unwrap_or(0);
+        (self.safe_commit_local_checkpoint, docs)
     }
 
     /// IndexShard.onSettingsChanged for the translog settings: the flush

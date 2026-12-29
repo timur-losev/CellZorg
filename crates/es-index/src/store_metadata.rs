@@ -119,6 +119,27 @@ pub fn load_latest_commit(dir: &Path) -> Result<CommitMetadata, EsException> {
     load_commit(dir, &segments_file)
 }
 
+/// SegmentInfos.totalMaxDoc of the shard's latest commit: what
+/// ReadOnlyEngine.getSafeCommitInfo counts for a closed copy.
+pub fn latest_commit_total_max_doc(dir: &Path) -> Result<i64, EsException> {
+    let names: Vec<String> = fs::read_dir(dir)
+        .map_err(|e| EsException::java("i_o_exception", e.to_string()))?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let (segments_file, generation) = segment_infos::latest_segments_file(&names)
+        .ok_or_else(|| EsException::new("index_not_found_exception", format!("no segments* file found in {}", dir.display()), 404))?;
+    let raw = fs::read(dir.join(&segments_file)).map_err(|e| EsException::java("i_o_exception", e.to_string()))?;
+    let infos = segment_infos::read_commit(&raw, generation).map_err(|e| corrupt(e.to_string()))?;
+    let mut total = 0i64;
+    for sci in &infos.segments {
+        let si_name = format!("{}.si", sci.name);
+        let si_bytes = fs::read(dir.join(&si_name)).map_err(|e| EsException::java("no_such_file_exception", format!("{si_name}: {e}")))?;
+        total += segment_info::read(&si_bytes, &sci.id, &sci.name).map_err(|e| corrupt(e.to_string()))?.max_doc as i64;
+    }
+    Ok(total)
+}
+
 /// MetadataSnapshot.loadFromIndexCommit over the commit of `segments_file`.
 pub fn load_commit(dir: &Path, segments_file: &str) -> Result<CommitMetadata, EsException> {
     let segments_file = segments_file.to_string();

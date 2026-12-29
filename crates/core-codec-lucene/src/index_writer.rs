@@ -488,6 +488,8 @@ pub struct HeldCommit {
 struct KeptCommit {
     files: HashSet<String>,
     user_data: BTreeMap<String, String>,
+    /// SegmentInfos.totalMaxDoc
+    total_max_doc: i64,
 }
 
 fn list_files(dir: &Path) -> Result<Vec<String>, BoxErr> {
@@ -825,7 +827,8 @@ impl IndexWriter {
         };
         let mut files = committed;
         files.insert(segments_file.to_string());
-        writer.commits.push(KeptCommit { files, user_data: commit.user_data.clone() });
+        let total_max_doc = writer.segments.iter().map(|s| s.max_doc as i64).sum();
+        writer.commits.push(KeptCommit { files, user_data: commit.user_data.clone(), total_max_doc });
         writer.delete_unreferenced_files();
         Ok(writer)
     }
@@ -1483,7 +1486,8 @@ impl IndexWriter {
         if !self.config.keep_commits {
             self.commits.clear();
         }
-        self.commits.push(KeptCommit { files, user_data: user_map });
+        let total_max_doc = self.segments.iter().map(|s| s.max_doc as i64).sum();
+        self.commits.push(KeptCommit { files, user_data: user_map, total_max_doc });
         self.delete_unreferenced_files();
         Ok(())
     }
@@ -1492,6 +1496,13 @@ impl IndexWriter {
     /// first (what IndexDeletionPolicy.onCommit is shown).
     pub fn commit_user_data(&self) -> Vec<&BTreeMap<String, String>> {
         self.commits.iter().map(|c| &c.user_data).collect()
+    }
+
+    /// The user data and SegmentInfos.totalMaxDoc of the oldest commit the
+    /// deletion policy keeps (the safe commit once the policy deleted those
+    /// before it).
+    pub fn oldest_commit_info(&self) -> Option<(&BTreeMap<String, String>, i64)> {
+        self.commits.first().map(|c| (&c.user_data, c.total_max_doc))
     }
 
     /// Hold the oldest commit the deletion policy keeps (the safe commit
