@@ -32,6 +32,13 @@
 //   bucket/geogrid/{GeoGridAggregationBuilder,InternalGeoGrid,InternalGeoGridBucket}.java,
 //     bucket/range/GeoDistanceAggregationBuilder.java (Range),
 //     ../common/geo/{GeoBoundingBox,GeoDistance}.java, ../common/unit/DistanceUnit.java
+//   bucket/terms/{SignificantTermsAggregationBuilder,SignificantTextAggregationBuilder,
+//     InternalSignificantTerms,InternalMappedSignificantTerms,SignificantStringTerms,
+//     SignificantLongTerms,UnmappedSignificantTerms}.java,
+//     bucket/terms/TermsAggregator.java (BucketCountThresholds),
+//     bucket/terms/heuristic/{JLHScore,PercentageScore,NXYSignificanceHeuristic,
+//     ChiSquare,MutualInformation,GND,ScriptHeuristic}.java (the writeable names
+//     and forms)
 //     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
@@ -266,6 +273,8 @@ pub enum BuilderKind {
     /// geohash_grid and geotile_grid
     GeoGrid(Box<GeoGridBuilder>),
     GeoDistance(Box<GeoDistanceBuilder>),
+    SignificantTerms(Box<SignificantTermsBuilder>),
+    SignificantText(Box<SignificantTextBuilder>),
     /// cardinality: its values source, precision threshold and execution
     /// hint
     Cardinality { source: ValuesSource, precision_threshold: Option<i64>, execution_hint: Option<String> },
@@ -732,7 +741,9 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 29] = [
+const BUILDER_TYPES: [&str; 31] = [
+    "significant_terms",
+    "significant_text",
     "geo_bounds",
     "geo_centroid",
     "geohash_grid",
@@ -795,6 +806,8 @@ impl BuilderKind {
             BuilderKind::GeoCentroid(_) => "geo_centroid",
             BuilderKind::GeoGrid(g) => g.type_name(),
             BuilderKind::GeoDistance(_) => "geo_distance",
+            BuilderKind::SignificantTerms(_) => "significant_terms",
+            BuilderKind::SignificantText(_) => "significant_text",
         }
     }
 }
@@ -909,6 +922,8 @@ impl AggregationBuilder {
                 BuilderKind::Metric { ty: m, source }
             }
             (None, "terms") => BuilderKind::Terms(Box::new(TermsBuilder::read(input)?)),
+            (None, "significant_terms") => BuilderKind::SignificantTerms(Box::new(SignificantTermsBuilder::read(input, version)?)),
+            (None, "significant_text") => BuilderKind::SignificantText(Box::new(SignificantTextBuilder::read(input, version)?)),
             (None, "extended_stats") => {
                 let source = ValuesSource::read(input, false, "extended_stats")?;
                 BuilderKind::ExtendedStats { source, sigma: input.read_double()? }
@@ -1038,6 +1053,8 @@ impl AggregationBuilder {
         out.write_generic(&self.metadata);
         match &self.kind {
             BuilderKind::Terms(t) => t.write(out),
+            BuilderKind::SignificantTerms(t) => t.write(out),
+            BuilderKind::SignificantText(t) => t.write(out),
             BuilderKind::Metric { ty, source } => source.write(out, ty.serializes_target_value_type()),
             BuilderKind::ExtendedStats { source, sigma } => {
                 source.write(out, false);
@@ -1274,6 +1291,181 @@ impl TermsBuilder {
         self.order.write(out);
         out.write_bool(self.show_term_doc_count_error);
         out.write_bool(self.exclude_deleted_docs);
+    }
+}
+
+/// TermsAggregator.BucketCountThresholds
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BucketCountThresholds {
+    pub required_size: i32,
+    /// -1: unset
+    pub shard_size: i32,
+    pub min_doc_count: i64,
+    pub shard_min_doc_count: i64,
+}
+
+impl BucketCountThresholds {
+    fn read(input: &mut StreamIn<'_>) -> Result<BucketCountThresholds> {
+        Ok(BucketCountThresholds {
+            required_size: input.read_int()?,
+            shard_size: input.read_int()?,
+            min_doc_count: input.read_long()?,
+            shard_min_doc_count: input.read_long()?,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_int(self.required_size);
+        out.write_int(self.shard_size);
+        out.write_long(self.min_doc_count);
+        out.write_long(self.shard_min_doc_count);
+    }
+}
+
+/// A SignificanceHeuristic, by its writeable name (a script heuristic is
+/// not read)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SignificanceHeuristic {
+    Jlh,
+    Percentage,
+    ChiSquare { include_negatives: bool, background_is_superset: bool },
+    MutualInformation { include_negatives: bool, background_is_superset: bool },
+    Gnd { background_is_superset: bool },
+}
+
+impl SignificanceHeuristic {
+    /// readNamedWriteable(SignificanceHeuristic.class)
+    fn read(input: &mut StreamIn<'_>) -> Result<SignificanceHeuristic> {
+        let name = input.read_string()?;
+        Ok(match name.as_str() {
+            "jlh" => SignificanceHeuristic::Jlh,
+            "percentage" => SignificanceHeuristic::Percentage,
+            // NXYSignificanceHeuristic(StreamInput)
+            "chi_square" => SignificanceHeuristic::ChiSquare { include_negatives: input.read_bool()?, background_is_superset: input.read_bool()? },
+            "mutual_information" => {
+                SignificanceHeuristic::MutualInformation { include_negatives: input.read_bool()?, background_is_superset: input.read_bool()? }
+            }
+            "gnd" => SignificanceHeuristic::Gnd { background_is_superset: input.read_bool()? },
+            other => return not_supported(format!("the [{other}] significance heuristic")),
+        })
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            SignificanceHeuristic::Jlh => "jlh",
+            SignificanceHeuristic::Percentage => "percentage",
+            SignificanceHeuristic::ChiSquare { .. } => "chi_square",
+            SignificanceHeuristic::MutualInformation { .. } => "mutual_information",
+            SignificanceHeuristic::Gnd { .. } => "gnd",
+        }
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(self.name());
+        match *self {
+            SignificanceHeuristic::Jlh | SignificanceHeuristic::Percentage => {}
+            SignificanceHeuristic::ChiSquare { include_negatives, background_is_superset }
+            | SignificanceHeuristic::MutualInformation { include_negatives, background_is_superset } => {
+                out.write_bool(include_negatives);
+                out.write_bool(background_is_superset);
+            }
+            SignificanceHeuristic::Gnd { background_is_superset } => out.write_bool(background_is_superset),
+        }
+    }
+}
+
+fn read_optional_query(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Option<Query>> {
+    Ok(if input.read_bool()? { Some(Query::read(input, version)?) } else { None })
+}
+
+fn write_optional_query(q: &Option<Query>, out: &mut StreamOut) {
+    out.write_bool(q.is_some());
+    if let Some(q) = q {
+        q.write(out);
+    }
+}
+
+fn read_optional_include_exclude(input: &mut StreamIn<'_>) -> Result<Option<IncludeExclude>> {
+    Ok(if input.read_bool()? { Some(IncludeExclude::read(input)?) } else { None })
+}
+
+fn write_optional_include_exclude(ie: &Option<IncludeExclude>, out: &mut StreamOut) {
+    out.write_bool(ie.is_some());
+    if let Some(ie) = ie {
+        ie.write(out);
+    }
+}
+
+/// SignificantTermsAggregationBuilder: the values source (with its target
+/// value type), the thresholds, the execution hint, the background
+/// filter, include/exclude and the heuristic
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignificantTermsBuilder {
+    pub source: ValuesSource,
+    pub thresholds: BucketCountThresholds,
+    pub execution_hint: Option<String>,
+    pub background_filter: Option<Query>,
+    pub include_exclude: Option<IncludeExclude>,
+    pub heuristic: SignificanceHeuristic,
+}
+
+impl SignificantTermsBuilder {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SignificantTermsBuilder> {
+        Ok(SignificantTermsBuilder {
+            source: ValuesSource::read(input, true, "significant_terms")?,
+            thresholds: BucketCountThresholds::read(input)?,
+            execution_hint: input.read_optional_string()?,
+            background_filter: read_optional_query(input, version)?,
+            include_exclude: read_optional_include_exclude(input)?,
+            heuristic: SignificanceHeuristic::read(input)?,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        self.source.write(out, true);
+        self.thresholds.write(out);
+        out.write_optional_string(self.execution_hint.as_deref());
+        write_optional_query(&self.background_filter, out);
+        write_optional_include_exclude(&self.include_exclude, out);
+        self.heuristic.write(out);
+    }
+}
+
+/// SignificantTextAggregationBuilder: the field, filter_duplicate_text, the
+/// thresholds, the background filter, include/exclude, the heuristic and
+/// the source fields
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignificantTextBuilder {
+    pub field: String,
+    pub filter_duplicate_text: bool,
+    pub thresholds: BucketCountThresholds,
+    pub background_filter: Option<Query>,
+    pub include_exclude: Option<IncludeExclude>,
+    pub heuristic: SignificanceHeuristic,
+    pub source_fields: Option<Vec<String>>,
+}
+
+impl SignificantTextBuilder {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SignificantTextBuilder> {
+        let field = input.read_string()?;
+        let filter_duplicate_text = input.read_bool()?;
+        let thresholds = BucketCountThresholds::read(input)?;
+        let background_filter = read_optional_query(input, version)?;
+        let include_exclude = read_optional_include_exclude(input)?;
+        let heuristic = SignificanceHeuristic::read(input)?;
+        // readOptionalStringArray
+        let source_fields = input.read_optional_string_collection()?;
+        Ok(SignificantTextBuilder { field, filter_duplicate_text, thresholds, background_filter, include_exclude, heuristic, source_fields })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.field);
+        out.write_bool(self.filter_duplicate_text);
+        self.thresholds.write(out);
+        write_optional_query(&self.background_filter, out);
+        write_optional_include_exclude(&self.include_exclude, out);
+        self.heuristic.write(out);
+        out.write_optional_string_collection(self.source_fields.as_deref());
     }
 }
 
@@ -1756,6 +1948,9 @@ pub enum InternalBody {
     GeoGrid { tile: bool, required_size: i32, buckets: Vec<GeoGridBucket> },
     /// InternalGeoDistance (an InternalRange)
     GeoDistance { format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
+    /// SignificantStringTerms, SignificantLongTerms and
+    /// UnmappedSignificantTerms
+    Significant(Box<InternalSignificant>),
     /// InternalCardinality: its format (always RAW) and sketch, none when
     /// it counted nothing
     Cardinality { format: DocValueFormat, counts: Option<CardinalityCounts> },
@@ -1935,6 +2130,49 @@ pub struct IpPrefixBucket {
     pub prefix_length: i32,
     pub append_prefix_length: bool,
     pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+/// InternalSignificantTerms: the required size and min_doc_count, and for
+/// a mapped field its terms (none: UnmappedSignificantTerms)
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalSignificant {
+    pub required_size: i32,
+    pub min_doc_count: i64,
+    pub mapped: Option<SignificantTerms>,
+}
+
+/// InternalMappedSignificantTerms: the format, the subset and superset
+/// sizes, the heuristic and the buckets; `long` for SignificantLongTerms
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignificantTerms {
+    pub long: bool,
+    pub format: DocValueFormat,
+    pub subset_size: i64,
+    pub superset_size: i64,
+    pub heuristic: SignificanceHeuristic,
+    pub buckets: Vec<SignificantBucket>,
+}
+
+/// A significant term: SignificantStringTerms' bytes or
+/// SignificantLongTerms' long
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignificantKey {
+    Bytes(Vec<u8>),
+    Long(i64),
+}
+
+/// A significant term's bucket: its term, its document frequencies in the
+/// subset and the superset, its score and its sub-aggregations. `key_text`
+/// is getKeyAsString (the format applied to the term), which the
+/// reducer's map is keyed by; it is not written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignificantBucket {
+    pub key: SignificantKey,
+    pub key_text: String,
+    pub subset_df: i64,
+    pub superset_df: i64,
+    pub score: f64,
     pub aggs: Vec<InternalAggregation>,
 }
 
@@ -2174,6 +2412,11 @@ impl InternalAggregation {
             InternalBody::GeoGrid { tile: false, .. } => "geohash_grid",
             InternalBody::GeoGrid { tile: true, .. } => "geotile_grid",
             InternalBody::GeoDistance { .. } => "geo_distance",
+            InternalBody::Significant(s) => match &s.mapped {
+                None => "umsigterms",
+                Some(m) if m.long => "siglterms",
+                Some(_) => "sigsterms",
+            },
             InternalBody::Cardinality { .. } => "cardinality",
             InternalBody::Percentiles { ranks: false, .. } => "tdigest_percentiles",
             InternalBody::Percentiles { ranks: true, .. } => "tdigest_percentile_ranks",
@@ -2335,6 +2578,35 @@ impl InternalAggregation {
                     write_optional_double(Some(b.to), out);
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
+                }
+            }
+            // InternalSignificantTerms.doWriteTo, then the mapped terms'
+            // writeTermTypeInfoTo and their buckets' writeTo
+            InternalBody::Significant(sig) => {
+                write_size(sig.required_size, out);
+                out.write_vlong(sig.min_doc_count);
+                if let Some(m) = &sig.mapped {
+                    m.format.write(out);
+                    out.write_vlong(m.subset_size);
+                    out.write_vlong(m.superset_size);
+                    m.heuristic.write(out);
+                    out.write_vint(m.buckets.len() as i32);
+                    for b in &m.buckets {
+                        match &b.key {
+                            SignificantKey::Long(term) => {
+                                out.write_vlong(b.subset_df);
+                                out.write_vlong(b.superset_df);
+                                out.write_long(*term);
+                            }
+                            SignificantKey::Bytes(term) => {
+                                out.write_byte_array(term);
+                                out.write_vlong(b.subset_df);
+                                out.write_vlong(b.superset_df);
+                            }
+                        }
+                        out.write_double(b.score);
+                        write_aggregations(&b.aggs, out, version);
+                    }
                 }
             }
             InternalBody::IpPrefix { format, keyed, min_doc_count, buckets } => {
@@ -3124,6 +3396,64 @@ mod tests {
             },
         );
         assert_eq!(written(&[distance]), include_bytes!("../testdata/aggregations_geo_distance.bin").to_vec());
+    }
+
+    #[test]
+    fn significant_terms_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): every bucket kept, best score first
+        let sig = |mapped: Option<SignificantTerms>, min_doc_count: i64| InternalAggregation {
+            name: "s".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Significant(Box::new(InternalSignificant { required_size: 10, min_doc_count, mapped })),
+        };
+        let bucket = |key: SignificantKey, subset_df: i64, superset_df: i64, score: f64| SignificantBucket {
+            key_text: match &key {
+                SignificantKey::Bytes(t) => String::from_utf8(t.clone()).unwrap(),
+                SignificantKey::Long(v) => v.to_string(),
+            },
+            key,
+            subset_df,
+            superset_df,
+            score,
+            aggs: Vec::new(),
+        };
+        // "query":{"term":{"g":"g0"}},"aggs":{"s":{"significant_terms":{"field":"k",
+        // "min_doc_count":1,"background_filter":{"term":{"g":"g1"}},
+        // "chi_square":{"include_negatives":true,"background_is_superset":false}}}}
+        let k = |t: &str, subset_df, superset_df, score| bucket(SignificantKey::Bytes(t.as_bytes().to_vec()), subset_df, superset_df, score);
+        let chi_square = SignificantTerms {
+            long: false,
+            format: DocValueFormat::Raw,
+            subset_size: 24,
+            superset_size: 24,
+            heuristic: SignificanceHeuristic::ChiSquare { include_negatives: true, background_is_superset: false },
+            buckets: vec![k("k4", 7, 1, 5.4), k("k0", 4, 3, 0.1672473867595819), k("k2", 7, 6, 0.1054945054945055), k("k1", 6, 7, 0.1054945054945055)],
+        };
+        assert_eq!(written(&[sig(Some(chi_square), 1)]), include_bytes!("../testdata/aggregations_significant_chi_square.bin").to_vec());
+        // "query":{"term":{"k":"k2"}},"aggs":{"s":{"significant_terms":{"field":"n","min_doc_count":1}}}
+        let n = |v: i64, subset_df, superset_df, score| bucket(SignificantKey::Long(v), subset_df, superset_df, score);
+        let long = SignificantTerms {
+            long: true,
+            format: DocValueFormat::Raw,
+            subset_size: 14,
+            superset_size: 48,
+            heuristic: SignificanceHeuristic::Jlh,
+            buckets: vec![
+                n(6, 2, 2, 0.3469387755102041),
+                n(9, 2, 3, 0.18367346938775508),
+                n(0, 1, 1, 0.17346938775510204),
+                n(10, 1, 1, 0.17346938775510204),
+                n(12, 1, 1, 0.17346938775510204),
+                n(8, 1, 1, 0.17346938775510204),
+                n(3, 2, 4, 0.1020408163265306),
+                n(2, 2, 4, 0.1020408163265306),
+                n(5, 1, 2, 0.0510204081632653),
+            ],
+        };
+        assert_eq!(written(&[sig(Some(long), 1)]), include_bytes!("../testdata/aggregations_significant_long.bin").to_vec());
+        // "significant_terms":{"field":"nosuch"}: UnmappedSignificantTerms
+        assert_eq!(written(&[sig(None, 3)]), include_bytes!("../testdata/aggregations_significant_unmapped.bin").to_vec());
     }
 
     #[test]

@@ -1440,6 +1440,43 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_significant_terms_aggregations() {
+        use crate::aggregations::{AggregationBuilder, BucketCountThresholds, BuilderKind, SignificanceHeuristic};
+        let agg = |golden: &[u8]| -> AggregationBuilder {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            source.aggregations.unwrap().aggs.remove(0)
+        };
+        // "s":{"significant_terms":{"field":"k","min_doc_count":1,"background_filter":
+        // {"term":{"g":"g1"}},"chi_square":{"include_negatives":true,"background_is_superset":false}}}
+        let a = agg(include_bytes!("../testdata/node_query_request_aggs_significant.bin"));
+        let BuilderKind::SignificantTerms(t) = &a.kind else { panic!("{:?}", a.kind) };
+        assert_eq!(t.source.field.as_deref(), Some("k"));
+        let thresholds = BucketCountThresholds { required_size: 10, shard_size: -1, min_doc_count: 1, shard_min_doc_count: 0 };
+        assert_eq!((t.thresholds, t.execution_hint.as_deref(), t.include_exclude.is_none()), (thresholds, None, true));
+        assert!(t.background_filter.is_some());
+        assert_eq!(t.heuristic, SignificanceHeuristic::ChiSquare { include_negatives: true, background_is_superset: false });
+        // "s":{"significant_terms":{"field":"k","size":1,"shard_size":2,
+        // "shard_min_doc_count":2,"min_doc_count":1,"exclude":["k0"]}}
+        let a = agg(include_bytes!("../testdata/node_query_request_aggs_significant_include.bin"));
+        let BuilderKind::SignificantTerms(t) = &a.kind else { panic!("{:?}", a.kind) };
+        let thresholds = BucketCountThresholds { required_size: 1, shard_size: 2, min_doc_count: 1, shard_min_doc_count: 2 };
+        assert_eq!((t.thresholds, t.heuristic), (thresholds, SignificanceHeuristic::Jlh));
+        let exclude = t.include_exclude.as_ref().and_then(|ie| ie.exclude_values.clone());
+        assert_eq!(exclude, Some(vec![b"k0".to_vec()]));
+        // "s":{"significant_text":{"field":"body","min_doc_count":1,
+        // "filter_duplicate_text":true,"source_fields":["body"],"jlh":{}}}
+        let a = agg(include_bytes!("../testdata/node_query_request_aggs_significant_text.bin"));
+        let BuilderKind::SignificantText(t) = &a.kind else { panic!("{:?}", a.kind) };
+        assert_eq!((t.field.as_str(), t.filter_duplicate_text, t.source_fields.clone()), ("body", true, Some(vec!["body".to_string()])));
+        assert_eq!((t.thresholds.min_doc_count, t.background_filter.is_none(), t.heuristic), (1, true, SignificanceHeuristic::Jlh));
+    }
+
+    #[test]
     fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
         // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
         let session = || "COik_IMxQniazXYVnsvPzA".to_string();

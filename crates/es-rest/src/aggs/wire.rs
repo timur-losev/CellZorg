@@ -58,6 +58,10 @@
 //     bucket/prefix/IpPrefixAggregator.java, bucket/geogrid/GeoGridAggregator.java
 //     (buildAggregations), metrics/{InternalGeoBounds,InternalCentroid}.java
 //     (their reducers)
+//   bucket/terms/InternalSignificantTerms.java (getLeaderReducer: the partial
+//     reduction keeps every bucket), bucket/terms/{MapStringTermsAggregator,
+//     NumericTermsAggregator}.java (SignificantTermsResults: buildResult,
+//     buildEmptyResult, the shard's scores)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -89,13 +93,15 @@ use es_transport::aggregations::{
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
-    InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket,
+    InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket, BucketCountThresholds, InternalSignificant, SignificanceHeuristic,
+    SignificantBucket, SignificantKey, SignificantTerms,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
 
 use super::reduced::java_double_compare;
 use super::histogram::HistFormat;
+use super::significant::{insert_with_overflow, Heuristic, Keys, PagedMap, ShardSig, SigKey};
 use super::{java_max, java_min, Bucket, Format, KeyFormat, Kahan, ShardAgg, TermBuckets};
 
 fn not_supported(what: &str) -> EsException {
@@ -143,6 +149,11 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
             InternalBody::IpPrefix { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::GeoGrid { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::GeoDistance { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::Significant(sig) => {
+                if let Some(m) = &mut sig.mapped {
+                    m.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                }
+            }
             _ => {}
         }
     }
@@ -170,6 +181,10 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         (BuilderKind::Terms(t), ShardAgg::Terms { buckets, other, shard_size, .. }) => {
             InternalBody::Terms(Box::new(shard_terms(b, t, buckets, *other, *shard_size)?))
         }
+        (BuilderKind::SignificantTerms(st), ShardAgg::Significant(x)) => {
+            shard_significant(b, x, st.thresholds, st.heuristic, st.source.format.as_deref(), empty)?
+        }
+        (BuilderKind::SignificantText(st), ShardAgg::Significant(x)) => shard_significant(b, x, st.thresholds, st.heuristic, None, empty)?,
         (BuilderKind::Metric { ty, source }, ShardAgg::Metric { format, count, min, max, sum, .. }) => {
             let format = wire_format(*format, source.format.as_deref())?;
             let count = *count as i64;
@@ -834,6 +849,166 @@ fn shard_date_histogram(
     })
 }
 
+/// The significant terms aggregators' buildAggregations (and
+/// buildEmptyAggregation, `empty`: no subset and no bucket): the shard's
+/// queue best first, each bucket scored with the shard's sizes; an
+/// unmapped field's UnmappedSignificantTerms
+fn shard_significant(
+    b: &AggregationBuilder,
+    x: &ShardSig,
+    thresholds: BucketCountThresholds,
+    heuristic: SignificanceHeuristic,
+    requested: Option<&str>,
+    empty: bool,
+) -> Result<InternalBody, EsException> {
+    let mapped = match x.keys {
+        None => None,
+        Some(keys) => {
+            let scorer = heuristic_of(heuristic);
+            let (long, format) = match keys {
+                Keys::Bytes(f) => (false, key_format(f)?),
+                Keys::Long(f) => (true, wire_format(f, requested)?),
+            };
+            let buckets = if empty {
+                Vec::new()
+            } else {
+                x.buckets
+                    .iter()
+                    .map(|bk| {
+                        let score =
+                            scorer.score(bk.subset_df, x.subset_size, bk.superset_df, x.superset_size).map_err(crate::action::dsl_exception)?;
+                        Ok(SignificantBucket {
+                            key: match &bk.key {
+                                SigKey::Bytes(t) => SignificantKey::Bytes(t.clone()),
+                                SigKey::Long(v) => SignificantKey::Long(*v),
+                            },
+                            key_text: bk.key_text.clone(),
+                            subset_df: bk.subset_df,
+                            superset_df: bk.superset_df,
+                            score,
+                            aggs: results_of(&b.subs, &bk.subs, false)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, EsException>>()?
+            };
+            Some(SignificantTerms {
+                long,
+                format,
+                subset_size: if empty { 0 } else { x.subset_size },
+                superset_size: x.superset_size,
+                heuristic,
+                buckets,
+            })
+        }
+    };
+    Ok(InternalBody::Significant(Box::new(InternalSignificant {
+        required_size: thresholds.required_size,
+        min_doc_count: thresholds.min_doc_count,
+        mapped,
+    })))
+}
+
+/// The heuristic a significant terms result names, as this node scores
+fn heuristic_of(h: SignificanceHeuristic) -> Heuristic {
+    match h {
+        SignificanceHeuristic::Jlh => Heuristic::Jlh,
+        SignificanceHeuristic::Percentage => Heuristic::Percentage,
+        SignificanceHeuristic::ChiSquare { include_negatives, background_is_superset } => {
+            Heuristic::ChiSquare { include_negatives, background_is_superset }
+        }
+        SignificanceHeuristic::MutualInformation { include_negatives, background_is_superset } => {
+            Heuristic::MutualInformation { include_negatives, background_is_superset }
+        }
+        SignificanceHeuristic::Gnd { background_is_superset } => Heuristic::Gnd { background_is_superset },
+    }
+}
+
+/// InternalSignificantTerms' leader reducer in a partial reduction: the
+/// results that can lead (mapped) of the leader's class, their sizes
+/// summed, each bucket merged by its key as a string in the paged hash
+/// map, then every merged bucket (none dropped before the final
+/// reduction) scored with the summed sizes and given in the queue's
+/// order, best first
+fn reduce_significant(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    struct Merged {
+        key: SignificantKey,
+        key_text: String,
+        subset_df: i64,
+        superset_df: i64,
+        lists: Vec<Vec<InternalAggregation>>,
+    }
+    let name = aggs[0].name.clone();
+    let metadata = aggs[0].metadata.clone();
+    let InternalBody::Significant(this) = &aggs[0].body else { unreachable!("significant terms") };
+    let (required_size, min_doc_count) = (this.required_size, this.min_doc_count);
+    let lead = this.mapped.as_ref().expect("a leading result is mapped");
+    let (long, format, heuristic) = (lead.long, lead.format.clone(), lead.heuristic);
+    let mut map = PagedMap::new(lead.buckets.len() as i64);
+    let mut merged: Vec<Merged> = Vec::new();
+    let (mut subset_size, mut superset_size) = (0i64, 0i64);
+    for a in aggs {
+        let InternalBody::Significant(sig) = a.body else { unreachable!("significant terms") };
+        // canLeadReduction: an unmapped result takes no part
+        let Some(m) = sig.mapped else { continue };
+        if m.long != long {
+            return Err(EsException::illegal_argument(format!(
+                "Merging/Reducing the aggregations failed when computing the aggregation [{name}] because the field you gave in \
+                 the aggregation query existed as two different types in two different indices"
+            )));
+        }
+        subset_size += m.subset_size;
+        superset_size += m.superset_size;
+        for bk in m.buckets {
+            let at = match map.get(&bk.key_text) {
+                Some(at) => at,
+                None => {
+                    merged.push(Merged { key: bk.key, key_text: bk.key_text.clone(), subset_df: 0, superset_df: 0, lists: Vec::new() });
+                    map.put(bk.key_text, merged.len() - 1);
+                    merged.len() - 1
+                }
+            };
+            let m = &mut merged[at];
+            m.subset_df += bk.subset_df;
+            m.superset_df += bk.superset_df;
+            m.lists.push(bk.aggs);
+        }
+    }
+    let scorer = heuristic_of(heuristic);
+    let less = |a: &(f64, usize), b: &(f64, usize)| a.0 < b.0;
+    let mut pq = PriorityQueue::new(less);
+    let size = merged.len();
+    for at in map.values() {
+        let m = &merged[at];
+        let score = scorer.score(m.subset_df, subset_size, m.superset_df, superset_size).map_err(crate::action::dsl_exception)?;
+        insert_with_overflow(&mut pq, size, (score, at), &less);
+    }
+    let mut top = vec![(0.0, 0usize); pq.len()];
+    for slot in top.iter_mut().rev() {
+        *slot = pq.pop().expect("a bucket");
+    }
+    let mut buckets = Vec::with_capacity(top.len());
+    for (score, at) in top {
+        let m = &mut merged[at];
+        buckets.push(SignificantBucket {
+            key: m.key.clone(),
+            key_text: std::mem::take(&mut m.key_text),
+            subset_df: m.subset_df,
+            superset_df: m.superset_df,
+            score,
+            aggs: reduce_list(std::mem::take(&mut m.lists))?,
+        });
+    }
+    Ok(InternalAggregation {
+        name,
+        metadata,
+        body: InternalBody::Significant(Box::new(InternalSignificant {
+            required_size,
+            min_doc_count,
+            mapped: Some(SignificantTerms { long, format, subset_size, superset_size, heuristic, buckets }),
+        })),
+    })
+}
+
 fn key_format(f: KeyFormat) -> Result<DocValueFormat, EsException> {
     Ok(match f {
         KeyFormat::Raw => DocValueFormat::Raw,
@@ -990,6 +1165,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::IpPrefix { .. }
             | InternalBody::GeoGrid { .. }
             | InternalBody::GeoDistance { .. }
+            | InternalBody::Significant(_)
             | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
@@ -1025,6 +1201,7 @@ fn reduce_several(lists: Vec<Vec<InternalAggregation>>, size: usize) -> Result<V
 fn can_lead(a: &InternalAggregation) -> bool {
     match &a.body {
         InternalBody::Terms(t) => t.mapped.is_some(),
+        InternalBody::Significant(sig) => sig.mapped.is_some(),
         InternalBody::Min { non_empty, .. } | InternalBody::Max { non_empty, .. } => *non_empty,
         _ => true,
     }
@@ -1041,6 +1218,7 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
     let (name, metadata) = (leader.name.clone(), leader.metadata.clone());
     let body = match &leader.body {
         InternalBody::Terms(_) => return reduce_terms(aggs, size),
+        InternalBody::Significant(_) => return reduce_significant(aggs),
         InternalBody::Min { format, .. } => {
             let format = format.clone();
             let mut min = f64::INFINITY;

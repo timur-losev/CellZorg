@@ -38,6 +38,9 @@
 //     bucket/geogrid/GeoGridAggregationBuilder.java,
 //     metrics/{GeoBoundsAggregationBuilder,GeoCentroidAggregationBuilder}.java
 //     (the fields their parsers read)
+//   search/aggregations/bucket/terms/{SignificantTermsAggregationBuilder,
+//     SignificantTextAggregationBuilder}.java (doXContentBody),
+//     bucket/terms/IncludeExclude.java (toXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
@@ -911,6 +914,24 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             BuilderKind::Terms(t) => {
                 body.insert("terms".into(), terms_json(t)?);
             }
+            BuilderKind::SignificantTerms(t) => {
+                let mut o = values_source_json(&t.source, "significant_terms")?;
+                if let Some(h) = &t.execution_hint {
+                    o.insert("execution_hint".into(), Value::String(h.clone()));
+                }
+                significant_json(&mut o, &t.thresholds, t.background_filter.as_ref(), t.include_exclude.as_ref(), t.heuristic)?;
+                body.insert("significant_terms".into(), Value::Object(o));
+            }
+            BuilderKind::SignificantText(t) => {
+                let mut o = Map::new();
+                o.insert("field".into(), Value::String(t.field.clone()));
+                o.insert("filter_duplicate_text".into(), Value::Bool(t.filter_duplicate_text));
+                if let Some(fields) = &t.source_fields {
+                    o.insert("source_fields".into(), Value::Array(fields.iter().cloned().map(Value::String).collect()));
+                }
+                significant_json(&mut o, &t.thresholds, t.background_filter.as_ref(), t.include_exclude.as_ref(), t.heuristic)?;
+                body.insert("significant_text".into(), Value::Object(o));
+            }
             BuilderKind::Metric { ty, source } => {
                 body.insert(ty.name().into(), Value::Object(values_source_json(source, ty.name())?));
             }
@@ -1443,30 +1464,75 @@ fn terms_json(t: &es_transport::aggregations::TermsBuilder) -> Result<Value, EsE
         o.insert("collect_mode".into(), Value::String(m.into()));
     }
     if let Some(ie) = &t.include_exclude {
-        let terms = |values: &[Vec<u8>]| -> Result<Value, EsException> {
-            values
-                .iter()
-                .map(|v| String::from_utf8(v.clone()).map(Value::String).map_err(|_| not_supported("include or exclude terms that are not UTF-8")))
-                .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array)
-        };
-        if ie.num_partitions > 0 {
-            let mut p = Map::new();
-            p.insert("partition".into(), Value::from(ie.partition));
-            p.insert("num_partitions".into(), Value::from(ie.num_partitions));
-            o.insert("include".into(), Value::Object(p));
-        } else if let Some(values) = &ie.include_values {
-            o.insert("include".into(), terms(values)?);
-        } else if let Some((Some(include), _)) = &ie.regex {
-            o.insert("include".into(), Value::String(include.clone()));
-        }
-        if let Some(values) = &ie.exclude_values {
-            o.insert("exclude".into(), terms(values)?);
-        } else if let Some((_, Some(exclude))) = &ie.regex {
-            o.insert("exclude".into(), Value::String(exclude.clone()));
-        }
+        include_exclude_json(&mut o, ie)?;
     }
     Ok(Value::Object(o))
+}
+
+/// IncludeExclude.toXContent
+fn include_exclude_json(o: &mut Map<String, Value>, ie: &es_transport::aggregations::IncludeExclude) -> Result<(), EsException> {
+    let terms = |values: &[Vec<u8>]| -> Result<Value, EsException> {
+        values
+            .iter()
+            .map(|v| String::from_utf8(v.clone()).map(Value::String).map_err(|_| not_supported("include or exclude terms that are not UTF-8")))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array)
+    };
+    if ie.num_partitions > 0 {
+        let mut p = Map::new();
+        p.insert("partition".into(), Value::from(ie.partition));
+        p.insert("num_partitions".into(), Value::from(ie.num_partitions));
+        o.insert("include".into(), Value::Object(p));
+    } else if let Some(values) = &ie.include_values {
+        o.insert("include".into(), terms(values)?);
+    } else if let Some((Some(include), _)) = &ie.regex {
+        o.insert("include".into(), Value::String(include.clone()));
+    }
+    if let Some(values) = &ie.exclude_values {
+        o.insert("exclude".into(), terms(values)?);
+    } else if let Some((_, Some(exclude))) = &ie.regex {
+        o.insert("exclude".into(), Value::String(exclude.clone()));
+    }
+    Ok(())
+}
+
+/// The parts significant_terms and significant_text share
+/// (SignificantTermsAggregationBuilder.doXContentBody,
+/// SignificantTextAggregationBuilder.doXContentBody): the thresholds, the
+/// background filter, include/exclude and the heuristic under its name
+fn significant_json(
+    o: &mut Map<String, Value>,
+    thresholds: &es_transport::aggregations::BucketCountThresholds,
+    background_filter: Option<&Query>,
+    include_exclude: Option<&es_transport::aggregations::IncludeExclude>,
+    heuristic: es_transport::aggregations::SignificanceHeuristic,
+) -> Result<(), EsException> {
+    use es_transport::aggregations::SignificanceHeuristic as H;
+    o.insert("size".into(), Value::from(thresholds.required_size));
+    if thresholds.shard_size != -1 {
+        o.insert("shard_size".into(), Value::from(thresholds.shard_size));
+    }
+    o.insert("min_doc_count".into(), Value::from(thresholds.min_doc_count));
+    o.insert("shard_min_doc_count".into(), Value::from(thresholds.shard_min_doc_count));
+    if let Some(q) = background_filter {
+        o.insert("background_filter".into(), query_json(q)?);
+    }
+    if let Some(ie) = include_exclude {
+        include_exclude_json(o, ie)?;
+    }
+    let mut h = Map::new();
+    match heuristic {
+        H::Jlh | H::Percentage => {}
+        H::ChiSquare { include_negatives, background_is_superset } | H::MutualInformation { include_negatives, background_is_superset } => {
+            h.insert("include_negatives".into(), Value::Bool(include_negatives));
+            h.insert("background_is_superset".into(), Value::Bool(background_is_superset));
+        }
+        H::Gnd { background_is_superset } => {
+            h.insert("background_is_superset".into(), Value::Bool(background_is_superset));
+        }
+    }
+    o.insert(heuristic.name().into(), Value::Object(h));
+    Ok(())
 }
 
 /// A sort as FieldSortBuilder and ScoreSortBuilder.toXContent print it

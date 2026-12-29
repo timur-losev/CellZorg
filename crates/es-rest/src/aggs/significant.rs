@@ -480,7 +480,7 @@ fn mi_term(nxy: f64, nx_: f64, n_y: f64, n: f64) -> f64 {
 
 impl Heuristic {
     /// getScore
-    fn score(&self, subset_freq: i64, subset_size: i64, superset_freq: i64, superset_size: i64) -> Result<f64, DslError> {
+    pub(super) fn score(&self, subset_freq: i64, subset_size: i64, superset_freq: i64, superset_size: i64) -> Result<f64, DslError> {
         match *self {
             Heuristic::Jlh => {
                 check_frequency_validity(subset_freq, subset_size, superset_freq, superset_size, "JLHScore")?;
@@ -910,10 +910,10 @@ fn long_text(format: Format, v: i64) -> Result<String, DslError> {
 #[derive(Debug, Clone)]
 pub struct ShardSig {
     /// None: UnmappedSignificantTerms
-    keys: Option<Keys>,
-    subset_size: i64,
-    superset_size: i64,
-    buckets: Vec<SigBucket>,
+    pub(super) keys: Option<Keys>,
+    pub(super) subset_size: i64,
+    pub(super) superset_size: i64,
+    pub(super) buckets: Vec<SigBucket>,
 }
 
 impl ShardSig {
@@ -924,7 +924,7 @@ impl ShardSig {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Keys {
+pub(super) enum Keys {
     /// SignificantStringTerms
     Bytes(KeyFormat),
     /// SignificantLongTerms
@@ -932,26 +932,26 @@ enum Keys {
 }
 
 #[derive(Debug, Clone)]
-enum SigKey {
+pub(super) enum SigKey {
     Bytes(Vec<u8>),
     Long(i64),
 }
 
 #[derive(Debug, Clone)]
-struct SigBucket {
-    key: SigKey,
+pub(super) struct SigBucket {
+    pub(super) key: SigKey,
     /// getKeyAsString
-    key_text: String,
-    subset_df: i64,
-    superset_df: i64,
-    subs: Vec<ShardAgg>,
+    pub(super) key_text: String,
+    pub(super) subset_df: i64,
+    pub(super) superset_df: i64,
+    pub(super) subs: Vec<ShardAgg>,
 }
 
 /// ObjectArrayPriorityQueue.insertWithOverflow over Lucene's heap (the
 /// same upHeap and downHeap): the element is added while the queue has
 /// room, else it replaces the top when the top is less than it; the
 /// rejected element is returned.
-fn insert_with_overflow<T, F: Fn(&T, &T) -> bool>(pq: &mut PriorityQueue<T, F>, max_size: usize, element: T, less: &F) -> Option<T> {
+pub(super) fn insert_with_overflow<T, F: Fn(&T, &T) -> bool>(pq: &mut PriorityQueue<T, F>, max_size: usize, element: T, less: &F) -> Option<T> {
     if pq.len() < max_size {
         pq.add(element);
         None
@@ -1411,7 +1411,7 @@ fn highest_one_bit(v: i64) -> i64 {
 /// addressing over a power of two slots by String.hashCode, linear probing,
 /// doubled when it holds its max load; iteration in slot order. Each slot
 /// holds a key and the index of its value.
-struct PagedMap {
+pub(super) struct PagedMap {
     slots: Vec<Option<(String, usize)>>,
     mask: i64,
     size: i64,
@@ -1419,7 +1419,7 @@ struct PagedMap {
 }
 
 impl PagedMap {
-    fn new(capacity: i64) -> PagedMap {
+    pub(super) fn new(capacity: i64) -> PagedMap {
         let buckets = 1 + (capacity as f32 / DEFAULT_MAX_LOAD_FACTOR) as i64;
         let buckets = (highest_one_bit(buckets - 1) << 1).max(1);
         PagedMap { slots: vec![None; buckets as usize], mask: buckets - 1, size: 0, max_size: Self::max_size_for(buckets) }
@@ -1433,7 +1433,7 @@ impl PagedMap {
         core_codec_lucene::java_hash::string_hash_code(key) as i64 & mask
     }
 
-    fn get(&self, key: &str) -> Option<usize> {
+    pub(super) fn get(&self, key: &str) -> Option<usize> {
         let mut index = Self::slot(key, self.mask);
         loop {
             match &self.slots[index as usize] {
@@ -1445,7 +1445,7 @@ impl PagedMap {
     }
 
     /// put of a key not in the map
-    fn put(&mut self, key: String, value: usize) {
+    pub(super) fn put(&mut self, key: String, value: usize) {
         if self.size >= self.max_size {
             self.grow();
         }
@@ -1489,7 +1489,7 @@ impl PagedMap {
     }
 
     /// The values in slot order
-    fn values(&self) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn values(&self) -> impl Iterator<Item = usize> + '_ {
         self.slots.iter().flatten().map(|(_, v)| *v)
     }
 }
