@@ -420,7 +420,7 @@ impl RunningStats {
 
     /// missingFieldNames: the fields only one side holds, sorted (the
     /// TreeSet of the failure)
-    fn missing_field_names(&self, other: &RunningStats) -> Vec<String> {
+    pub(super) fn missing_field_names(&self, other: &RunningStats) -> Vec<String> {
         if self.doc_count == 0 || other.doc_count == 0 {
             return Vec::new();
         }
@@ -440,7 +440,7 @@ impl RunningStats {
     }
 
     /// merge: the moments of two sets of docs combined
-    fn merge(&mut self, other: &RunningStats) {
+    pub(super) fn merge(&mut self, other: &RunningStats) {
         if self.doc_count == 0 {
             for (name, m) in &other.fields {
                 self.fields.push((name.clone(), m.clone()));
@@ -500,6 +500,56 @@ impl RunningStats {
                 *v += other_value + f * d_r * delta_c;
             }
         }
+    }
+}
+
+/// The order a `new HashMap<>()` filled with `keys` (by put, in this
+/// order) iterates them
+fn java_order<V: Clone>(entries: &[(String, V)]) -> Vec<(String, V)> {
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    core_codec_lucene::java_hash::hash_map_order(&keys).into_iter().map(|i| entries[i].clone()).collect()
+}
+
+impl RunningStats {
+    /// RunningStats' stream form: its maps in the order their HashMaps
+    /// iterate (each filled by put in the order kept here)
+    pub(super) fn to_wire(&self) -> es_transport::aggregations::MatrixRunningStats {
+        let fields = java_order(&self.fields);
+        let part = |f: fn(&Moments) -> f64| fields.iter().map(|(k, m)| (k.clone(), f(m))).collect::<Vec<_>>();
+        let rows: Vec<(String, Vec<(String, f64)>)> = self.covariances.iter().map(|(k, row)| (k.clone(), java_order(row))).collect();
+        es_transport::aggregations::MatrixRunningStats {
+            doc_count: self.doc_count,
+            field_sum: part(|m| m.sum),
+            counts: fields.iter().map(|(k, m)| (k.clone(), m.count)).collect(),
+            means: part(|m| m.mean),
+            variances: part(|m| m.variance),
+            skewness: part(|m| m.skewness),
+            kurtosis: part(|m| m.kurtosis),
+            covariances: java_order(&rows),
+        }
+    }
+
+    /// RunningStats(StreamInput): the maps as read, in their iteration
+    /// order (a copy put in that order iterates the same)
+    pub(super) fn from_wire(w: &es_transport::aggregations::MatrixRunningStats) -> RunningStats {
+        let value = |m: &[(String, f64)], k: &str| m.iter().find(|(f, _)| f == k).map_or(f64::NAN, |(_, v)| *v);
+        let fields = w
+            .means
+            .iter()
+            .map(|(k, mean)| {
+                let count = w.counts.iter().find(|(f, _)| f == k).map_or(0, |(_, c)| *c);
+                let m = Moments {
+                    count,
+                    sum: value(&w.field_sum, k),
+                    mean: *mean,
+                    variance: value(&w.variances, k),
+                    skewness: value(&w.skewness, k),
+                    kurtosis: value(&w.kurtosis, k),
+                };
+                (k.clone(), m)
+            })
+            .collect();
+        RunningStats { doc_count: w.doc_count, fields, covariances: w.covariances.clone() }
     }
 }
 

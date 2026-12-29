@@ -40,6 +40,9 @@
 //     (the fields their parsers read)
 //   search/aggregations/bucket/terms/{SignificantTermsAggregationBuilder,
 //     SignificantTextAggregationBuilder,RareTermsAggregationBuilder}.java (doXContentBody),
+//     and from the repository root modules/aggregations/src/main/java/org/
+//     elasticsearch/aggregations/metric/{ArrayValuesSourceAggregationBuilder,
+//     MatrixStatsAggregationBuilder}.java (internalXContent, doXContentBody),
 //     bucket/terms/IncludeExclude.java (toXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
@@ -921,6 +924,23 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                 }
                 significant_json(&mut o, &t.thresholds, t.background_filter.as_ref(), t.include_exclude.as_ref(), t.heuristic)?;
                 body.insert("significant_terms".into(), Value::Object(o));
+            }
+            // ArrayValuesSourceAggregationBuilder.internalXContent and
+            // MatrixStatsAggregationBuilder.doXContentBody
+            BuilderKind::MatrixStats(m) => {
+                if m.value_type.is_some() {
+                    return Err(not_supported("a [matrix_stats] aggregation with a value type"));
+                }
+                let mut o = Map::new();
+                o.insert("fields".into(), generic_json(&m.fields)?);
+                if let Some(f) = &m.format {
+                    o.insert("format".into(), Value::String(f.clone()));
+                }
+                if matches!(&m.missing, Generic::Map { entries, .. } if !entries.is_empty()) {
+                    o.insert("missing".into(), generic_json(&m.missing)?);
+                }
+                o.insert("mode".into(), Value::String(es_transport::aggregations::MULTI_VALUE_MODES[m.mode].into()));
+                body.insert("matrix_stats".into(), Value::Object(o));
             }
             BuilderKind::RareTerms(t) => {
                 let mut o = values_source_json(&t.source, "rare_terms")?;

@@ -1502,6 +1502,25 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_matrix_stats_aggregations() {
+        use crate::aggregations::BuilderKind;
+        // "m":{"matrix_stats":{"fields":["d","n"],"missing":{"n":0},"mode":"max"}}
+        let golden = include_bytes!("../testdata/node_query_request_aggs_matrix_stats.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let a = source.aggregations.unwrap().aggs.remove(0);
+        let BuilderKind::MatrixStats(m) = a.kind else { panic!("{:?}", a.kind) };
+        let names = Generic::List(vec![Generic::String("d".into()), Generic::String("n".into())]);
+        assert_eq!((&m.fields, m.value_type, m.format.as_deref()), (&names, None, None));
+        let missing = Generic::Map { linked: false, entries: vec![(Generic::String("n".into()), Generic::Int(0))] };
+        assert_eq!((&m.missing, crate::aggregations::MULTI_VALUE_MODES[m.mode]), (&missing, "max"));
+    }
+
+    #[test]
     fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
         // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
         let session = || "COik_IMxQniazXYVnsvPzA".to_string();

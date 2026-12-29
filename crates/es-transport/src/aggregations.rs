@@ -42,6 +42,10 @@
 //   bucket/terms/{RareTermsAggregationBuilder,InternalRareTerms,InternalMappedRareTerms,
 //     StringRareTerms,LongRareTerms,UnmappedRareTerms}.java,
 //     ../../common/util/SetBackedScalingCuckooFilter.java (writeTo in set mode)
+//   ../../search/MultiValueMode.java (its constants), and from the repository root
+//     modules/aggregations/src/main/java/org/elasticsearch/aggregations/metric/
+//     {MatrixStatsAggregationBuilder,ArrayValuesSourceAggregationBuilder,
+//     InternalMatrixStats,RunningStats,MatrixStatsResults}.java (their stream forms)
 //     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
@@ -279,6 +283,7 @@ pub enum BuilderKind {
     SignificantTerms(Box<SignificantTermsBuilder>),
     SignificantText(Box<SignificantTextBuilder>),
     RareTerms(Box<RareTermsBuilder>),
+    MatrixStats(Box<MatrixStatsBuilder>),
     /// cardinality: its values source, precision threshold and execution
     /// hint
     Cardinality { source: ValuesSource, precision_threshold: Option<i64>, execution_hint: Option<String> },
@@ -745,7 +750,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 32] = [
+const BUILDER_TYPES: [&str; 33] = [
+    "matrix_stats",
     "rare_terms",
     "significant_terms",
     "significant_text",
@@ -814,6 +820,7 @@ impl BuilderKind {
             BuilderKind::SignificantTerms(_) => "significant_terms",
             BuilderKind::SignificantText(_) => "significant_text",
             BuilderKind::RareTerms(_) => "rare_terms",
+            BuilderKind::MatrixStats(_) => "matrix_stats",
         }
     }
 }
@@ -930,6 +937,14 @@ impl AggregationBuilder {
             (None, "terms") => BuilderKind::Terms(Box::new(TermsBuilder::read(input)?)),
             (None, "significant_terms") => BuilderKind::SignificantTerms(Box::new(SignificantTermsBuilder::read(input, version)?)),
             (None, "significant_text") => BuilderKind::SignificantText(Box::new(SignificantTextBuilder::read(input, version)?)),
+            // ArrayValuesSourceAggregationBuilder.read, then the mode
+            (None, "matrix_stats") => BuilderKind::MatrixStats(Box::new(MatrixStatsBuilder {
+                fields: input.read_generic()?,
+                value_type: if input.read_bool()? { Some(read_value_type(input)?) } else { None },
+                format: input.read_optional_string()?,
+                missing: input.read_generic()?,
+                mode: input.read_enum(MULTI_VALUE_MODES.len())?,
+            })),
             // RareTermsAggregationBuilder.serializeTargetValueType
             (None, "rare_terms") => BuilderKind::RareTerms(Box::new(RareTermsBuilder {
                 source: ValuesSource::read(input, true, "rare_terms")?,
@@ -1067,6 +1082,16 @@ impl AggregationBuilder {
             BuilderKind::Terms(t) => t.write(out),
             BuilderKind::SignificantTerms(t) => t.write(out),
             BuilderKind::SignificantText(t) => t.write(out),
+            BuilderKind::MatrixStats(m) => {
+                out.write_generic(&m.fields);
+                out.write_bool(m.value_type.is_some());
+                if let Some(id) = m.value_type {
+                    out.write_byte(id);
+                }
+                out.write_optional_string(m.format.as_deref());
+                out.write_generic(&m.missing);
+                out.write_enum(m.mode);
+            }
             BuilderKind::RareTerms(r) => {
                 r.source.write(out, true);
                 write_optional_include_exclude(&r.include_exclude, out);
@@ -1446,6 +1471,22 @@ impl SignificantTermsBuilder {
         write_optional_include_exclude(&self.include_exclude, out);
         self.heuristic.write(out);
     }
+}
+
+/// MultiValueMode's constants, by ordinal
+pub const MULTI_VALUE_MODES: [&str; 5] = ["sum", "avg", "median", "min", "max"];
+
+/// MatrixStatsAggregationBuilder (an ArrayValuesSourceAggregationBuilder):
+/// the fields (a generic list), the value type, the format, the missing
+/// values (a generic map, by field) and the MultiValueMode
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatrixStatsBuilder {
+    pub fields: Generic,
+    pub value_type: Option<u8>,
+    pub format: Option<String>,
+    pub missing: Generic,
+    /// MULTI_VALUE_MODES' index
+    pub mode: usize,
 }
 
 /// RareTermsAggregationBuilder: the values source (with its target value
@@ -1980,6 +2021,10 @@ pub enum InternalBody {
     Significant(Box<InternalSignificant>),
     /// StringRareTerms, LongRareTerms and UnmappedRareTerms
     RareTerms(Box<InternalRare>),
+    /// InternalMatrixStats: the running stats (none: no doc collected)
+    /// and the final results (an empty MatrixStatsResults where a
+    /// reduction found no stats)
+    MatrixStats { stats: Option<Box<MatrixRunningStats>>, results: Option<Box<MatrixResults>> },
     /// InternalCardinality: its format (always RAW) and sketch, none when
     /// it counted nothing
     Cardinality { format: DocValueFormat, counts: Option<CardinalityCounts> },
@@ -2160,6 +2205,48 @@ pub struct IpPrefixBucket {
     pub append_prefix_length: bool,
     pub doc_count: i64,
     pub aggs: Vec<InternalAggregation>,
+}
+
+/// RunningStats: the doc count and its HashMaps, each in the order it
+/// iterates: by field, the sums, counts, means, variances, skewness and
+/// kurtosis, and the covariances' upper triangle (by field, the fields
+/// after it)
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatrixRunningStats {
+    pub doc_count: i64,
+    pub field_sum: Vec<(String, f64)>,
+    pub counts: Vec<(String, i64)>,
+    pub means: Vec<(String, f64)>,
+    pub variances: Vec<(String, f64)>,
+    pub skewness: Vec<(String, f64)>,
+    pub kurtosis: Vec<(String, f64)>,
+    pub covariances: Vec<(String, Vec<(String, f64)>)>,
+}
+
+impl MatrixRunningStats {
+    /// RunningStats.writeTo: each part a generic value (the doc count a
+    /// Long, the maps HashMaps)
+    fn write(&self, out: &mut StreamOut) {
+        fn map(entries: impl Iterator<Item = (String, Generic)>) -> Generic {
+            Generic::Map { linked: false, entries: entries.map(|(k, v)| (Generic::String(k), v)).collect() }
+        }
+        let doubles = |m: &[(String, f64)]| map(m.iter().map(|(k, v)| (k.clone(), Generic::Double(*v))));
+        out.write_generic(&Generic::Long(self.doc_count));
+        out.write_generic(&doubles(&self.field_sum));
+        out.write_generic(&map(self.counts.iter().map(|(k, v)| (k.clone(), Generic::Long(*v)))));
+        out.write_generic(&doubles(&self.means));
+        out.write_generic(&doubles(&self.variances));
+        out.write_generic(&doubles(&self.skewness));
+        out.write_generic(&doubles(&self.kurtosis));
+        out.write_generic(&map(self.covariances.iter().map(|(k, row)| (k.clone(), doubles(row)))));
+    }
+}
+
+/// MatrixStatsResults: the normalised stats and the correlations
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MatrixResults {
+    pub stats: MatrixRunningStats,
+    pub correlation: Vec<(String, Vec<(String, f64)>)>,
 }
 
 /// InternalRareTerms: the order (AbstractRareTermsAggregator.ORDER) and
@@ -2483,6 +2570,7 @@ impl InternalAggregation {
             InternalBody::GeoGrid { tile: false, .. } => "geohash_grid",
             InternalBody::GeoGrid { tile: true, .. } => "geotile_grid",
             InternalBody::GeoDistance { .. } => "geo_distance",
+            InternalBody::MatrixStats { .. } => "matrix_stats",
             InternalBody::RareTerms(r) => match &r.mapped {
                 None => "umrareterms",
                 Some(m) if m.long => "lrareterms",
@@ -2654,6 +2742,21 @@ impl InternalAggregation {
                     write_optional_double(Some(b.to), out);
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
+                }
+            }
+            InternalBody::MatrixStats { stats, results } => {
+                out.write_bool(stats.is_some());
+                if let Some(s) = stats {
+                    s.write(out);
+                }
+                out.write_bool(results.is_some());
+                if let Some(r) = results {
+                    r.stats.write(out);
+                    let rows = r.correlation.iter().map(|(k, row)| {
+                        let row = row.iter().map(|(c, v)| (Generic::String(c.clone()), Generic::Double(*v))).collect();
+                        (Generic::String(k.clone()), Generic::Map { linked: false, entries: row })
+                    });
+                    out.write_generic(&Generic::Map { linked: false, entries: rows.collect() });
                 }
             }
             // InternalRareTerms.doWriteTo, then the mapped terms'
@@ -3601,6 +3704,34 @@ mod tests {
         assert_eq!(written(&[rare(Some(long), 1)]), include_bytes!("../testdata/aggregations_rare_terms_long.bin").to_vec());
         // an unmapped field's UnmappedRareTerms
         assert_eq!(written(&[rare(None, 0)]), include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin").to_vec());
+    }
+
+    #[test]
+    fn matrix_stats_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): "matrix_stats":{"fields":["n","d"]}, the maps in
+        // the order of Java's HashMap, the variances still sums of squares
+        let s = |pairs: &[(&str, f64)]| pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect::<Vec<_>>();
+        let stats = MatrixRunningStats {
+            doc_count: 43,
+            field_sum: s(&[("d", 17.75), ("n", 236.0)]),
+            counts: vec![("d".into(), 43), ("n".into(), 43)],
+            means: s(&[("d", 0.41279069767441867), ("n", 5.488372093023256)]),
+            variances: s(&[("d", 132.48546511627904), ("n", 532.7441860465116)]),
+            skewness: s(&[("d", 17.112290427257964), ("n", 267.4591671173609)]),
+            kurtosis: s(&[("d", 705.4876432853397), ("n", 12431.695272114408)]),
+            covariances: vec![("d".into(), s(&[("n", -11.91860465116279)]))],
+        };
+        let matrix = |stats: Option<MatrixRunningStats>, results: Option<MatrixResults>| InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::MatrixStats { stats: stats.map(Box::new), results: results.map(Box::new) },
+        };
+        assert_eq!(written(&[matrix(Some(stats), None)]), include_bytes!("../testdata/aggregations_matrix_stats.bin").to_vec());
+        // no matching document: the shards' results carry no stats, and the
+        // reduction gives empty results (a doc count of 0 and empty maps)
+        let empty = matrix(None, Some(MatrixResults::default()));
+        assert_eq!(written(&[empty]), include_bytes!("../testdata/aggregations_matrix_stats_empty.bin").to_vec());
     }
 
     #[test]

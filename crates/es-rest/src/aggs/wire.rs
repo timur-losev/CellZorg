@@ -69,6 +69,9 @@
 //     ../../common/util/SetBackedScalingCuckooFilter.java (the set mode: add,
 //     merge, FILTER_CAPACITY), ../../common/util/set/Sets.java
 //     (newHashSetWithExpectedSize)
+// and modules/aggregations/src/main/java/org/elasticsearch/aggregations/metric/
+//   MatrixStatsAggregator.java (buildAggregation, buildEmptyAggregation),
+//   InternalMatrixStats.java (getLeaderReducer, mustReduceOnSingleInternalAgg)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -101,7 +104,7 @@ use es_transport::aggregations::{
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
     InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket, BucketCountThresholds, InternalSignificant, SignificanceHeuristic,
-    SignificantBucket, SignificantKey, SignificantTerms, InternalRare, RareBucket, RareFilter, RareTerms as WireRare, RareTermsBuilder,
+    SignificantBucket, SignificantKey, SignificantTerms, InternalRare, RareBucket, RareFilter, RareTerms as WireRare, RareTermsBuilder, MatrixResults,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
@@ -199,6 +202,12 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         }
         (BuilderKind::SignificantText(st), ShardAgg::Significant(x)) => shard_significant(b, x, st.thresholds, st.heuristic, None, empty)?,
         (BuilderKind::RareTerms(rt), ShardAgg::RareTerms(x)) => shard_rare(b, rt, x, empty)?,
+        // MatrixStatsAggregator.buildAggregation: the bucket's running
+        // stats, no results (buildEmptyAggregation: no stats either)
+        (BuilderKind::MatrixStats(_), ShardAgg::MatrixStats(stats)) => InternalBody::MatrixStats {
+            stats: if empty { None } else { stats.as_ref().map(|r| Box::new(r.to_wire())) },
+            results: None,
+        },
         (BuilderKind::Metric { ty, source }, ShardAgg::Metric { format, count, min, max, sum, .. }) => {
             let format = wire_format(*format, source.format.as_deref())?;
             let count = *count as i64;
@@ -1092,6 +1101,34 @@ fn reduce_rare(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, Es
     })
 }
 
+/// InternalMatrixStats' leader reducer in a partial reduction: each
+/// result's running stats merged into a new RunningStats (all fields in
+/// every result, else the reduction fails), no results computed; with no
+/// stats at all, an empty MatrixStatsResults
+fn reduce_matrix_stats(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    let name = aggs[0].name.clone();
+    let metadata = aggs[0].metadata.clone();
+    let mut running: Option<super::matrix_stats::RunningStats> = None;
+    for a in aggs {
+        let InternalBody::MatrixStats { stats: Some(stats), .. } = a.body else { continue };
+        let stats = super::matrix_stats::RunningStats::from_wire(&stats);
+        let r = running.get_or_insert_with(Default::default);
+        let missing = r.missing_field_names(&stats);
+        if !missing.is_empty() {
+            return Err(EsException::illegal_argument(format!(
+                "Aggregation [{name}] all fields must exist in all indices, but some indices are missing these fields [{}]",
+                missing.join(", ")
+            )));
+        }
+        r.merge(&stats);
+    }
+    let body = match running {
+        None => InternalBody::MatrixStats { stats: None, results: Some(Box::new(MatrixResults::default())) },
+        Some(r) => InternalBody::MatrixStats { stats: Some(Box::new(r.to_wire())), results: None },
+    };
+    Ok(InternalAggregation { name, metadata, body })
+}
+
 /// The heuristic a significant terms result names, as this node scores
 fn heuristic_of(h: SignificanceHeuristic) -> Heuristic {
     match h {
@@ -1351,6 +1388,8 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::GeoDistance { .. }
             | InternalBody::Significant(_)
             | InternalBody::RareTerms(_)
+            // InternalMatrixStats.mustReduceOnSingleInternalAgg
+            | InternalBody::MatrixStats { .. }
             | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
@@ -1406,6 +1445,7 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
         InternalBody::Terms(_) => return reduce_terms(aggs, size),
         InternalBody::Significant(_) => return reduce_significant(aggs),
         InternalBody::RareTerms(_) => return reduce_rare(aggs),
+        InternalBody::MatrixStats { .. } => return reduce_matrix_stats(aggs),
         InternalBody::Min { format, .. } => {
             let format = format.clone();
             let mut min = f64::INFINITY;
@@ -2371,6 +2411,51 @@ mod tests {
         added.sort();
         added.push(es[3]);
         assert_eq!(java_long_set(added), es);
+    }
+
+    #[test]
+    fn a_partial_reduction_of_matrix_stats_merges_as_running_stats_do() {
+        use es_transport::aggregations::MatrixRunningStats;
+        // a data node's reduction of zz-g's three shards for
+        // "matrix_stats":{"fields":["n","d"]} (testdata
+        // aggregations_matrix_stats.bin): merged once more on its own, it
+        // comes back unchanged
+        let s = |pairs: &[(&str, f64)]| pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect::<Vec<_>>();
+        let two = MatrixRunningStats {
+            doc_count: 43,
+            field_sum: s(&[("d", 17.75), ("n", 236.0)]),
+            counts: vec![("d".into(), 43), ("n".into(), 43)],
+            means: s(&[("d", 0.41279069767441867), ("n", 5.488372093023256)]),
+            variances: s(&[("d", 132.48546511627904), ("n", 532.7441860465116)]),
+            skewness: s(&[("d", 17.112290427257964), ("n", 267.4591671173609)]),
+            kurtosis: s(&[("d", 705.4876432853397), ("n", 12431.695272114408)]),
+            covariances: vec![("d".into(), s(&[("n", -11.91860465116279)]))],
+        };
+        let matrix = |stats: Option<MatrixRunningStats>| InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::MatrixStats { stats: stats.map(Box::new), results: None },
+        };
+        let reduced = reduce_matrix_stats(vec![matrix(None), matrix(Some(two.clone())), matrix(None)]).unwrap();
+        assert_eq!(reduced.body, InternalBody::MatrixStats { stats: Some(Box::new(two.clone())), results: None });
+        // shards without a matching document: empty results
+        let reduced = reduce_matrix_stats(vec![matrix(None), matrix(None)]).unwrap();
+        let empty = InternalBody::MatrixStats { stats: None, results: Some(Box::default()) };
+        assert_eq!(reduced.body, empty);
+        // an index without the field d
+        let one = MatrixRunningStats {
+            doc_count: 5,
+            field_sum: s(&[("n", 20.0)]),
+            counts: vec![("n".into(), 5)],
+            means: s(&[("n", 4.0)]),
+            variances: s(&[("n", 10.0)]),
+            skewness: s(&[("n", 0.0)]),
+            kurtosis: s(&[("n", 34.0)]),
+            covariances: Vec::new(),
+        };
+        let e = reduce_matrix_stats(vec![matrix(Some(two)), matrix(Some(one))]).unwrap_err();
+        assert_eq!(e.error_type, "illegal_argument_exception");
+        assert_eq!(e.reason, "Aggregation [m] all fields must exist in all indices, but some indices are missing these fields [d]");
     }
 
     fn terms(name: &str, order: BucketOrder, shard_size: i32, buckets: Vec<(&str, i64)>) -> InternalAggregation {
