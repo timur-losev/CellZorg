@@ -156,6 +156,7 @@ pub mod msearch_breaker;
 pub mod multi_get;
 pub mod multi_term;
 pub mod nested_helper;
+pub mod node_fanout;
 pub mod nodes_info;
 pub mod nodes_stats;
 pub mod number_query;

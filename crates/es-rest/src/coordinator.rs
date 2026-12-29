@@ -176,6 +176,11 @@ impl Coordinator {
         part
     }
 
+    /// The nodes that joined this one, each with its connection.
+    pub fn followers(&self) -> Vec<(DiscoveryNode, Arc<Connection>)> {
+        self.lock().followers.iter().map(|f| (f.node.clone(), f.connection.clone())).collect()
+    }
+
     /// The whole cluster state, as published to the nodes.
     fn full_state(&self, node: &Node) -> Result<ServedState, String> {
         let request = RemoteClusterStateRequest {

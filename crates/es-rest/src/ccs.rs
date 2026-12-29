@@ -796,7 +796,7 @@ fn failures_json(failures: &[Failure]) -> String {
 /// An exception read off the wire as this node's exception, as
 /// ElasticsearchException.generateThrowableXContent renders it: each level
 /// unwrapped (ExceptionsHelper.unwrapCause), its status ExceptionsHelper's.
-fn es_exception(full: &FullException) -> EsException {
+pub(crate) fn es_exception(full: &FullException) -> EsException {
     exception_of(full, false)
 }
 
