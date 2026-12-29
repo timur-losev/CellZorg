@@ -224,6 +224,7 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
         rescored: Some(rescored.clone()),
         suggest: Some(suggest.clone()),
         failures: None,
+        shards: None,
     };
     let response = execute(node, request, slots)?;
     let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
@@ -265,6 +266,26 @@ pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::s
     Ok(can_match.unwrap_or((true, None)))
 }
 
+/// A shard of a search_shards request: its index and number, whether a
+/// copy of it is active, whether the query can match there, and whether
+/// the request reached its index through a filtering alias
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WireShard {
+    pub index: String,
+    pub shard: u32,
+    pub available: bool,
+    pub can_match: bool,
+    pub filtered: bool,
+}
+
+/// The shards a search request resolves to, as search_shards lists them
+pub(crate) fn resolve_shards(node: &Node, request: &SearchRequest) -> Result<Vec<WireShard>, EsException> {
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    execute(node, request, Slots { shards: Some(slot.clone()), ..Slots::default() })?;
+    let shards = slot.lock().unwrap().take();
+    shards.ok_or_else(|| EsException::internal("the search resolved no shards"))
+}
+
 /// Where a search of one shard leaves what a phase of a joined node needs
 #[derive(Default)]
 struct Slots {
@@ -277,6 +298,7 @@ struct Slots {
     rescored: Option<Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>>,
     suggest: Option<Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
     failures: Option<Arc<std::sync::Mutex<Option<Vec<(u32, String, EsException)>>>>>,
+    shards: Option<Arc<std::sync::Mutex<Option<Vec<WireShard>>>>>,
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -339,6 +361,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_rescored = slots.rescored;
     params.wire_suggest = slots.suggest;
     params.wire_failures = slots.failures;
+    params.wire_shards = slots.shards;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -1755,7 +1778,7 @@ pub(crate) fn json_generic(v: &Value) -> Generic {
 }
 
 /// The index's UUID, as the shard target of its hits names it.
-fn index_uuid(node: &Node, index: &str) -> String {
+pub(crate) fn index_uuid(node: &Node, index: &str) -> String {
     match node.resolve(index) {
         Some(Resolved::Managed(svc)) => svc.uuid().to_string(),
         _ => "_na_".to_string(),

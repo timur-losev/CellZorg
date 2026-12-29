@@ -15,7 +15,7 @@
 //   action/OriginalIndices.java (readOriginalIndices)
 //   search/internal/ShardSearchContextId.java
 //   search/internal/ShardSearchRequest.java (ShardSearchRequest(StreamInput))
-//   search/internal/AliasFilter.java (readFrom)
+//   search/internal/AliasFilter.java (readFrom, writeTo)
 //   search/query/QuerySearchResult.java (writeTo, writeToNoId)
 //   search/SearchPhaseResult.java (writeShardSearchRequest, writeDirectoryMetrics)
 //   search/RescoreDocIds.java
@@ -117,6 +117,18 @@ impl AliasFilter {
         let aliases = read_strings(input)?;
         let filter = if input.read_bool()? { Some(Query::read(input, version)?) } else { None };
         Ok(AliasFilter { aliases, filter })
+    }
+
+    /// AliasFilter.writeTo
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_vint(self.aliases.len() as i32);
+        for a in &self.aliases {
+            out.write_string(a);
+        }
+        out.write_bool(self.filter.is_some());
+        if let Some(f) = &self.filter {
+            f.write(out);
+        }
     }
 }
 

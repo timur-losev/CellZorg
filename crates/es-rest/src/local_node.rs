@@ -169,6 +169,26 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
     });
     // NamedWriteableRegistry: the query builders es-transport does not model
     es_transport::search::register_foreign_queries(crate::query_wire::read_foreign);
+    // search_shards: the cluster's nodes, this one and those that joined it
+    let shards_coordinator = coordinator.clone();
+    let shards_nodes: std::sync::Arc<dyn Fn() -> Vec<es_transport::discovery::DiscoveryNode> + Send + Sync> =
+        std::sync::Arc::new(move || shards_coordinator.nodes_part().nodes);
+    // the search phases a coordinator sends through this node, for this node
+    // (TransportActionProxy.registerProxyAction in SearchTransportService)
+    use es_transport::action_proxy as proxy;
+    use es_transport::search_phases as phases;
+    let free_scroll = phases::FREE_CONTEXT_SCROLL_ACTION_NAME;
+    let free = phases::FREE_CONTEXT_ACTION_NAME;
+    let proxies: Vec<(&'static str, es_transport::server::RequestHandler)> = [
+        (proxy::CAN_MATCH_PROXY_ACTION_NAME, phases::CAN_MATCH_ACTION_NAME, crate::search_phases::can_match_handler(node.clone())),
+        (proxy::NODE_QUERY_PROXY_ACTION_NAME, phases::NODE_QUERY_ACTION_NAME, crate::search_phases::node_query_handler(node.clone())),
+        (proxy::FETCH_ID_PROXY_ACTION_NAME, phases::FETCH_ID_ACTION_NAME, crate::search_phases::fetch_handler()),
+        (proxy::FREE_CONTEXT_SCROLL_PROXY_ACTION_NAME, free_scroll, crate::search_phases::free_context_handler(free_scroll)),
+        (proxy::FREE_CONTEXT_PROXY_ACTION_NAME, free, crate::search_phases::free_context_handler(free)),
+    ]
+    .into_iter()
+    .map(|(name, action, inner)| (name, crate::remote_search_shards::proxy_handler(discovery.clone(), action, inner)))
+    .collect();
     es_transport::server::ServerContext {
         served_state: std::sync::Arc::new(move |request: &es_transport::cluster_state::RemoteClusterStateRequest| {
             served_state(&state_node, &state_local, request, state_coordinator.nodes_part())
@@ -212,7 +232,11 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
                 es_transport::search_phases::FREE_CONTEXT_ACTION_NAME,
                 crate::search_phases::free_context_handler(es_transport::search_phases::FREE_CONTEXT_ACTION_NAME),
             ),
-        ],
+            (es_transport::search_shards::ACTION_NAME, crate::remote_search_shards::handler(node.clone(), shards_nodes)),
+        ]
+        .into_iter()
+        .chain(proxies)
+        .collect(),
     }
 }
 

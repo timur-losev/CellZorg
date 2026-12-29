@@ -170,6 +170,9 @@ pub struct SearchParams {
     /// as the search raised them (not grouped), for a remote cluster's
     /// search of this node
     pub(crate) wire_failures: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<(u32, String, EsException)>>>>>,
+    /// a search_shards request's: the resolved shards, without running
+    /// the search
+    pub(crate) wire_shards: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::remote_search::WireShard>>>>>,
     /// a collapsed search's groups, for the query phase of a joined node
     pub(crate) wire_groups: Option<std::sync::Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     /// the query phase of a node that joined this one, searching one shard:

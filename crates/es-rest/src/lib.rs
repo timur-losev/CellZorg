@@ -48,6 +48,7 @@ pub mod reload_secure_settings;
 pub mod remote_clusters;
 pub mod remote_info;
 pub mod remote_search;
+mod remote_search_shards;
 pub mod ccs;
 pub mod ccs_telemetry;
 pub mod disk_usage;

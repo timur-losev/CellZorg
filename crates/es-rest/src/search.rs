@@ -2567,6 +2567,39 @@ impl Node {
             fetch_fields.get_or_insert_with(Vec::new).insert(0, embeddings);
         }
 
+        // the search_shards action of a remote cluster's coordinator
+        // (TransportSearchShardsAction): the shards, each with whether a
+        // copy of it is active and whether the query can match there; the
+        // can-match phase runs when the query can rewrite to match_none,
+        // a shard without a copy or whose check fails counting as a match
+        if let Some(slot) = &outer_params.wire_shards {
+            let body_json = request.body_json();
+            let source_query = request.source_query(body_json.as_ref());
+            let pre_filter = can_match::can_rewrite_to_match_none(&source_query);
+            if pre_filter {
+                if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
+                    if e.error_type != "query_shard_exception" {
+                        return Err(e);
+                    }
+                }
+            }
+            let mut list = Vec::with_capacity(shards.len());
+            for &(shard, t) in &shards {
+                let target = &targets[t];
+                let available = target.shard_available(shard);
+                let can_match = !pre_filter || !available || target.can_match(shard, project.as_ref(), &source_query).unwrap_or(true);
+                list.push(crate::remote_search::WireShard {
+                    index: target.name.clone(),
+                    shard,
+                    available,
+                    can_match,
+                    filtered: target.filtering.is_some(),
+                });
+            }
+            *slot.lock().unwrap() = Some(list);
+            return Ok(Response::json(200, "{}".to_string()));
+        }
+
         // a shard without an active copy (its primary unassigned) has no
         // target in its shard iterator: the search fails it with
         // NoShardAvailableActionException before any phase runs
