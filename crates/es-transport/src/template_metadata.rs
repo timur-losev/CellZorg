@@ -54,14 +54,14 @@ fn require_modern(version: TransportVersion) -> Result<()> {
 const TIME_UNIT_NANOS: [i128; 7] = [1, 1_000, 1_000_000, 1_000_000_000, 60_000_000_000, 3_600_000_000_000, 86_400_000_000_000];
 
 /// StreamOutput.writeTimeValue: the duration, then the unit's ordinal
-fn write_time_value(t: &TimeValue, out: &mut StreamOut) {
+pub(crate) fn write_time_value(t: &TimeValue, out: &mut StreamOut) {
     let unit = TIME_UNIT_NANOS.iter().position(|n| *n == t.nanos_per_unit).expect("a TimeUnit's nanoseconds");
     out.write_zlong(t.duration);
     out.write_byte(unit as u8);
 }
 
 /// StreamInput.readTimeValue
-fn read_time_value(input: &mut StreamIn<'_>) -> Result<TimeValue> {
+pub(crate) fn read_time_value(input: &mut StreamIn<'_>) -> Result<TimeValue> {
     let duration = input.read_zlong()?;
     let unit = input.read_byte()? as usize;
     match TIME_UNIT_NANOS.get(unit) {
@@ -222,7 +222,7 @@ pub(crate) fn read_nullable_settings(input: &mut StreamIn<'_>) -> Result<Templat
 
 /// A `_meta` map as XContentParser.map() builds it: HashMaps at every
 /// level, numbers as the smallest of Integer, Long and Double
-fn meta_generic(v: &Value) -> Generic {
+pub(crate) fn meta_generic(v: &Value) -> Generic {
     match v {
         Value::Null => Generic::Null,
         Value::Bool(b) => Generic::Bool(*b),
@@ -238,7 +238,7 @@ fn meta_generic(v: &Value) -> Generic {
 }
 
 /// A generic value read back as JSON
-fn generic_json(g: Generic) -> Result<Value> {
+pub(crate) fn generic_json(g: Generic) -> Result<Value> {
     Ok(match g {
         Generic::Null => Value::Null,
         Generic::Bool(b) => Value::Bool(b),

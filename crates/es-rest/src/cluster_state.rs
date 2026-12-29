@@ -778,18 +778,60 @@ pub(crate) fn transport_parts(
         let md = &mut parts.metadata;
         md.version = view.global.as_ref().and_then(|g| g.get("version")).and_then(SmileValue::as_i64).unwrap_or(0);
         let names: Vec<String> = match &filtered {
-            Some(names) => names.clone(),
+            Some(names) => {
+                // the indices, and for a data stream's index the data stream
+                // with all its backing indices
+                let mut selected: Vec<String> = Vec::new();
+                let mut streams: Vec<String> = Vec::new();
+                for name in names {
+                    match project.indices.get(name).and_then(|m| m.data_stream.clone()) {
+                        Some(ds) => {
+                            if let Some(info) = project.data_streams.get(&ds) {
+                                for i in &info.indices {
+                                    if !selected.contains(i) {
+                                        selected.push(i.clone());
+                                    }
+                                }
+                            }
+                            if !streams.contains(&ds) {
+                                streams.push(ds);
+                            }
+                        }
+                        None => {
+                            if project.indices.contains_key(name) && !selected.contains(name) {
+                                selected.push(name.clone());
+                            }
+                        }
+                    }
+                }
+                selected.sort();
+                if !streams.is_empty() {
+                    let stored = view.project.iter().find(|(k, _)| k == "data_stream").map(|(_, v)| v);
+                    let (all, _) = match stored {
+                        Some(custom) => wire_data_streams(custom, &svc.data_streams()?)?,
+                        None => (Vec::new(), Vec::new()),
+                    };
+                    let chosen = all.into_iter().filter(|d| streams.contains(&d.name)).collect();
+                    md.project.customs.push(es_transport::metadata::ProjectCustom::DataStreams(chosen, Vec::new()));
+                }
+                selected
+            }
             None => {
                 whole_metadata(node, &view, md)?;
                 project.indices.keys().cloned().collect()
             }
         };
+        // ProjectMetadata's customs map (a HashMap) iterates in the order
+        // of their names' hashes
+        let order = {
+            let names: Vec<&str> = md.project.customs.iter().map(|c| c.name()).collect();
+            core_codec_lucene::java_hash::hash_map_order(&names)
+        };
+        let mut customs: Vec<Option<es_transport::metadata::ProjectCustom>> = std::mem::take(&mut md.project.customs).into_iter().map(Some).collect();
+        md.project.customs = order.into_iter().map(|i| customs[i].take().expect("each custom once")).collect();
         for name in &names {
-            let Some(meta) = project.indices.get(name) else { continue };
-            if meta.data_stream.is_some() {
-                return Err(EsException::not_supported(format!(
-                    "the metadata of [{name}], a data stream's backing index, over the transport protocol is not supported yet"
-                )));
+            if !project.indices.contains_key(name) {
+                continue;
             }
             match svc.get(name) {
                 Some(index) => md.project.indices.push(index.metadata()),
@@ -825,6 +867,181 @@ pub(crate) fn transport_parts(
         }
     }
     Ok(parts)
+}
+
+/// The data_stream custom as stored (DataStream.toXContent in the
+/// gateway context, mappings binary) read into its wire form; the flat
+/// settings come from es-index's reading of the same custom. A field this
+/// node does not know is refused.
+fn wire_data_streams(
+    custom: &SmileValue,
+    parsed: &es_index::gateway::DataStreams,
+) -> Result<(Vec<es_transport::data_stream_metadata::DataStream>, Vec<es_transport::data_stream_metadata::DataStreamAlias>), EsException> {
+    use es_index::lifecycle_template::{DownsamplingRound, SamplingMethod};
+    use es_index::rollover::TimeValue;
+    use es_transport::data_stream_metadata::{AutoShardingEvent, DataStream, DataStreamAlias, FailureStore, Lifecycle};
+    let bad = |name: &str, what: &str| EsException::internal(format!("data stream [{name}]: unreadable [{what}]"));
+    let unknown = |name: &str, field: &str| {
+        EsException::not_supported(format!("the data stream [{name}] holds [{field}], which the transport protocol does not support yet"))
+    };
+    let lifecycle = |name: &str, v: &Value| -> Result<Lifecycle, EsException> {
+        let Value::Object(f) = v else { return Err(bad(name, "lifecycle")) };
+        for k in f.keys() {
+            if !["enabled", "data_retention", "downsampling", "downsampling_method", "frozen_after"].contains(&k.as_str()) {
+                return Err(unknown(name, &format!("lifecycle.{k}")));
+            }
+        }
+        let time = |k: &str| -> Result<Option<TimeValue>, EsException> {
+            match f.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(t)) => Ok(Some(TimeValue::parse(t, k)?)),
+                Some(_) => Err(bad(name, k)),
+            }
+        };
+        let downsampling = match f.get("downsampling") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(rounds)) => Some(
+                rounds
+                    .iter()
+                    .map(|r| {
+                        let after = r.get("after").and_then(Value::as_str).ok_or_else(|| bad(name, "downsampling"))?;
+                        let interval = r.get("fixed_interval").and_then(Value::as_str).ok_or_else(|| bad(name, "downsampling"))?;
+                        DownsamplingRound::new(TimeValue::parse(after, "after")?, interval.to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err(bad(name, "downsampling")),
+        };
+        Ok(Lifecycle {
+            enabled: f.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            data_retention: time("data_retention")?,
+            downsampling,
+            downsampling_method: match f.get("downsampling_method").and_then(Value::as_str) {
+                Some(m) => Some(SamplingMethod::from_label(m)?),
+                None => None,
+            },
+            frozen_after: time("frozen_after")?,
+        })
+    };
+    let auto_sharding = |name: &str, v: Option<&Value>| -> Result<Option<AutoShardingEvent>, EsException> {
+        let Some(v) = v else { return Ok(None) };
+        Ok(Some(AutoShardingEvent {
+            trigger_index_name: v.get("trigger_index_name").and_then(Value::as_str).ok_or_else(|| bad(name, "auto_sharding"))?.to_string(),
+            target_number_of_shards: v.get("target_number_of_shards").and_then(Value::as_i64).ok_or_else(|| bad(name, "auto_sharding"))? as i32,
+            timestamp_millis: v.get("event_time_millis").and_then(Value::as_i64).ok_or_else(|| bad(name, "auto_sharding"))?,
+        }))
+    };
+    let indices = |name: &str, v: Option<&Value>| -> Result<Vec<es_transport::routing_table::Index>, EsException> {
+        let mut out = Vec::new();
+        for i in v.and_then(Value::as_array).into_iter().flatten() {
+            let s = |k: &str| i.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| bad(name, "indices"));
+            out.push(es_transport::routing_table::Index { name: s("index_name")?, uuid: s("index_uuid")? });
+        }
+        Ok(out)
+    };
+    let known = [
+        "name",
+        "timestamp_field",
+        "indices",
+        "generation",
+        "_meta",
+        "hidden",
+        "replicated",
+        "system",
+        "allow_custom_routing",
+        "failure_indices",
+        "failure_rollover_on_write",
+        "failure_auto_sharding",
+        "options",
+        "index_mode",
+        "lifecycle",
+        "rollover_on_write",
+        "auto_sharding",
+        "settings",
+        "mappings",
+    ];
+    let mut streams = Vec::new();
+    let stored = custom.get("data_stream");
+    if let Some(SmileValue::Object(entries)) = stored {
+        for (name, ds) in entries {
+            let json = ds.to_json();
+            let Value::Object(f) = &json else { return Err(bad(name, "data stream")) };
+            if let Some(k) = f.keys().find(|k| !known.contains(&k.as_str())) {
+                return Err(unknown(name, k));
+            }
+            let b = |k: &str| f.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let info = parsed.streams.iter().find(|s| &s.name == name).ok_or_else(|| bad(name, "data stream"))?;
+            let mut settings = std::collections::BTreeMap::new();
+            for (k, v) in &info.settings {
+                match v {
+                    Some(v) => {
+                        settings.insert(k.clone(), v.clone());
+                    }
+                    None => return Err(bad(name, "settings")),
+                }
+            }
+            let (mappings, mappings_compressed) = match ds.get("mappings") {
+                Some(SmileValue::Binary(bytes)) if bytes.starts_with(es_codec::cluster_state::DEFLATE_HEADER) => {
+                    (es_codec::cluster_state::uncompress(bytes).map_err(|_| bad(name, "mappings"))?, bytes.clone())
+                }
+                Some(SmileValue::Binary(bytes)) => (bytes.clone(), bytes.clone()),
+                Some(_) => return Err(bad(name, "mappings")),
+                // ComposableIndexTemplate.EMPTY_MAPPINGS
+                None => (b"{}".to_vec(), es_codec::index_metadata::compress(b"{}")),
+            };
+            let failure_store = match f.get("options").and_then(|o| o.get("failure_store")) {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(fs)) => {
+                    if let Some(k) = fs.keys().find(|k| !["enabled", "lifecycle"].contains(&k.as_str())) {
+                        return Err(unknown(name, &format!("options.failure_store.{k}")));
+                    }
+                    Some(FailureStore {
+                        enabled: fs.get("enabled").and_then(Value::as_bool),
+                        lifecycle: match fs.get("lifecycle") {
+                            Some(l) => Some(lifecycle(name, l)?),
+                            None => None,
+                        },
+                    })
+                }
+                Some(_) => return Err(bad(name, "options")),
+            };
+            streams.push(DataStream {
+                name: name.clone(),
+                indices: indices(name, f.get("indices"))?,
+                generation: f.get("generation").and_then(Value::as_i64).ok_or_else(|| bad(name, "generation"))?,
+                metadata: f.get("_meta").filter(|m| !m.is_null()).cloned(),
+                hidden: b("hidden"),
+                replicated: b("replicated"),
+                system: b("system"),
+                allow_custom_routing: b("allow_custom_routing"),
+                index_mode: f.get("index_mode").and_then(Value::as_str).map(str::to_string),
+                lifecycle: match f.get("lifecycle") {
+                    Some(l) => Some(lifecycle(name, l)?),
+                    None => None,
+                },
+                failure_indices: indices(name, f.get("failure_indices"))?,
+                rollover_on_write: b("rollover_on_write"),
+                auto_sharding: auto_sharding(name, f.get("auto_sharding"))?,
+                failure_rollover_on_write: b("failure_rollover_on_write"),
+                failure_auto_sharding: auto_sharding(name, f.get("failure_auto_sharding"))?,
+                failure_store,
+                settings,
+                mappings,
+                mappings_compressed,
+            });
+        }
+    }
+    let aliases = parsed
+        .aliases
+        .iter()
+        .map(|a| DataStreamAlias {
+            name: a.name.clone(),
+            data_streams: a.data_streams.clone(),
+            write_data_stream: a.write_data_stream.clone(),
+            filters: a.filters.clone(),
+        })
+        .collect();
+    Ok((streams, aliases))
 }
 
 /// What transport_parts gives the state response
@@ -939,6 +1156,10 @@ fn whole_metadata(
                     templates.push((name, t));
                 }
                 md.project.customs.push(ProjectCustom::IndexTemplates(templates));
+            }
+            "data_stream" => {
+                let (streams, aliases) = wire_data_streams(v, &svc.data_streams()?)?;
+                md.project.customs.push(ProjectCustom::DataStreams(streams, aliases));
             }
             "repositories" => {
                 md.project.customs.push(ProjectCustom::Repositories(

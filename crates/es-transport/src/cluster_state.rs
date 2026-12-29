@@ -538,6 +538,67 @@ mod tests {
         assert_eq!(back.blocks, state.blocks);
     }
 
+    /// An Elasticsearch 9.6.0 node's response to a request of the
+    /// metadata, routing table and blocks of a data stream (two backing
+    /// indices, a data stream lifecycle with downsampling, a failure store
+    /// with its own lifecycle, data stream settings, a filtered data stream
+    /// alias). Elasticsearch adds the data stream with every backing index,
+    /// and its alias does not come along.
+    #[test]
+    fn an_elasticsearch_data_stream_response_reads() {
+        let bytes = include_bytes!("../testdata/data_stream_state_response.bin");
+        let version = TransportVersion::current();
+        let state = read_state_response(bytes, version).unwrap();
+        let customs = &state.metadata.project.customs;
+        // in the order of a HashMap of their names
+        assert_eq!(customs.len(), 2);
+        assert!(matches!(&customs[1], ProjectCustom::IndexGraveyard(t) if t.is_empty()));
+        let ProjectCustom::DataStreams(streams, aliases) = &customs[0] else { panic!("no data stream custom: {customs:?}") };
+        assert!(aliases.is_empty());
+        let ds = &streams[0];
+        assert_eq!((ds.name.as_str(), ds.generation, ds.indices.len()), ("zz-ds-a", 2, 2));
+        assert_eq!(ds.metadata, Some(serde_json::json!({"owner": "t"})));
+        let lifecycle = ds.lifecycle.as_ref().unwrap();
+        assert_eq!((lifecycle.data_retention.unwrap().duration, lifecycle.downsampling.as_ref().unwrap()[0].fixed_interval.as_str()), (30, "1h"));
+        let failure_store = ds.failure_store.as_ref().unwrap();
+        assert_eq!(failure_store.enabled, Some(true));
+        assert_eq!(failure_store.lifecycle.as_ref().unwrap().data_retention.unwrap().duration, 5);
+        assert!(ds.failure_rollover_on_write && !ds.rollover_on_write);
+        assert_eq!(ds.settings.get("index.number_of_shards"), Some(&es_codec::index_metadata::SettingValue::Str("2".into())));
+        let names: Vec<&str> = state.metadata.project.indices.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names.len(), 2);
+        // the data stream custom re-encoded is Elasticsearch's bytes
+        let mut out = StreamOut::new();
+        crate::data_stream_metadata::write_data_streams(streams, aliases, &mut out, version).unwrap();
+        let part = out.into_bytes();
+        assert!(bytes.windows(part.len()).any(|w| w == part), "the data streams as Elasticsearch wrote them");
+        // and the whole response written by this node reads back the same
+        let request = RemoteClusterStateRequest {
+            routing_table: true,
+            nodes: false,
+            metadata: true,
+            blocks: true,
+            customs: false,
+            indices: vec!["zz-ds-a".into()],
+            indices_options: IndicesOptions::read(&mut StreamIn::new(&[0, 0, 0]), version).unwrap(),
+            wait_for_metadata_version: None,
+        };
+        let served = ServedState {
+            cluster_name: state.cluster_name.clone(),
+            version: state.version,
+            state_uuid: state.state_uuid.clone(),
+            metadata: state.metadata.clone(),
+            master_node_id: None,
+            nodes: vec![],
+            node_transport_versions: vec![],
+            node_features: vec![],
+            routing: state.routing.clone(),
+            blocks: state.blocks.clone(),
+        };
+        let back = read_state_response(&respond(&request, &served, version).unwrap(), version).unwrap();
+        assert_eq!(back.metadata, state.metadata);
+    }
+
     #[test]
     fn the_customs_are_refused() {
         let mut r = RemoteClusterStateRequest::read(&mut StreamIn::new(&sniff_request()), TransportVersion::current()).unwrap();

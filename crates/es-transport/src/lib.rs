@@ -10,6 +10,7 @@
 pub mod blocks;
 pub mod client;
 pub mod cluster_state;
+pub mod data_stream_metadata;
 pub mod discovery;
 pub mod exception;
 mod exception_ids;

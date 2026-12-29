@@ -34,6 +34,7 @@ use es_codec::index_metadata::{mapping_sha256, AliasMetadata, IndexMetadata, Set
 use es_codec::stream::{Generic, Result, StreamError, StreamIn, StreamOut};
 
 use crate::index_metadata::{read_index_metadata, read_mapping, read_settings, write_index_metadata, write_mapping, write_settings};
+use crate::data_stream_metadata::{read_data_streams, write_data_streams, DataStream, DataStreamAlias};
 use crate::routing_table::Index;
 use crate::template_metadata::{read_component_templates, read_index_templates, read_nullable_settings, write_component_templates, write_index_templates, write_nullable_settings};
 use crate::version::TransportVersion;
@@ -148,6 +149,8 @@ pub enum ProjectCustom {
     ComponentTemplates(Vec<(String, es_index::templates::ComponentTemplate)>),
     /// ComposableIndexTemplateMetadata ("index_template")
     IndexTemplates(Vec<(String, es_index::index_templates::ComposableIndexTemplate)>),
+    /// DataStreamMetadata ("data_stream"): the data streams and aliases
+    DataStreams(Vec<DataStream>, Vec<DataStreamAlias>),
 }
 
 impl PartialEq for ProjectCustom {
@@ -159,6 +162,7 @@ impl PartialEq for ProjectCustom {
             (StoredScripts(a), StoredScripts(b)) => a == b,
             (Repositories(a), Repositories(b)) => a == b,
             (ComponentTemplates(a), ComponentTemplates(b)) => a == b,
+            (DataStreams(a, x), DataStreams(b, y)) => a == b && x == y,
             // ComposableIndexTemplate.equals: the content and the dates
             (IndexTemplates(a), IndexTemplates(b)) => {
                 a.len() == b.len()
@@ -184,6 +188,7 @@ impl ProjectCustom {
             ProjectCustom::Repositories(_) => "repositories",
             ProjectCustom::ComponentTemplates(_) => "component_template",
             ProjectCustom::IndexTemplates(_) => "index_template",
+            ProjectCustom::DataStreams(..) => "data_stream",
         }
     }
 
@@ -192,6 +197,7 @@ impl ProjectCustom {
         match self {
             ProjectCustom::ComponentTemplates(templates) => write_component_templates(templates, out, version)?,
             ProjectCustom::IndexTemplates(templates) => write_index_templates(templates, out, version)?,
+            ProjectCustom::DataStreams(streams, aliases) => write_data_streams(streams, aliases, out, version)?,
             ProjectCustom::IndexGraveyard(tombstones) => {
                 out.write_vint(tombstones.len() as i32);
                 for t in tombstones {
@@ -238,6 +244,10 @@ impl ProjectCustom {
         Ok(match name {
             "component_template" => ProjectCustom::ComponentTemplates(read_component_templates(input, version)?),
             "index_template" => ProjectCustom::IndexTemplates(read_index_templates(input, version)?),
+            "data_stream" => {
+                let (streams, aliases) = read_data_streams(input, version)?;
+                ProjectCustom::DataStreams(streams, aliases)
+            }
             "index-graveyard" => {
                 let n = input.read_count()?;
                 let mut tombstones = Vec::with_capacity(n);
@@ -599,6 +609,15 @@ mod tests {
                             unmodelled: None,
                         },
                     )]),
+                    ProjectCustom::DataStreams(
+                        vec![data_stream()],
+                        vec![DataStreamAlias {
+                            name: "dsa".into(),
+                            data_streams: vec!["ds".into()],
+                            write_data_stream: Some("ds".into()),
+                            filters: vec![("ds".into(), br#"{"term":{"f":"a"}}"#.to_vec())],
+                        }],
+                    ),
                     ProjectCustom::Repositories(vec![Repository {
                         name: "r".into(),
                         uuid: "ru".into(),
@@ -609,6 +628,45 @@ mod tests {
                     }]),
                 ],
             },
+        }
+    }
+
+    fn data_stream() -> DataStream {
+        use crate::data_stream_metadata::{AutoShardingEvent, FailureStore, Lifecycle};
+        use es_index::lifecycle_template::{DownsamplingRound, SamplingMethod};
+        use es_index::rollover::TimeValue;
+        let days = |d| TimeValue { duration: d, nanos_per_unit: 86_400_000_000_000 };
+        let mut settings = BTreeMap::new();
+        settings.insert("index.number_of_shards".to_string(), SettingValue::Str("2".into()));
+        DataStream {
+            name: "ds".into(),
+            indices: vec![Index { name: ".ds-ds-1".into(), uuid: "u1".into() }, Index { name: ".ds-ds-2".into(), uuid: "u2".into() }],
+            generation: 2,
+            metadata: Some(serde_json::json!({"m": 1})),
+            hidden: false,
+            replicated: false,
+            system: false,
+            allow_custom_routing: true,
+            index_mode: Some("time_series".into()),
+            lifecycle: Some(Lifecycle {
+                enabled: true,
+                data_retention: Some(days(30)),
+                downsampling: Some(vec![DownsamplingRound::new(days(1), "10m".into()).unwrap()]),
+                downsampling_method: Some(SamplingMethod::Aggregate),
+                frozen_after: None,
+            }),
+            failure_indices: vec![Index { name: ".fs-ds-3".into(), uuid: "u3".into() }],
+            rollover_on_write: false,
+            auto_sharding: Some(AutoShardingEvent { trigger_index_name: ".ds-ds-2".into(), target_number_of_shards: 3, timestamp_millis: 99 }),
+            failure_rollover_on_write: false,
+            failure_auto_sharding: None,
+            failure_store: Some(FailureStore {
+                enabled: Some(true),
+                lifecycle: Some(Lifecycle { enabled: true, data_retention: Some(days(3)), downsampling: None, downsampling_method: None, frozen_after: None }),
+            }),
+            settings,
+            mappings: b"{}".to_vec(),
+            mappings_compressed: es_codec::index_metadata::compress(b"{}"),
         }
     }
 
