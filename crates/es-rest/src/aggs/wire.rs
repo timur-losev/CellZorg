@@ -52,6 +52,12 @@
 //     InternalBucket.compareKey, formatsForBuckets),
 //     bucket/composite/MissingOrder.java (compareAnyValueToMissing),
 //     bucket/composite/CompositeAggregator.java (buildAggregations)
+//   bucket/range/InternalBinaryRange.java, bucket/range/InternalGeoDistance.java
+//     (RAW whatever the config's format), bucket/prefix/InternalIpPrefix.java,
+//     bucket/geogrid/InternalGeoGrid.java (their reducers),
+//     bucket/prefix/IpPrefixAggregator.java, bucket/geogrid/GeoGridAggregator.java
+//     (buildAggregations), metrics/{InternalGeoBounds,InternalCentroid}.java
+//     (their reducers)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -83,7 +89,7 @@ use es_transport::aggregations::{
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
-    InternalComposite,
+    InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
@@ -133,6 +139,10 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
             }
             InternalBody::Composite(c) => c.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::Range { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::IpRange { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::IpPrefix { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::GeoGrid { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::GeoDistance { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             _ => {}
         }
     }
@@ -267,6 +277,98 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
                 })
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Range { date: r.date, format, keyed: r.keyed, buckets }
+        }
+        // BinaryRangeAggregator.buildAggregations: each range's bucket, with
+        // its key and encoded bounds, in the ranges' sorted order
+        (BuilderKind::IpRange { keyed, .. }, ShardAgg::IpRange(s)) => {
+            if s.ranges.len() != s.buckets.len() {
+                return Err(EsException::internal(format!("{} buckets for the {} ranges of [{}]", s.buckets.len(), s.ranges.len(), b.name)));
+            }
+            let buckets = s
+                .ranges
+                .iter()
+                .zip(&s.buckets)
+                .map(|(range, (count, subs))| {
+                    let (key, from, to) = range.parts();
+                    Ok(IpRangeBucket {
+                        key: key.map(str::to_string),
+                        from: from.map(|f| f.to_vec()),
+                        to: to.map(|t| t.to_vec()),
+                        doc_count: *count as i64,
+                        aggs: results_of(&b.subs, subs, empty)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::IpRange { format: DocValueFormat::Ip, keyed: *keyed, buckets }
+        }
+        // GeoBoundsAggregator.buildAggregation
+        (BuilderKind::GeoBounds { wrap_longitude, .. }, ShardAgg::GeoBounds { top, bottom, pos_left, pos_right, neg_left, neg_right }) => {
+            InternalBody::GeoBounds {
+                top: *top,
+                bottom: *bottom,
+                pos_left: *pos_left,
+                pos_right: *pos_right,
+                neg_left: *neg_left,
+                neg_right: *neg_right,
+                wrap_longitude: *wrap_longitude,
+            }
+        }
+        // GeoCentroidAggregator.buildAggregation: the mean of the points
+        (BuilderKind::GeoCentroid(_), ShardAgg::GeoCentroid { centroid, count }) => {
+            InternalBody::GeoCentroid { centroid: *centroid, count: *count as i64 }
+        }
+        // GeoGridAggregator.buildAggregations: the shard's top cells through
+        // a BucketPriorityQueue, by doc count then cell id, descending
+        (BuilderKind::GeoGrid(g), ShardAgg::GeoGrid { buckets }) => {
+            let mut buckets = buckets
+                .iter()
+                .map(|bk| Ok(GeoGridBucket { hash: bk.key, doc_count: bk.count as i64, aggs: results_of(&b.subs, &bk.subs, empty)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by(|x, y| y.doc_count.cmp(&x.doc_count).then(y.hash.cmp(&x.hash)));
+            InternalBody::GeoGrid { tile: g.tile, required_size: g.size, buckets }
+        }
+        // RangeAggregator.buildAggregations over the distances, as
+        // InternalGeoDistance
+        (BuilderKind::GeoDistance(d), ShardAgg::Range(sr)) => {
+            if sr.ranges.len() != sr.buckets.len() {
+                return Err(EsException::internal(format!("{} buckets for the {} ranges of [{}]", sr.buckets.len(), sr.ranges.len(), b.name)));
+            }
+            let buckets = sr
+                .ranges
+                .iter()
+                .zip(&sr.buckets)
+                .map(|(range, (count, subs))| {
+                    Ok(RangeBucket {
+                        key: range.key.clone(),
+                        from: range.original_from,
+                        to: range.original_to,
+                        doc_count: *count as i64,
+                        aggs: results_of(&b.subs, subs, empty)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            // InternalGeoDistance's buckets and result are RAW whatever the
+            // config's format (an unmapped field's would be GEOHASH)
+            InternalBody::GeoDistance { format: DocValueFormat::Raw, keyed: d.keyed, buckets }
+        }
+        // IpPrefixAggregator.buildAggregations: the subnets in key order,
+        // each with the prefix's family, length and key form
+        (BuilderKind::IpPrefix(p), ShardAgg::IpPrefix(s)) => {
+            let buckets = s
+                .buckets
+                .iter()
+                .map(|(key, count, subs)| {
+                    Ok(IpPrefixBucket {
+                        key: key.clone(),
+                        is_ipv6: p.is_ipv6,
+                        prefix_length: p.prefix_length,
+                        append_prefix_length: p.append_prefix_length,
+                        doc_count: *count as i64,
+                        aggs: results_of(&b.subs, subs, empty)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::IpPrefix { format: DocValueFormat::Ip, keyed: p.keyed, min_doc_count: p.min_doc_count, buckets }
         }
         // CardinalityAggregator.buildAggregation: a clone of the bucket's
         // sketch, none when it counted nothing (and buildEmptyAggregation)
@@ -884,6 +986,10 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::Filters { .. }
             | InternalBody::Adjacency(_)
             | InternalBody::Composite(_)
+            | InternalBody::IpRange { .. }
+            | InternalBody::IpPrefix { .. }
+            | InternalBody::GeoGrid { .. }
+            | InternalBody::GeoDistance { .. }
             | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
@@ -975,6 +1081,107 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 }
             }
             InternalBody::Avg { format, sum: sum.value, count }
+        }
+        // InternalGeoBounds.getLeaderReducer: each side's extreme, with the
+        // leader's wrap_longitude
+        InternalBody::GeoBounds { wrap_longitude, .. } => {
+            let wrap_longitude = *wrap_longitude;
+            let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
+            let (mut pos_left, mut pos_right, mut neg_left, mut neg_right) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            for a in &aggs {
+                if let InternalBody::GeoBounds { top: t, bottom: bo, pos_left: pl, pos_right: pr, neg_left: nl, neg_right: nr, .. } = a.body {
+                    if t > top {
+                        top = t;
+                    }
+                    if bo < bottom {
+                        bottom = bo;
+                    }
+                    if pl < pos_left {
+                        pos_left = pl;
+                    }
+                    if pr > pos_right {
+                        pos_right = pr;
+                    }
+                    if nl < neg_left {
+                        neg_left = nl;
+                    }
+                    if nr > neg_right {
+                        neg_right = nr;
+                    }
+                }
+            }
+            InternalBody::GeoBounds { top, bottom, pos_left, pos_right, neg_left, neg_right, wrap_longitude }
+        }
+        // InternalCentroid.getLeaderReducer: the centroids weighted by their
+        // counts (sums started from the first), divided by the total
+        InternalBody::GeoCentroid { .. } => {
+            let (mut first, mut second, mut total) = (f64::NAN, f64::NAN, 0i64);
+            for a in &aggs {
+                if let InternalBody::GeoCentroid { centroid: Some((lat, lon)), count } = a.body {
+                    if count > 0 {
+                        total += count;
+                        if first.is_nan() {
+                            first = count as f64 * lat;
+                            second = count as f64 * lon;
+                        } else {
+                            first += count as f64 * lat;
+                            second += count as f64 * lon;
+                        }
+                    }
+                }
+            }
+            let centroid = if first.is_nan() { None } else { Some((first / total as f64, second / total as f64)) };
+            InternalBody::GeoCentroid { centroid, count: total }
+        }
+        // InternalGeoGrid.getLeaderReducer: each cell's buckets reduced, all
+        // of them in a partial reduction, by doc count then cell id,
+        // descending
+        InternalBody::GeoGrid { tile, required_size, .. } => {
+            let (tile, required_size) = (*tile, *required_size);
+            let mut cells: Vec<(i64, i64, Vec<Vec<InternalAggregation>>)> = Vec::new();
+            let mut at: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+            for a in aggs {
+                let InternalBody::GeoGrid { buckets, .. } = a.body else { continue };
+                for bk in buckets {
+                    let i = *at.entry(bk.hash).or_insert_with(|| {
+                        cells.push((bk.hash, 0, Vec::new()));
+                        cells.len() - 1
+                    });
+                    cells[i].1 += bk.doc_count;
+                    cells[i].2.push(bk.aggs);
+                }
+            }
+            let mut buckets = cells
+                .into_iter()
+                .map(|(hash, doc_count, lists)| Ok(GeoGridBucket { hash, doc_count, aggs: reduce_several(lists, size)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by(|x, y| y.doc_count.cmp(&x.doc_count).then(y.hash.cmp(&x.hash)));
+            InternalBody::GeoGrid { tile, required_size, buckets }
+        }
+        // InternalRange's reducer for InternalGeoDistance: each position's
+        // buckets, with the leader's keys and bounds
+        InternalBody::GeoDistance { format, keyed, buckets } => {
+            let (format, keyed) = (format.clone(), *keyed);
+            let protos: Vec<(Option<String>, f64, f64)> = buckets.iter().map(|b| (b.key.clone(), b.from, b.to)).collect();
+            let mut counts = vec![0i64; protos.len()];
+            let mut lists: Vec<Vec<Vec<InternalAggregation>>> = protos.iter().map(|_| Vec::with_capacity(aggs.len())).collect();
+            for a in aggs {
+                let InternalBody::GeoDistance { buckets, .. } = a.body else { continue };
+                if buckets.len() != protos.len() {
+                    return Err(EsException::internal(format!("geo_distance results of {} and {} buckets", buckets.len(), protos.len())));
+                }
+                for (i, b) in buckets.into_iter().enumerate() {
+                    counts[i] += b.doc_count;
+                    lists[i].push(b.aggs);
+                }
+            }
+            let buckets = protos
+                .into_iter()
+                .zip(counts)
+                .zip(lists)
+                .map(|(((key, from, to), doc_count), lists)| Ok(RangeBucket { key, from, to, doc_count, aggs: reduce_several(lists, size)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::GeoDistance { format, keyed, buckets }
         }
         // InternalWeightedAvg.getLeaderReducer: compensated sums of both
         InternalBody::WeightedAvg { format, .. } => {
@@ -1175,6 +1382,67 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 .map(|(((key, from, to), doc_count), lists)| Ok(RangeBucket { key, from, to, doc_count, aggs: reduce_several(lists, size)? }))
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Range { date, format, keyed, buckets }
+        }
+        // InternalBinaryRange's reducer (FixedMultiBucketAggregatorsReducer):
+        // each position's buckets, with the leader's key and bounds
+        InternalBody::IpRange { format, keyed, buckets } => {
+            let (format, keyed) = (format.clone(), *keyed);
+            let protos: Vec<_> = buckets.iter().map(|b| (b.key.clone(), b.from.clone(), b.to.clone())).collect();
+            let mut counts = vec![0i64; protos.len()];
+            let mut lists: Vec<Vec<Vec<InternalAggregation>>> = protos.iter().map(|_| Vec::with_capacity(aggs.len())).collect();
+            for a in aggs {
+                let InternalBody::IpRange { buckets, .. } = a.body else { continue };
+                if buckets.len() != protos.len() {
+                    return Err(EsException::internal(format!("ip_range results of {} and {} buckets", buckets.len(), protos.len())));
+                }
+                for (i, b) in buckets.into_iter().enumerate() {
+                    counts[i] += b.doc_count;
+                    lists[i].push(b.aggs);
+                }
+            }
+            let buckets = protos
+                .into_iter()
+                .zip(counts)
+                .zip(lists)
+                .map(|(((key, from, to), doc_count), lists)| {
+                    Ok(IpRangeBucket { key, from, to, doc_count, aggs: reduce_several(lists, size)? })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::IpRange { format, keyed, buckets }
+        }
+        // InternalIpPrefix.getLeaderReducer: the shards' buckets merged by
+        // key through a priority queue, each key's reduced with the first
+        // one's prefix; a partial reduction keeps them whatever their counts
+        InternalBody::IpPrefix { format, keyed, min_doc_count, .. } => {
+            let (format, keyed, min_doc_count) = (format.clone(), *keyed, *min_doc_count);
+            let lists: Vec<Vec<IpPrefixBucket>> = aggs
+                .into_iter()
+                .filter_map(|a| match a.body {
+                    InternalBody::IpPrefix { buckets, .. } if !buckets.is_empty() => Some(buckets),
+                    _ => None,
+                })
+                .collect();
+            let groups = merge_groups(lists, |x: &IpPrefixBucket, y: &IpPrefixBucket| x.key < y.key, |x, y| x.key == y.key);
+            let mut buckets = Vec::with_capacity(groups.len());
+            for group in groups {
+                let mut group = group.into_iter();
+                let proto = group.next().expect("a group holds a bucket");
+                let mut doc_count = proto.doc_count;
+                let mut lists = vec![proto.aggs];
+                for b in group {
+                    doc_count += b.doc_count;
+                    lists.push(b.aggs);
+                }
+                buckets.push(IpPrefixBucket {
+                    key: proto.key,
+                    is_ipv6: proto.is_ipv6,
+                    prefix_length: proto.prefix_length,
+                    append_prefix_length: proto.append_prefix_length,
+                    doc_count,
+                    aggs: reduce_several(lists, size)?,
+                });
+            }
+            InternalBody::IpPrefix { format, keyed, min_doc_count, buckets }
         }
         InternalBody::Histogram(_) => return reduce_histogram(aggs),
         InternalBody::DateHistogram(_) => return reduce_date_histogram(aggs),

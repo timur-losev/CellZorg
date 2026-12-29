@@ -1388,6 +1388,58 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_ip_and_geo_aggregations() {
+        use crate::aggregations::{AggregationBuilder, BuilderKind};
+        let aggs = |golden: &[u8]| -> Vec<AggregationBuilder> {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            source.aggregations.unwrap().aggs
+        };
+        // "r":{"ip_range":{"field":"ip","keyed":true,"ranges":[{"mask":"10.0.0.0/31"},
+        // {"key":"upper","mask":"10.0.0.4/30"}]}}: the masks sent as their bounds
+        let a = aggs(include_bytes!("../testdata/node_query_request_aggs_ip_range.bin"));
+        let BuilderKind::IpRange { source, ranges, keyed } = &a[0].kind else { panic!("{:?}", a[0].kind) };
+        assert_eq!((source.field.as_deref(), *keyed), (Some("ip"), true));
+        let text = |v: &str| Some(v.to_string());
+        assert_eq!(
+            ranges,
+            &[(text("10.0.0.0/31"), text("10.0.0.0"), text("10.0.0.2")), (text("upper"), text("10.0.0.4"), text("10.0.0.8"))]
+        );
+        // "p":{"ip_prefix":{"field":"ip","prefix_length":31,"keyed":true,
+        // "append_prefix_length":true,"min_doc_count":9}}
+        let a = aggs(include_bytes!("../testdata/node_query_request_aggs_ip_prefix.bin"));
+        let BuilderKind::IpPrefix(p) = &a[0].kind else { panic!("{:?}", a[0].kind) };
+        assert_eq!((p.prefix_length, p.is_ipv6, p.min_doc_count, p.append_prefix_length, p.keyed), (31, false, 9, true, true));
+        // "g":{"geotile_grid":{"field":"loc","precision":4,"bounds":{"top_left":"60, -10",
+        // "bottom_right":"30, 20"}},"aggs":{"n":{"sum":{"field":"n"}}}}
+        let a = aggs(include_bytes!("../testdata/node_query_request_aggs_geotile.bin"));
+        let BuilderKind::GeoGrid(g) = &a[0].kind else { panic!("{:?}", a[0].kind) };
+        assert_eq!((g.tile, g.precision, g.size, g.shard_size), (true, 4, 10000, -1));
+        assert_eq!((g.top_left, g.bottom_right), ((60.0, -10.0), (30.0, 20.0)));
+        assert_eq!(a[0].subs.aggs[0].name, "n");
+        // "d":{"geo_distance":{"field":"loc","origin":{"lat":0,"lon":0},"unit":"km",
+        // "distance_type":"plane","keyed":true,"ranges":[{"key":"near","to":5000},
+        // {"from":5000}]},"aggs":{"t":{"terms":{"field":"tag"}}}}
+        let a = aggs(include_bytes!("../testdata/node_query_request_aggs_geo_distance.bin"));
+        let BuilderKind::GeoDistance(d) = &a[0].kind else { panic!("{:?}", a[0].kind) };
+        assert_eq!((d.origin, d.keyed, d.distance_type, d.unit), ((0.0, 0.0), true, 0, 3));
+        assert_eq!(d.ranges, [(text("near"), 0.0, 5000.0), (text("5000.0-*"), 5000.0, f64::INFINITY)]);
+        // "b":{"geo_bounds":{"field":"nosuch"}},"c":{"geo_centroid":{"field":"nosuch"}},
+        // "g":{"geohash_grid":{"field":"nosuch"}}
+        let a = aggs(include_bytes!("../testdata/node_query_request_aggs_geo.bin"));
+        let names: Vec<&str> = a.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["b", "c", "g"]);
+        assert!(matches!(&a[0].kind, BuilderKind::GeoBounds { wrap_longitude: true, .. }));
+        assert!(matches!(&a[1].kind, BuilderKind::GeoCentroid(source) if source.field.as_deref() == Some("nosuch")));
+        let BuilderKind::GeoGrid(g) = &a[2].kind else { panic!("{:?}", a[2].kind) };
+        assert_eq!((g.tile, g.precision, g.size), (false, 5, 10000));
+    }
+
+    #[test]
     fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
         // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
         let session = || "COik_IMxQniazXYVnsvPzA".to_string();

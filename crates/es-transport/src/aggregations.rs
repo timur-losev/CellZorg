@@ -25,6 +25,13 @@
 //   bucket/filter/{FilterAggregationBuilder,FiltersAggregationBuilder,FiltersAggregator}.java
 //   bucket/range/{AbstractRangeBuilder,RangeAggregationBuilder,DateRangeAggregationBuilder,
 //     RangeAggregator}.java (Range)
+//   bucket/range/IpRangeAggregationBuilder.java (Range), bucket/range/InternalBinaryRange.java,
+//     bucket/prefix/{IpPrefixAggregationBuilder,InternalIpPrefix}.java
+//   metrics/{GeoBoundsAggregationBuilder,InternalBounds,InternalGeoBounds,
+//     GeoCentroidAggregationBuilder,InternalCentroid,InternalGeoCentroid}.java
+//   bucket/geogrid/{GeoGridAggregationBuilder,InternalGeoGrid,InternalGeoGridBucket}.java,
+//     bucket/range/GeoDistanceAggregationBuilder.java (Range),
+//     ../common/geo/{GeoBoundingBox,GeoDistance}.java, ../common/unit/DistanceUnit.java
 //     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
@@ -248,6 +255,17 @@ pub enum BuilderKind {
     Global,
     /// range and date_range
     Range(Box<RangeBuilder>),
+    /// ip_range: its values source, ranges (key, from and to as texts)
+    /// and keyed
+    IpRange { source: ValuesSource, ranges: Vec<(Option<String>, Option<String>, Option<String>)>, keyed: bool },
+    IpPrefix(Box<IpPrefixBuilder>),
+    /// geo_bounds: its values source and wrap_longitude
+    GeoBounds { source: ValuesSource, wrap_longitude: bool },
+    /// geo_centroid: its values source
+    GeoCentroid(ValuesSource),
+    /// geohash_grid and geotile_grid
+    GeoGrid(Box<GeoGridBuilder>),
+    GeoDistance(Box<GeoDistanceBuilder>),
     /// cardinality: its values source, precision threshold and execution
     /// hint
     Cardinality { source: ValuesSource, precision_threshold: Option<i64>, execution_hint: Option<String> },
@@ -714,7 +732,14 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 22] = [
+const BUILDER_TYPES: [&str; 29] = [
+    "geo_bounds",
+    "geo_centroid",
+    "geohash_grid",
+    "geotile_grid",
+    "geo_distance",
+    "ip_range",
+    "ip_prefix",
     "composite",
     "adjacency_matrix",
     "weighted_avg",
@@ -764,8 +789,68 @@ impl BuilderKind {
             BuilderKind::WeightedAvg { .. } => "weighted_avg",
             BuilderKind::Adjacency { .. } => "adjacency_matrix",
             BuilderKind::Composite(_) => "composite",
+            BuilderKind::IpRange { .. } => "ip_range",
+            BuilderKind::IpPrefix(_) => "ip_prefix",
+            BuilderKind::GeoBounds { .. } => "geo_bounds",
+            BuilderKind::GeoCentroid(_) => "geo_centroid",
+            BuilderKind::GeoGrid(g) => g.type_name(),
+            BuilderKind::GeoDistance(_) => "geo_distance",
         }
     }
+}
+
+/// GeoHashGridAggregationBuilder and GeoTileGridAggregationBuilder
+/// (`tile`): the values source, precision, sizes and the bounding box
+/// (top left and bottom right, lat then lon; NaN where unbounded)
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoGridBuilder {
+    pub tile: bool,
+    pub source: ValuesSource,
+    pub precision: i32,
+    pub size: i32,
+    pub shard_size: i32,
+    pub top_left: (f64, f64),
+    pub bottom_right: (f64, f64),
+}
+
+impl GeoGridBuilder {
+    pub fn type_name(&self) -> &'static str {
+        if self.tile {
+            "geotile_grid"
+        } else {
+            "geohash_grid"
+        }
+    }
+}
+
+/// GeoDistance's constants, by ordinal
+pub const GEO_DISTANCES: [&str; 2] = ["plane", "arc"];
+/// DistanceUnit's constants (their first names), by ordinal
+pub const DISTANCE_UNITS: [&str; 9] = ["in", "yd", "ft", "km", "NM", "mm", "cm", "mi", "m"];
+
+/// GeoDistanceAggregationBuilder: the values source, the origin (lat,
+/// lon), the ranges (key, from, to), keyed, the distance type and unit
+/// (by ordinal)
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoDistanceBuilder {
+    pub source: ValuesSource,
+    pub origin: (f64, f64),
+    pub ranges: Vec<(Option<String>, f64, f64)>,
+    pub keyed: bool,
+    pub distance_type: usize,
+    pub unit: usize,
+}
+
+/// IpPrefixAggregationBuilder: the values source, the prefix length, the
+/// address family, min_doc_count and the key's form
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpPrefixBuilder {
+    pub source: ValuesSource,
+    pub prefix_length: i32,
+    pub is_ipv6: bool,
+    pub min_doc_count: i64,
+    pub append_prefix_length: bool,
+    pub keyed: bool,
 }
 
 /// The numeric metrics, each a ValuesSourceAggregationBuilder without
@@ -881,6 +966,66 @@ impl AggregationBuilder {
                 BuilderKind::Adjacency { filters, separator }
             }
             (None, "composite") => BuilderKind::Composite(Box::new(CompositeBuilder::read(input)?)),
+            (None, "ip_range") => {
+                let source = ValuesSource::read(input, false, "ip_range")?;
+                let n = input.read_vint()?;
+                let mut ranges = Vec::new();
+                for _ in 0..n.max(0) {
+                    ranges.push((input.read_optional_string()?, input.read_optional_string()?, input.read_optional_string()?));
+                }
+                BuilderKind::IpRange { source, ranges, keyed: input.read_bool()? }
+            }
+            (None, "geo_bounds") => {
+                let source = ValuesSource::read(input, false, "geo_bounds")?;
+                BuilderKind::GeoBounds { source, wrap_longitude: input.read_bool()? }
+            }
+            (None, "geo_centroid") => BuilderKind::GeoCentroid(ValuesSource::read(input, false, "geo_centroid")?),
+            (None, ty @ ("geohash_grid" | "geotile_grid")) => {
+                let source = ValuesSource::read(input, false, ty)?;
+                BuilderKind::GeoGrid(Box::new(GeoGridBuilder {
+                    tile: ty == "geotile_grid",
+                    source,
+                    precision: input.read_vint()?,
+                    size: input.read_vint()?,
+                    shard_size: input.read_vint()?,
+                    top_left: (input.read_double()?, input.read_double()?),
+                    bottom_right: (input.read_double()?, input.read_double()?),
+                }))
+            }
+            (None, "geo_distance") => {
+                let source = ValuesSource::read(input, false, "geo_distance")?;
+                let origin = (input.read_double()?, input.read_double()?);
+                let n = input.read_vint()?;
+                let mut ranges = Vec::new();
+                for _ in 0..n.max(0) {
+                    ranges.push((input.read_optional_string()?, input.read_double()?, input.read_double()?));
+                }
+                let keyed = input.read_bool()?;
+                let distance_type = input.read_vint()?;
+                if !(0..GEO_DISTANCES.len() as i32).contains(&distance_type) {
+                    return Err(StreamError(format!("Unknown GeoDistance ordinal [{distance_type}]")).into());
+                }
+                let unit = input.read_byte()? as i8;
+                if !(0..DISTANCE_UNITS.len() as i8).contains(&unit) {
+                    return Err(StreamError(format!("No type for distance unit matching [{unit}]")).into());
+                }
+                BuilderKind::GeoDistance(Box::new(GeoDistanceBuilder {
+                    source,
+                    origin,
+                    ranges,
+                    keyed,
+                    distance_type: distance_type as usize,
+                    unit: unit as usize,
+                }))
+            }
+            (None, "ip_prefix") => BuilderKind::IpPrefix(Box::new(IpPrefixBuilder {
+                source: ValuesSource::read(input, false, "ip_prefix")?,
+                prefix_length: input.read_vint()?,
+                is_ipv6: input.read_bool()?,
+                min_doc_count: input.read_vlong()?,
+                append_prefix_length: input.read_bool()?,
+                keyed: input.read_bool()?,
+            })),
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -905,6 +1050,52 @@ impl AggregationBuilder {
             BuilderKind::Missing(source) => source.write(out, true),
             BuilderKind::Global => {}
             BuilderKind::Range(r) => r.write(out),
+            BuilderKind::IpRange { source, ranges, keyed } => {
+                source.write(out, false);
+                out.write_vint(ranges.len() as i32);
+                for (key, from, to) in ranges {
+                    out.write_optional_string(key.as_deref());
+                    out.write_optional_string(from.as_deref());
+                    out.write_optional_string(to.as_deref());
+                }
+                out.write_bool(*keyed);
+            }
+            BuilderKind::GeoBounds { source, wrap_longitude } => {
+                source.write(out, false);
+                out.write_bool(*wrap_longitude);
+            }
+            BuilderKind::GeoCentroid(source) => source.write(out, false),
+            BuilderKind::GeoGrid(g) => {
+                g.source.write(out, false);
+                out.write_vint(g.precision);
+                out.write_vint(g.size);
+                out.write_vint(g.shard_size);
+                for v in [g.top_left.0, g.top_left.1, g.bottom_right.0, g.bottom_right.1] {
+                    out.write_double(v);
+                }
+            }
+            BuilderKind::GeoDistance(d) => {
+                d.source.write(out, false);
+                out.write_double(d.origin.0);
+                out.write_double(d.origin.1);
+                out.write_vint(d.ranges.len() as i32);
+                for (key, from, to) in &d.ranges {
+                    out.write_optional_string(key.as_deref());
+                    out.write_double(*from);
+                    out.write_double(*to);
+                }
+                out.write_bool(d.keyed);
+                out.write_vint(d.distance_type as i32);
+                out.write_byte(d.unit as u8);
+            }
+            BuilderKind::IpPrefix(p) => {
+                p.source.write(out, false);
+                out.write_vint(p.prefix_length);
+                out.write_bool(p.is_ipv6);
+                out.write_vlong(p.min_doc_count);
+                out.write_bool(p.append_prefix_length);
+                out.write_bool(p.keyed);
+            }
             BuilderKind::Cardinality { source, precision_threshold, execution_hint } => {
                 source.write(out, true);
                 out.write_bool(precision_threshold.is_some());
@@ -1551,6 +1742,20 @@ pub enum InternalBody {
     Composite(Box<InternalComposite>),
     /// InternalRange and InternalDateRange (`date`)
     Range { date: bool, format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
+    /// InternalBinaryRange (ip_range): each bucket's key and its bounds as
+    /// encoded addresses
+    IpRange { format: DocValueFormat, keyed: bool, buckets: Vec<IpRangeBucket> },
+    /// InternalIpPrefix: its buckets by prefix, in key order
+    IpPrefix { format: DocValueFormat, keyed: bool, min_doc_count: i64, buckets: Vec<IpPrefixBucket> },
+    /// InternalGeoBounds
+    GeoBounds { top: f64, bottom: f64, pos_left: f64, pos_right: f64, neg_left: f64, neg_right: f64, wrap_longitude: bool },
+    /// InternalGeoCentroid: the centroid (lat, lon) of `count` points
+    GeoCentroid { centroid: Option<(f64, f64)>, count: i64 },
+    /// InternalGeoHashGrid and InternalGeoTileGrid (`tile`): the required
+    /// size and the cells, each by its id
+    GeoGrid { tile: bool, required_size: i32, buckets: Vec<GeoGridBucket> },
+    /// InternalGeoDistance (an InternalRange)
+    GeoDistance { format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
     /// InternalCardinality: its format (always RAW) and sketch, none when
     /// it counted nothing
     Cardinality { format: DocValueFormat, counts: Option<CardinalityCounts> },
@@ -1698,6 +1903,39 @@ pub enum CardinalitySketch {
     Linear(Vec<i32>),
     /// HYPERLOGLOG (true): one register a bucket, 2^precision of them
     Registers(Vec<u8>),
+}
+
+/// An InternalBinaryRange bucket: its key (none: generated from the bounds
+/// when printed), its bounds (none: unbounded), doc count and
+/// sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpRangeBucket {
+    pub key: Option<String>,
+    pub from: Option<Vec<u8>>,
+    pub to: Option<Vec<u8>>,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+/// An InternalGeoGridBucket: the cell's id, doc count and
+/// sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoGridBucket {
+    pub hash: i64,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+/// An InternalIpPrefix bucket: the masked address (16 bytes), its family,
+/// the prefix length and whether the key prints it
+#[derive(Debug, Clone, PartialEq)]
+pub struct IpPrefixBucket {
+    pub key: Vec<u8>,
+    pub is_ipv6: bool,
+    pub prefix_length: i32,
+    pub append_prefix_length: bool,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
 }
 
 /// An InternalRange bucket: its key (none: generated from the bounds when
@@ -1929,6 +2167,13 @@ impl InternalAggregation {
             InternalBody::Composite(_) => "composite",
             InternalBody::Range { date: false, .. } => "range",
             InternalBody::Range { date: true, .. } => "date_range",
+            InternalBody::IpRange { .. } => "ip_range",
+            InternalBody::IpPrefix { .. } => "ip_prefix",
+            InternalBody::GeoBounds { .. } => "geo_bounds",
+            InternalBody::GeoCentroid { .. } => "geo_centroid",
+            InternalBody::GeoGrid { tile: false, .. } => "geohash_grid",
+            InternalBody::GeoGrid { tile: true, .. } => "geotile_grid",
+            InternalBody::GeoDistance { .. } => "geo_distance",
             InternalBody::Cardinality { .. } => "cardinality",
             InternalBody::Percentiles { ranks: false, .. } => "tdigest_percentiles",
             InternalBody::Percentiles { ranks: true, .. } => "tdigest_percentile_ranks",
@@ -2032,6 +2277,80 @@ impl InternalAggregation {
                 }
             }
             InternalBody::Composite(c) => c.write(out, version),
+            InternalBody::IpRange { format, keyed, buckets } => {
+                format.write(out);
+                out.write_bool(*keyed);
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_optional_string(b.key.as_deref());
+                    out.write_bool(b.from.is_some());
+                    if let Some(from) = &b.from {
+                        out.write_byte_array(from);
+                    }
+                    out.write_bool(b.to.is_some());
+                    if let Some(to) = &b.to {
+                        out.write_byte_array(to);
+                    }
+                    out.write_long(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
+            }
+            InternalBody::GeoBounds { top, bottom, pos_left, pos_right, neg_left, neg_right, wrap_longitude } => {
+                for v in [top, bottom, pos_left, pos_right, neg_left, neg_right] {
+                    out.write_double(*v);
+                }
+                out.write_bool(*wrap_longitude);
+            }
+            InternalBody::GeoCentroid { centroid, count } => {
+                out.write_vlong(*count);
+                out.write_bool(centroid.is_some());
+                if let Some((lat, lon)) = centroid {
+                    out.write_double(*lat);
+                    out.write_double(*lon);
+                }
+                // a point's centroid has no shape data
+                if version.supports(TransportVersion::from_name("geo_centroid_shape_weighted_sums")) {
+                    out.write_bool(false);
+                }
+            }
+            InternalBody::GeoGrid { required_size, buckets, .. } => {
+                // InternalAggregation.writeSize: 0 for no limit
+                out.write_vint(if *required_size == i32::MAX { 0 } else { *required_size });
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_long(b.hash);
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
+            }
+            InternalBody::GeoDistance { format, keyed, buckets } => {
+                format.write(out);
+                out.write_bool(*keyed);
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_optional_string(b.key.as_deref());
+                    out.write_double(b.from);
+                    write_optional_double(Some(b.from), out);
+                    out.write_double(b.to);
+                    write_optional_double(Some(b.to), out);
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
+            }
+            InternalBody::IpPrefix { format, keyed, min_doc_count, buckets } => {
+                format.write(out);
+                out.write_bool(*keyed);
+                out.write_vlong(*min_doc_count);
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_byte_array(&b.key);
+                    out.write_bool(b.is_ipv6);
+                    out.write_vint(b.prefix_length);
+                    out.write_bool(b.append_prefix_length);
+                    out.write_long(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
+            }
             InternalBody::Adjacency(buckets) => {
                 out.write_vint(buckets.len() as i32);
                 for b in buckets {
@@ -2730,6 +3049,81 @@ mod tests {
         let k = |term: &str, doc_count: i64| (vec![Generic::Null, Generic::BytesRef(term.as_bytes().to_vec())], doc_count);
         let missing = composite(&["x", "k"], vec![k("k0", 7), k("k1", 13), k("k2", 14), k("k4", 14)], false);
         assert_eq!(written(&[missing]), include_bytes!("../testdata/aggregations_composite_missing.bin").to_vec());
+    }
+
+    #[test]
+    fn ip_and_geo_results_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of the shards' results (captured from
+        // Elasticsearch: zz-g's three shards for the ip aggregations,
+        // zz-geo's two for the geo ones)
+        let agg = |name: &str, body: InternalBody| InternalAggregation { name: name.into(), metadata: Generic::Null, body };
+        let ip = |last: u8| {
+            let mut a = vec![0u8; 10];
+            a.extend([0xff, 0xff, 10, 0, 0, last]);
+            a
+        };
+        // "ip_range":{"field":"ip","ranges":[{"to":"10.0.0.2"},
+        // {"from":"10.0.0.2","to":"10.0.0.4"},{"from":"10.0.0.4"}]}
+        let range = |from: Option<u8>, to: Option<u8>| IpRangeBucket { key: None, from: from.map(ip), to: to.map(ip), doc_count: 16, aggs: Vec::new() };
+        let ranges = agg(
+            "r",
+            InternalBody::IpRange {
+                format: DocValueFormat::Ip,
+                keyed: false,
+                buckets: vec![range(None, Some(2)), range(Some(2), Some(4)), range(Some(4), None)],
+            },
+        );
+        assert_eq!(written(&[ranges]), include_bytes!("../testdata/aggregations_ip_range.bin").to_vec());
+        // "ip_prefix":{"field":"ip","prefix_length":31,"keyed":true,
+        // "append_prefix_length":true,"min_doc_count":9}
+        let prefix = |last: u8| IpPrefixBucket {
+            key: vec![10, 0, 0, last],
+            is_ipv6: false,
+            prefix_length: 31,
+            append_prefix_length: true,
+            doc_count: 16,
+            aggs: Vec::new(),
+        };
+        let prefixes = agg(
+            "p",
+            InternalBody::IpPrefix { format: DocValueFormat::Ip, keyed: true, min_doc_count: 9, buckets: vec![prefix(0), prefix(2), prefix(4)] },
+        );
+        assert_eq!(written(&[prefixes]), include_bytes!("../testdata/aggregations_ip_prefix.bin").to_vec());
+        // "geo_bounds":{"field":"loc","wrap_longitude":false}
+        let bounds = agg(
+            "b",
+            InternalBody::GeoBounds {
+                top: 64.14999998174608,
+                bottom: -36.850000033155084,
+                pos_left: 2.3499999940395355,
+                pos_right: 178.0699999909848,
+                neg_left: -171.76000001840293,
+                neg_right: -0.13000004924833775,
+                wrap_longitude: false,
+            },
+        );
+        assert_eq!(written(&[bounds]), include_bytes!("../testdata/aggregations_geo_bounds.bin").to_vec());
+        // "geo_centroid":{"field":"loc"}
+        let centroid = agg("c", InternalBody::GeoCentroid { centroid: Some((17.80166663811542, 27.42666662670672)), count: 12 });
+        assert_eq!(written(&[centroid]), include_bytes!("../testdata/aggregations_geo_centroid.bin").to_vec());
+        // "geotile_grid":{"field":"loc","precision":3,"size":4,"shard_size":5}:
+        // the partial reduction keeps every cell, by doc count then id
+        let cell = |x: i64, y: i64, doc_count: i64| GeoGridBucket { hash: (3 << 58) | (x << 29) | y, doc_count, aggs: Vec::new() };
+        let cells = vec![cell(7, 4, 3), cell(4, 2, 2), cell(3, 2, 2), cell(7, 3, 1), cell(6, 3, 1), cell(2, 3, 1), cell(0, 3, 1)];
+        let grid = agg("g", InternalBody::GeoGrid { tile: true, required_size: 4, buckets: cells });
+        assert_eq!(written(&[grid]), include_bytes!("../testdata/aggregations_geotile_grid.bin").to_vec());
+        // "geo_distance":{"field":"nosuch","origin":"1,2","ranges":[{"to":100},
+        // {"key":"far","from":100}]}: RAW, as for a mapped field
+        let bucket = |key: &str, from: f64, to: f64| RangeBucket { key: Some(key.into()), from, to, doc_count: 0, aggs: Vec::new() };
+        let distance = agg(
+            "d",
+            InternalBody::GeoDistance {
+                format: DocValueFormat::Raw,
+                keyed: false,
+                buckets: vec![bucket("*-100.0", 0.0, 100.0), bucket("far", 100.0, f64::INFINITY)],
+            },
+        );
+        assert_eq!(written(&[distance]), include_bytes!("../testdata/aggregations_geo_distance.bin").to_vec());
     }
 
     #[test]

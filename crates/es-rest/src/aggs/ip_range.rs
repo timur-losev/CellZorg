@@ -165,6 +165,13 @@ pub struct BinaryRange {
     to: Option<[u8; 16]>,
 }
 
+impl BinaryRange {
+    /// The key and the encoded bounds (the transport form of the bucket)
+    pub(crate) fn parts(&self) -> (Option<&str>, Option<&[u8; 16]>, Option<&[u8; 16]>) {
+        (self.key.as_deref(), self.from.as_ref(), self.to.as_ref())
+    }
+}
+
 /// innerBuild: the bounds encoded (toBytesRef), the ranges sorted
 /// (RANGE_COMPARATOR: an unbounded from first, an unbounded to last)
 pub(super) fn build(spec: &AggSpec, r: &IpRangeSpec) -> Result<Vec<BinaryRange>, DslError> {

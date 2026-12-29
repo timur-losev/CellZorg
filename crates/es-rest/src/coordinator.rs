@@ -425,14 +425,27 @@ impl Coordinator {
     /// a joining node's join fails).
     fn publish(&self) {
         let Some(node) = self.node.upgrade() else { return };
+        if self.lock().followers.is_empty() {
+            return;
+        }
+        // the current state, which a publication triggered by an earlier
+        // one may already have sent: a follower that has it would reject
+        // it again (CoordinationState.handlePublishRequest: "incoming
+        // version [..] lower or equal to current version [..]")
+        let state = self.full_state(&node);
+        let version = state.as_ref().map_or(i64::MAX, |s| s.version);
         let targets: Vec<(String, String, Arc<Connection>)> = {
             let inner = self.lock();
-            inner.followers.iter().map(|f| (f.node.id.clone(), f.node.ephemeral_id.clone(), f.connection.clone())).collect()
+            inner
+                .followers
+                .iter()
+                .filter(|f| f.applied < version)
+                .map(|f| (f.node.id.clone(), f.node.ephemeral_id.clone(), f.connection.clone()))
+                .collect()
         };
         if targets.is_empty() {
             return;
         }
-        let state = self.full_state(&node);
         let results: Vec<(String, String, Result<i64, String>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = targets
                 .iter()

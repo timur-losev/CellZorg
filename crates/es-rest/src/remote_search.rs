@@ -32,6 +32,12 @@
 //     metrics/{AbstractPercentilesAggregationBuilder,MedianAbsoluteDeviationAggregationBuilder,
 //     PercentilesConfig}.java
 //     (doXContentBody)
+//   search/aggregations/bucket/range/IpRangeAggregationBuilder.java,
+//     bucket/prefix/IpPrefixAggregationBuilder.java,
+//     bucket/range/GeoDistanceAggregationBuilder.java,
+//     bucket/geogrid/GeoGridAggregationBuilder.java,
+//     metrics/{GeoBoundsAggregationBuilder,GeoCentroidAggregationBuilder}.java
+//     (the fields their parsers read)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
@@ -1080,6 +1086,97 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             }
             BuilderKind::Range(r) => {
                 body.insert(r.type_name().into(), range_json(r)?);
+            }
+            // IpRangeAggregationBuilder.doXContentBody: each range's key,
+            // from and to
+            BuilderKind::IpRange { source, ranges, keyed } => {
+                let mut o = values_source_json(source, "ip_range")?;
+                let ranges = ranges
+                    .iter()
+                    .map(|(key, from, to)| {
+                        let mut r = Map::new();
+                        for (name, v) in [("key", key), ("from", from), ("to", to)] {
+                            if let Some(v) = v {
+                                r.insert(name.into(), Value::String(v.clone()));
+                            }
+                        }
+                        Value::Object(r)
+                    })
+                    .collect();
+                o.insert("ranges".into(), Value::Array(ranges));
+                o.insert("keyed".into(), Value::Bool(*keyed));
+                body.insert("ip_range".into(), Value::Object(o));
+            }
+            // GeoBoundsAggregationBuilder.doXContentBody
+            BuilderKind::GeoBounds { source, wrap_longitude } => {
+                let mut o = values_source_json(source, "geo_bounds")?;
+                o.insert("wrap_longitude".into(), Value::Bool(*wrap_longitude));
+                body.insert("geo_bounds".into(), Value::Object(o));
+            }
+            BuilderKind::GeoCentroid(source) => {
+                body.insert("geo_centroid".into(), Value::Object(values_source_json(source, "geo_centroid")?));
+            }
+            // GeoGridAggregationBuilder.doXContentBody: the shard size when
+            // given, the bounding box when bounded
+            BuilderKind::GeoGrid(g) => {
+                let name = g.type_name();
+                let mut o = values_source_json(&g.source, name)?;
+                o.insert("precision".into(), Value::from(g.precision));
+                o.insert("size".into(), Value::from(g.size));
+                if g.shard_size > -1 {
+                    o.insert("shard_size".into(), Value::from(g.shard_size));
+                }
+                let point = |(lat, lon): (f64, f64)| -> Result<Value, EsException> {
+                    let mut p = Map::new();
+                    p.insert("lat".into(), generic_json(&Generic::Double(lat))?);
+                    p.insert("lon".into(), generic_json(&Generic::Double(lon))?);
+                    Ok(Value::Object(p))
+                };
+                if [g.top_left.0, g.top_left.1, g.bottom_right.0, g.bottom_right.1].iter().all(|v| !v.is_nan()) {
+                    let mut bounds = Map::new();
+                    bounds.insert("top_left".into(), point(g.top_left)?);
+                    bounds.insert("bottom_right".into(), point(g.bottom_right)?);
+                    o.insert("bounds".into(), Value::Object(bounds));
+                }
+                body.insert(name.into(), Value::Object(o));
+            }
+            // GeoDistanceAggregationBuilder.doXContentBody: each range's key
+            // (computed when the request gave none) and bounds, an
+            // unbounded `to` (infinity) left out
+            BuilderKind::GeoDistance(d) => {
+                use es_transport::aggregations::{DISTANCE_UNITS, GEO_DISTANCES};
+                let mut o = values_source_json(&d.source, "geo_distance")?;
+                let mut origin = Map::new();
+                origin.insert("lat".into(), generic_json(&Generic::Double(d.origin.0))?);
+                origin.insert("lon".into(), generic_json(&Generic::Double(d.origin.1))?);
+                o.insert("origin".into(), Value::Object(origin));
+                let mut ranges = Vec::new();
+                for (key, from, to) in &d.ranges {
+                    let mut r = Map::new();
+                    if let Some(k) = key {
+                        r.insert("key".into(), Value::String(k.clone()));
+                    }
+                    r.insert("from".into(), generic_json(&Generic::Double(*from))?);
+                    if to.is_finite() {
+                        r.insert("to".into(), generic_json(&Generic::Double(*to))?);
+                    }
+                    ranges.push(Value::Object(r));
+                }
+                o.insert("ranges".into(), Value::Array(ranges));
+                o.insert("keyed".into(), Value::Bool(d.keyed));
+                o.insert("unit".into(), Value::from(DISTANCE_UNITS[d.unit]));
+                o.insert("distance_type".into(), Value::from(GEO_DISTANCES[d.distance_type]));
+                body.insert("geo_distance".into(), Value::Object(o));
+            }
+            // IpPrefixAggregationBuilder.doXContentBody
+            BuilderKind::IpPrefix(p) => {
+                let mut o = values_source_json(&p.source, "ip_prefix")?;
+                o.insert("prefix_length".into(), Value::from(p.prefix_length));
+                o.insert("is_ipv6".into(), Value::Bool(p.is_ipv6));
+                o.insert("append_prefix_length".into(), Value::Bool(p.append_prefix_length));
+                o.insert("keyed".into(), Value::Bool(p.keyed));
+                o.insert("min_doc_count".into(), Value::from(p.min_doc_count));
+                body.insert("ip_prefix".into(), Value::Object(o));
             }
             // CardinalityAggregationBuilder.doXContentBody
             BuilderKind::Cardinality { source, precision_threshold, execution_hint } => {
