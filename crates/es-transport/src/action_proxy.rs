@@ -28,6 +28,7 @@ pub const PROXY_ACTION_PREFIX: &str = "internal:transport/proxy/";
 /// The proxies of the search actions this node answers
 pub const CAN_MATCH_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[can_match][n]";
 pub const NODE_QUERY_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[query][n]";
+pub const QUERY_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/query]";
 pub const FETCH_ID_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/fetch/id]";
 pub const FREE_CONTEXT_SCROLL_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[free_context/scroll]";
 pub const FREE_CONTEXT_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[free_context]";
@@ -68,6 +69,7 @@ mod tests {
         for (proxy, action) in [
             (CAN_MATCH_PROXY_ACTION_NAME, CAN_MATCH_ACTION_NAME),
             (NODE_QUERY_PROXY_ACTION_NAME, NODE_QUERY_ACTION_NAME),
+            (QUERY_PROXY_ACTION_NAME, QUERY_ACTION_NAME),
             (FETCH_ID_PROXY_ACTION_NAME, FETCH_ID_ACTION_NAME),
             (FREE_CONTEXT_SCROLL_PROXY_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME),
             (FREE_CONTEXT_PROXY_ACTION_NAME, FREE_CONTEXT_ACTION_NAME),

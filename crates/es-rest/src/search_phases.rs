@@ -17,6 +17,9 @@
 //     the fetch; freeReaderContext; the reader context's default keep
 //     alive)
 //   search/SearchContextMissingException.java
+//   search/SearchService.java (executeQueryPhase: the null result of a
+//     shard that cannot match, the fetch of a search of one shard)
+//   search/query/QuerySearchResult.java (nullInstance)
 //   search/SearchService.java (canMatch(CanMatchNodeRequest), canMatch)
 //   common/lucene/Lucene.java (TopDocs.merge of field documents:
 //     mergeTopDocs over TopFieldDocs)
@@ -61,7 +64,7 @@ use es_transport::search::{SearchHit, WireError};
 use es_transport::search_phases::{
     read_free_context_request, write_can_match_response, write_fetch_result, write_free_context_response,
     write_node_query_reduction_failure, write_node_query_response, CanMatchNodeRequest, CanMatchShard, CanMatchShardResponse,
-    ContextId, FetchRequest, NodeQueryRequest, ScoreDoc, ShardQueryResult, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
+    ContextId, FetchRequest, NodeQueryRequest, ScoreDoc, ShardQueryResult, ShardSearchRequest, ShardTopDocs, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
 };
 use es_transport::server::RequestHandler;
 use es_transport::version::TransportVersion;
@@ -345,7 +348,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
             Ok(o) => {
                 let id = node.scrolls.next_context_id();
                 let cleared = !o.hits.is_empty() && !relevant[local];
-                let kept_top_docs = (!has_top_docs).then_some((o.total, o.lower_bound, o.max_score));
+                let kept_top_docs = (!has_top_docs).then(|| ShardTopDocs::empty(o.total, o.lower_bound, o.max_score));
                 // a collapse's formats: Sort.RELEVANCE's (RAW) when the
                 // request does not sort
                 let shard_sort = match (o.groups.as_ref().filter(|_| has_top_docs), &o.sorted) {
@@ -387,6 +390,8 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                     rescore_doc_ids: o.rescored,
                     suggest: o.suggest,
                     empty_sort_formats: suggest_only,
+                    aggs: None,
+                    reduced: true,
                 }));
             }
         }
@@ -396,6 +401,201 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     match &reduced_aggs {
         Ok(aggs) => write_node_query_response(&results, top_docs.as_ref(), aggs.as_deref(), &stats, &mut out, version),
         Err(e) => write_node_query_reduction_failure(&results, &from_es_exception(e), &mut out, version),
+    }
+    .map_err(|e| EsException::not_supported(e.to_string()))?;
+    Ok(out.into_bytes())
+}
+
+/// The handler of the query phase of one shard (search[phase/query]):
+/// what a coordinator sends a node that holds one shard of its search
+pub fn query_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = ShardSearchRequest::read_request(body, version).map_err(unreadable)?;
+        shard_query(&node, &request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// SearchService.executeQueryPhase for one shard: a request that may be
+/// answered with a null result is, when the query cannot match there;
+/// otherwise the shard's query runs as in a node's batched query, and its
+/// result carries its own top documents and aggregations. A search of one
+/// shard fetches its hits at once (QueryFetchSearchResult) and frees its
+/// context; otherwise the context is kept for the fetch when the shard
+/// has hits.
+fn shard_query(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    if !r.enable_shard_results_skip_request {
+        return Err(not_supported("a query phase whose result carries its shard request"));
+    }
+    if r.wait_for_checkpoint != -2 {
+        return Err(not_supported("a query phase that waits for a checkpoint"));
+    }
+    let search = es_transport::search::SearchRequest {
+        parent_task: None,
+        search_type: r.search_type,
+        indices: r.original_indices.indices.clone(),
+        routing: None,
+        preference: None,
+        scroll: None,
+        source: r.source.clone(),
+        indices_options: r.original_indices.options,
+        request_cache: r.request_cache,
+        batched_reduce_size: 512,
+        max_concurrent_shard_requests: 5,
+        pre_filter_shard_size: None,
+        allow_partial_search_results: Some(r.allow_partial_search_results),
+        local_cluster_alias: r.cluster_alias.clone(),
+        absolute_start_millis: r.now_in_millis,
+        final_reduce: true,
+        ccs_minimize_roundtrips: false,
+        wait_for_checkpoints: Vec::new(),
+        // SearchRequest.DEFAULT_WAIT_FOR_CHECKPOINTS_TIMEOUT
+        wait_for_checkpoints_timeout: es_transport::search::TimeValue { duration: 30, unit: 3 },
+        force_synthetic_source: r.force_synthetic_source,
+        project_routing: None,
+        routing_from_slice: false,
+    };
+    // the shortcut of a request that may go unanswered (its shard skipped)
+    if r.can_return_null_response_if_match_no_docs && r.alias_filter.filter.is_none() {
+        crate::shard_get::index_service_safe(node, &r.shard_id)?;
+        let mut one = search.clone();
+        one.indices = vec![r.shard_id.index.clone()];
+        one.preference = Some(format!("_shards:{}", r.shard_id.shard));
+        let (can_match, _) = crate::remote_search::can_match(node, &one).unwrap_or((true, None));
+        if !can_match {
+            // QuerySearchResult.nullInstance
+            let mut out = StreamOut::new();
+            out.write_bool(true);
+            return Ok(out.into_bytes());
+        }
+    }
+    let source = r.source.as_ref();
+    let (from, size) = match source {
+        Some(s) => (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size }),
+        None => (DEFAULT_FROM, DEFAULT_SIZE),
+    };
+    let top_n = from + size;
+    // a rescorer's window wider than the top documents keeps more
+    // documents than this node's search of the shard returns
+    if source.and_then(|s| s.rescorers.as_ref()).is_some_and(|rs| {
+        rs.iter().any(|x| x.window_size.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE) > top_n)
+    }) {
+        return Err(not_supported("the query phase of one shard with a rescore window wider than from + size"));
+    }
+    let suggest_only = source.is_some_and(|s| s.suggest.is_some() && s.aggregations.is_none() && s.query.is_none());
+    let has_top_docs = source.is_none() || size != 0;
+    let request = NodeQueryRequest {
+        parent_task: r.parent_task.clone(),
+        shards: vec![es_transport::search_phases::ShardToQuery {
+            boost: r.index_boost,
+            original_indices: r.original_indices.indices.clone(),
+            shard_index: r.shard_request_index,
+            shard_id: r.shard_id.clone(),
+            context_id: r.reader_id.clone(),
+            split_shard_count_summary: r.split_shard_count_summary,
+        }],
+        search,
+        alias_filters: vec![(r.shard_id.index_uuid.clone(), r.alias_filter.clone())],
+        total_shards: r.number_of_shards,
+        absolute_start_millis: r.now_in_millis,
+        local_cluster_alias: r.cluster_alias.clone(),
+        skip_shard_request: r.enable_shard_results_skip_request,
+    };
+    let o = query_shard(node, &request, &request.shards[0], top_n)?;
+    let track_scores = source.is_some_and(|s| s.track_scores);
+    // a collapse's groups (a search that wants no hits does not collapse)
+    let groups = o.groups.as_ref().filter(|_| has_top_docs);
+    let shard_sort = match (groups, &o.sorted) {
+        (Some(g), _) => Some((g.sorted.sort.doc_value_formats()?, g.sorted.sort.merge_sort_fields()?)),
+        (None, Some(w)) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
+        (None, None) => None,
+    };
+    // the shard's top documents (TopDocsAndMaxScore)
+    let mut top_docs = ShardTopDocs::empty(o.total, o.lower_bound, o.max_score);
+    if has_top_docs {
+        for place in 0..o.hits.len() {
+            let doc = o.docs[place];
+            let d = match (groups, &o.sorted) {
+                (Some(g), _) => {
+                    // a group doc's score is its _score sort value, else NaN
+                    let h = &g.sorted.hits[place];
+                    let score = match g.sorted.sort.score_index().map(|j| &h.values[j]) {
+                        Some(crate::sort::SortValue::Float(f)) => *f,
+                        _ => f32::NAN,
+                    };
+                    ScoreDoc { doc, score, shard_index: -1, fields: h.values.iter().map(crate::sort::SortValue::wire).collect() }
+                }
+                (None, Some(w)) => {
+                    let h = &w.hits[place];
+                    // a field document goes without a score
+                    ScoreDoc { doc, score: f32::NAN, shard_index: -1, fields: h.values.iter().map(crate::sort::SortValue::wire).collect() }
+                }
+                (None, None) => ScoreDoc { doc, score: o.hits[place].score, shard_index: -1, fields: Vec::new() },
+            };
+            top_docs.score_docs.push(d);
+        }
+        if let (Some(g), Some(c)) = (groups, source.and_then(|s| s.collapse.as_ref())) {
+            top_docs.collapse = Some((c.field.clone(), g.keys.iter().map(|k| k.wire()).collect()));
+        }
+    }
+    let fetch_scores = match groups {
+        Some(g) => g.by_request_sort && track_scores,
+        None => o.sorted.is_some() && track_scores,
+    };
+    let session_id = node.scrolls.session_id().to_string();
+    let id = node.scrolls.next_context_id();
+    let context_id = ContextId { id, session_id: session_id.clone(), searcher_id: None };
+    let result = ShardQueryResult {
+        context_id: Some(context_id.clone()),
+        from: if suggest_only { 0 } else { from },
+        size: if suggest_only { 0 } else { size },
+        top_docs: Some(top_docs),
+        sort: shard_sort,
+        timed_out: o.timed_out,
+        terminated_early: o.terminated_early,
+        // the search thread pool's task execution EWMA and queue, which
+        // this node does not measure
+        service_time_ewma: if suggest_only { -1 } else { 0 },
+        node_queue_size: if suggest_only { -1 } else { 0 },
+        rescore_doc_ids: o.rescored.clone(),
+        suggest: o.suggest,
+        empty_sort_formats: suggest_only,
+        aggs: o.aggs,
+        reduced: false,
+    };
+    let mut out = StreamOut::new();
+    // (a rank builder, which would keep the phases apart, is refused as the
+    // source is read)
+    if r.number_of_shards == 1 {
+        // the fetch of the hits from `from` on, in their order, the context
+        // then freed
+        let hits: Vec<(i32, SearchHit)> = o
+            .hits
+            .into_iter()
+            .zip(o.docs)
+            .skip(from.max(0) as usize)
+            .map(|(mut hit, doc)| {
+                if !fetch_scores {
+                    hit.score = f32::NAN;
+                }
+                hit.shard = None;
+                (doc, hit)
+            })
+            .collect();
+        es_transport::search_phases::write_query_fetch_result(&result, &context_id, hits, &mut out, version)
+    } else {
+        if !o.hits.is_empty() {
+            let keep_alive_ms = r
+                .keep_alive
+                .map(|t| t.millis())
+                .unwrap_or_else(|| node.indices.as_ref().map_or(300_000, |i| i.cluster_settings().default_keep_alive_ms()));
+            let mut map = contexts().lock().unwrap();
+            reap(&mut map);
+            map.insert(
+                (session_id, id),
+                PhaseContext { hits: o.hits, docs: o.docs, fetch_scores, rescored: o.rescored, last_access: Instant::now(), keep_alive_ms },
+            );
+        }
+        es_transport::search_phases::write_query_result(&result, &mut out, version)
     }
     .map_err(|e| EsException::not_supported(e.to_string()))?;
     Ok(out.into_bytes())
