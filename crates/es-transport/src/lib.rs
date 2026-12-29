@@ -33,6 +33,7 @@ pub mod master_node;
 pub mod metadata;
 pub mod node_info;
 pub mod node_stats;
+pub mod node_stats_answer;
 pub mod open_close;
 pub mod put_mapping;
 pub mod remote;

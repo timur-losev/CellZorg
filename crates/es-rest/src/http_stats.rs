@@ -58,7 +58,7 @@ pub struct ClientStats {
 }
 
 impl ClientStats {
-    fn to_xcontent(&self, b: &mut XContentBuilder) {
+    pub(crate) fn to_xcontent(&self, b: &mut XContentBuilder) {
         b.start_object(None);
         b.field_i64("id", i64::from(self.id));
         for (name, value) in [
@@ -192,22 +192,74 @@ pub(crate) fn histogram_to_xcontent(b: &mut XContentBuilder, name: &str, unit: &
 impl RouteTracker {
     /// HttpRouteStats.toXContent
     fn to_xcontent(&self, b: &mut XContentBuilder) {
-        let bytes = |v: i64| es_index::byte_size::ByteSizeValue::of_bytes(v).to_java_string();
-        let millis = |v: i64| es_index::settings::human_readable_time(v, 1_000_000);
-        b.start_object(None);
-        b.start_object(Some("requests"));
-        b.field_i64("count", self.requests.count);
-        b.human_readable_bytes("total_size_in_bytes", "total_size", self.requests.total);
-        histogram_to_xcontent(b, "size_histogram", "bytes", &bytes, &self.requests.histogram);
-        b.end_object();
-        b.start_object(Some("responses"));
-        b.field_i64("count", self.responses.count);
-        b.human_readable_bytes("total_size_in_bytes", "total_size", self.responses.total);
-        histogram_to_xcontent(b, "size_histogram", "bytes", &bytes, &self.responses.histogram);
-        histogram_to_xcontent(b, "handling_time_histogram", "millis", &millis, &self.response_times);
-        b.end_object();
-        b.end_object();
+        route_xcontent(
+            b,
+            (self.requests.count, self.requests.total, &self.requests.histogram),
+            (self.responses.count, self.responses.total, &self.responses.histogram),
+            &self.response_times,
+        );
     }
+}
+
+/// HttpRouteStats.toXContent: the requests' and the responses' count,
+/// total size and size histogram, then the handling times
+pub(crate) fn route_xcontent(b: &mut XContentBuilder, requests: (i64, i64, &[i64]), responses: (i64, i64, &[i64]), times: &[i64]) {
+    let bytes = |v: i64| es_index::byte_size::ByteSizeValue::of_bytes(v).to_java_string();
+    let millis = |v: i64| es_index::settings::human_readable_time(v, 1_000_000);
+    b.start_object(None);
+    b.start_object(Some("requests"));
+    b.field_i64("count", requests.0);
+    b.human_readable_bytes("total_size_in_bytes", "total_size", requests.1);
+    histogram_to_xcontent(b, "size_histogram", "bytes", &bytes, requests.2);
+    b.end_object();
+    b.start_object(Some("responses"));
+    b.field_i64("count", responses.0);
+    b.human_readable_bytes("total_size_in_bytes", "total_size", responses.1);
+    histogram_to_xcontent(b, "size_histogram", "bytes", &bytes, responses.2);
+    histogram_to_xcontent(b, "handling_time_histogram", "millis", &millis, times);
+    b.end_object();
+    b.end_object();
+}
+
+/// HttpStats.toXContentChunked of a node's answer: its routes as the
+/// HashMap read from the wire iterates them
+pub(crate) fn http_section_xcontent(b: &mut XContentBuilder, h: &es_transport::node_stats_answer::HttpSection) {
+    b.start_object(Some("http"));
+    b.field_i64("current_open", h.server_open);
+    b.field_i64("total_opened", h.total_open);
+    b.start_array("clients");
+    for c in &h.clients {
+        ClientStats {
+            id: c.id,
+            agent: c.agent.clone(),
+            local_address: c.local_address.clone(),
+            remote_address: c.remote_address.clone(),
+            last_uri: c.last_uri.clone(),
+            forwarded_for: c.forwarded_for.clone(),
+            opaque_id: c.opaque_id.clone(),
+            opened_time_millis: c.opened_time_millis,
+            closed_time_millis: c.closed_time_millis,
+            last_request_time_millis: c.last_request_time_millis,
+            request_count: c.request_count,
+            request_size_bytes: c.request_size_bytes,
+        }
+        .to_xcontent(b);
+    }
+    b.end_array();
+    b.start_object(Some("routes"));
+    let names: Vec<&str> = h.routes.iter().map(|(name, _)| name.as_str()).collect();
+    for i in crate::ccs::sized_map_order(&names) {
+        let (name, r) = &h.routes[i];
+        b.field_name(name);
+        route_xcontent(
+            b,
+            (r.request_count, r.total_request_size, &r.request_size_histogram),
+            (r.response_count, r.total_response_size, &r.response_size_histogram),
+            &r.response_time_histogram,
+        );
+    }
+    b.end_object();
+    b.end_object();
 }
 
 /// A request on its route, from the moment its response channel was made

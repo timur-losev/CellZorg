@@ -23,10 +23,22 @@
 //   repositories/RepositoriesStats.java (toXContent)
 //   transport/TransportStats.java (toXContentChunked, histogramToXContent)
 //   transport/TransportActionStats.java (toXContent, histogramToXContent)
+//   for a joined node's answer: action/support/nodes/TransportNodesAction.java (the node level
+//   requests, the failures), NodeStats.java (withNodeAllocationStats, the script cache derived on read),
+//   monitor/jvm/JvmStats.java (toXContent), script/ScriptStats.java, script/ScriptContextStats.java,
+//   script/TimeSeries.java, script/ScriptCacheStats.java (toXContent, sortedContextStats, sum),
+//   discovery/DiscoveryStats.java, cluster/coordination/PendingClusterStateStats.java,
+//   cluster/coordination/PublishClusterStateStats.java, cluster/coordination/ClusterStateSerializationStats.java,
+//   cluster/service/ClusterStateUpdateStats.java (toXContent), ingest/IngestStats.java (toXContentChunked,
+//   PIPELINE_STAT_COMPARATOR), node/AdaptiveSelectionStats.java (toXContent),
+//   node/ResponseCollectorService.java (ComputedNodeStats.innerRank), common/util/set/Sets.java (union),
+//   common/io/stream/StreamInput.java (readMap: a HashMap sized for its entries)
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
-// of this node. The sections it reports: indices (at the node, indices or
-// shards level), os, process, thread_pool (the work done under each pool's
+// of this node and of the nodes that joined it (every section they
+// answer; per-shard statistics over the wire refused). The sections this
+// node reports of its own: indices (at the node, indices or shards
+// level), os, process, thread_pool (the work done under each pool's
 // name, DIVERGENCES D-0069), fs, transport (es_transport::stats),
 // breakers (D-0070), repositories (none
 // can be registered) and allocations. The other metrics are accepted and
@@ -56,8 +68,12 @@ use crate::cat_allocation::{allocation_figures, AllocationFigures};
 use crate::fs_probe::{file_store_names, fs_info};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
-use crate::nodes_info::resolve_nodes;
 use crate::os_probe::{calculate_percentage, os_stats, process_stats, used, OsStats, ProcessStats};
+use es_transport::node_stats::{BreakerStats, FsPath, ThreadPoolStats};
+use es_transport::node_stats_answer::{
+    AdaptiveSelectionSection, DiscoverySection, FsSection, IngestCounts, IngestPipeline, IngestSection, JvmSection, NodeStatsAnswer,
+    OsSection, ProcessSection, ScriptContext, ScriptSection, SnapshotStats, TimeSeries,
+};
 use crate::rest::{unrecognized_names, RestRequest};
 
 /// NodesStatsRequestParameters.Metric, in declaration order.
@@ -229,25 +245,7 @@ fn parse_request(req: &RestRequest) -> Result<StatsRequest, EsException> {
     Ok(StatsRequest { node_ids, metrics, indices, level })
 }
 
-/// FsInfo.Path of a data path.
-#[derive(Clone, Debug)]
-struct FsDataPath {
-    path: String,
-    mount: Option<String>,
-    fs_type: Option<String>,
-    total: i64,
-    free: i64,
-    available: i64,
-}
-
-/// FsInfo
-#[derive(Clone, Debug)]
-struct FsStats {
-    timestamp: i64,
-    paths: Vec<FsDataPath>,
-}
-
-static FS_CACHE: Mutex<Option<(Instant, FsStats)>> = Mutex::new(None);
+static FS_CACHE: Mutex<Option<(Instant, FsSection)>> = Mutex::new(None);
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -258,7 +256,7 @@ fn now_millis() -> i64 {
 
 /// FsService.stats: FsProbe.stats over the data paths, refreshed at most
 /// once a second.
-fn fs_stats(data_path: Option<&Path>) -> FsStats {
+fn fs_stats(data_path: Option<&Path>) -> FsSection {
     let mut guard = FS_CACHE.lock().unwrap();
     if let Some((at, stats)) = guard.as_ref() {
         if at.elapsed() <= FS_REFRESH_INTERVAL {
@@ -272,8 +270,8 @@ fn fs_stats(data_path: Option<&Path>) -> FsStats {
         let path = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf());
         let space = fs_info(&path);
         let names = file_store_names(&path);
-        paths.push(FsDataPath {
-            path: path.display().to_string(),
+        paths.push(FsPath {
+            path: Some(path.display().to_string()),
             mount: names.mount,
             fs_type: names.fs_type,
             total: space.map_or(-1, |s| s.total),
@@ -281,7 +279,8 @@ fn fs_stats(data_path: Option<&Path>) -> FsStats {
             available: space.map_or(-1, |s| s.available),
         });
     }
-    let stats = FsStats { timestamp: now_millis(), paths };
+    // no IO statistics
+    let stats = FsSection { timestamp: now_millis(), io_stats: None, paths };
     *guard = Some((Instant::now(), stats.clone()));
     stats
 }
@@ -291,14 +290,65 @@ fn fs_stats(data_path: Option<&Path>) -> FsStats {
 struct NodeStatsData {
     timestamp: i64,
     indices: Option<NodeIndicesStats>,
-    os: Option<OsStats>,
-    process: Option<ProcessStats>,
-    fs: Option<FsStats>,
+    os: Option<OsSection>,
+    process: Option<ProcessSection>,
+    fs: Option<FsSection>,
     allocations: Option<AllocationFigures>,
     /// the registered repositories' names
     repositories: Option<Vec<String>>,
-    thread_pool: Option<Vec<crate::thread_pool::PoolStats>>,
-    breakers: Option<Vec<es_index::breaker::BreakerStats>>,
+    thread_pool: Option<Vec<ThreadPoolStats>>,
+    breakers: Option<Vec<BreakerStats>>,
+}
+
+/// OsStats of this node, in its wire form (no cgroup)
+fn wire_os(o: OsStats) -> OsSection {
+    OsSection {
+        timestamp: o.timestamp,
+        cpu_percent: o.cpu_percent,
+        load_average: o.load_average.map(|l| l.to_vec()),
+        available_processors: o.available_processors,
+        mem_total: o.mem_total,
+        mem_adjusted_total: o.mem_adjusted_total,
+        mem_free: o.mem_free,
+        swap_total: o.swap_total,
+        swap_free: o.swap_free,
+        cgroup: None,
+    }
+}
+
+/// ProcessStats of this node, in its wire form
+fn wire_process(p: ProcessStats) -> ProcessSection {
+    ProcessSection {
+        timestamp: p.timestamp,
+        open_file_descriptors: p.open_file_descriptors,
+        max_file_descriptors: p.max_file_descriptors,
+        cpu: Some((p.cpu_percent, p.cpu_total_millis)),
+        total_virtual: Some(p.total_virtual),
+    }
+}
+
+/// ThreadPoolStats of this node's pools, in their wire form
+pub(crate) fn wire_pools(pools: &[crate::thread_pool::PoolStats]) -> Vec<ThreadPoolStats> {
+    pools
+        .iter()
+        .map(|p| ThreadPoolStats {
+            name: p.name.to_string(),
+            threads: p.threads as i32,
+            queue: p.queue as i32,
+            active: p.active as i32,
+            rejected: p.rejected,
+            largest: p.largest as i32,
+            completed: p.completed,
+        })
+        .collect()
+}
+
+/// CircuitBreakerStats of this node's breakers, in their wire form
+fn wire_breakers(breakers: &[es_index::breaker::BreakerStats]) -> Vec<BreakerStats> {
+    breakers
+        .iter()
+        .map(|b| BreakerStats { name: b.name.to_string(), limit: b.limit, estimated: b.estimated, overhead: b.overhead, tripped: b.tripped })
+        .collect()
 }
 
 /// NodeService.stats with the request's flags, then the master's
@@ -306,8 +356,8 @@ struct NodeStatsData {
 fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     let timestamp = now_millis();
     let indices = if r.indices.any_set() { Some(node.indices_service()?.node_indices_stats(&r.indices)?) } else { None };
-    let os = r.metrics.contains("os").then(os_stats);
-    let process = r.metrics.contains("process").then(process_stats);
+    let os = r.metrics.contains("os").then(|| wire_os(os_stats()));
+    let process = r.metrics.contains("process").then(|| wire_process(process_stats()));
     let fs = r.metrics.contains("fs").then(|| fs_stats(node.indices_service().ok().map(|i| i.data_path())));
     let allocations =
         if r.metrics.contains("allocations") { Some(allocation_figures(node.indices_service()?)?) } else { None };
@@ -316,8 +366,8 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     } else {
         None
     };
-    let thread_pool = r.metrics.contains("thread_pool").then(|| node.thread_pools.stats());
-    let breakers = r.metrics.contains("breaker").then(|| es_index::breaker::service().stats());
+    let thread_pool = r.metrics.contains("thread_pool").then(|| wire_pools(&node.thread_pools.stats()));
+    let breakers = r.metrics.contains("breaker").then(|| wire_breakers(&es_index::breaker::service().stats()));
     Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories, thread_pool, breakers })
 }
 
@@ -338,7 +388,7 @@ fn wire_node_stats(
     r: &es_transport::node_stats::NodeStatsRequest,
     version: es_transport::version::TransportVersion,
 ) -> Result<Vec<u8>, EsException> {
-    use es_transport::node_stats as wire;
+    use es_transport::node_stats_answer as answer;
     let wants = |m: &str| r.metrics.contains(&m);
     let timestamp = now_millis();
     let indices = if r.flags.any_set() {
@@ -353,115 +403,499 @@ fn wire_node_stats(
     };
     let copies: Vec<(String, String)> =
         indices.iter().flat_map(|i| i.by_shard.iter().map(|s| (s.name.clone(), s.uuid.clone()))).collect();
-    let os = wants("os").then(|| {
-        let o = os_stats();
-        wire::OsStats {
-            timestamp: o.timestamp,
-            cpu_percent: o.cpu_percent,
-            load_average: o.load_average,
-            available_processors: o.available_processors,
-            mem_total: o.mem_total,
-            mem_adjusted_total: o.mem_adjusted_total,
-            mem_free: o.mem_free,
-            swap_total: o.swap_total,
-            swap_free: o.swap_free,
-        }
-    });
-    let process = wants("process").then(|| {
-        let p = process_stats();
-        wire::ProcessStats {
-            timestamp: p.timestamp,
-            open_file_descriptors: p.open_file_descriptors,
-            max_file_descriptors: p.max_file_descriptors,
-            cpu_percent: p.cpu_percent,
-            cpu_total_millis: p.cpu_total_millis,
-            total_virtual: p.total_virtual,
-        }
-    });
-    let thread_pool = wants("thread_pool").then(|| {
-        node.thread_pools
-            .stats()
-            .iter()
-            .map(|p| wire::ThreadPoolStats {
-                name: p.name.to_string(),
-                threads: p.threads as i32,
-                queue: p.queue as i32,
-                active: p.active as i32,
-                rejected: p.rejected,
-                largest: p.largest as i32,
-                completed: p.completed,
-            })
-            .collect()
-    });
-    let fs = wants("fs").then(|| {
-        let f = fs_stats(node.indices_service().ok().map(|i| i.data_path()));
-        wire::FsStats {
-            timestamp: f.timestamp,
-            paths: f
-                .paths
-                .iter()
-                .map(|p| wire::FsPath {
-                    path: Some(p.path.clone()),
-                    mount: p.mount.clone(),
-                    fs_type: p.fs_type.clone(),
-                    total: p.total,
-                    free: p.free,
-                    available: p.available,
-                })
-                .collect(),
-        }
-    });
-    let breakers = wants("breaker").then(|| {
-        es_index::breaker::service()
-            .stats()
-            .iter()
-            .map(|b| wire::BreakerStats {
-                name: b.name.to_string(),
-                limit: b.limit,
-                estimated: b.estimated,
-                overhead: b.overhead,
-                tripped: b.tripped,
-            })
-            .collect()
-    });
-    let stats = wire::NodeStats {
-        node: local,
+    let os = wants("os").then(|| wire_os(os_stats()));
+    let process = wants("process").then(|| wire_process(process_stats()));
+    let thread_pool = wants("thread_pool").then(|| wire_pools(&node.thread_pools.stats()));
+    let fs = wants("fs").then(|| fs_stats(node.indices_service().ok().map(|i| i.data_path())));
+    let breakers = wants("breaker").then(|| wire_breakers(&es_index::breaker::service().stats()));
+    let index = |name: &String, uuid: &String| es_transport::routing_table::Index { name: name.clone(), uuid: uuid.clone() };
+    let stats = answer::NodeStatsAnswer {
+        node: local.clone(),
         timestamp,
-        indices: indices.as_ref().map(|i| wire::IndicesStats { stats: &i.stats, by_index: &i.by_index, indices: &copies }),
+        indices: indices.as_ref().map(|i| answer::IndicesSection {
+            stats: i.stats.clone(),
+            by_index: i.by_index.iter().map(|(name, uuid, s)| (index(name, uuid), s.clone())).collect(),
+            // every index of the default project
+            projects: copies.iter().map(|(name, uuid)| (index(name, uuid), "default".to_string())).collect(),
+        }),
         os,
         process,
+        jvm: None,
         thread_pool,
         fs,
+        transport: None,
+        http: None,
         breakers,
-        script: wants("script"),
+        // ScriptStats: this node compiles no script, all zero
+        script: wants("script").then(|| answer::ScriptSection {
+            compilations_history: [0; 4],
+            cache_evictions_history: [0; 4],
+            compilation_limit_triggered: 0,
+            contexts: Vec::new(),
+        }),
+        discovery: None,
+        ingest: None,
+        adaptive_selection: None,
+        indexing_pressure: None,
+        repositories: None,
+        allocations: None,
     };
     let mut out = es_codec::stream::StreamOut::new();
     stats.write(&mut out, version);
     Ok(out.into_bytes())
 }
 
-/// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]
+/// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: this node's
+/// statistics and those of the nodes that joined it, each asked with the
+/// node level request (TransportNodesStatsAction)
 pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let r = parse_request(req)?;
+    let timeout = req.param_as_time("timeout")?;
     req.finish_prepare()?;
-    let data = if resolve_nodes(&node.local, &r.node_ids)? { Some(gather(node, &r)?) } else { None };
+    let followers = crate::node_fanout::followers(node);
+    let others: Vec<_> = followers.iter().map(|(n, _)| n.clone()).collect();
+    let (selected, others_selected) = crate::nodes_info::resolve_cluster_nodes(&node.local, &others, &r.node_ids)?;
+    let targets: Vec<_> = followers.into_iter().zip(others_selected).filter(|(_, s)| *s).map(|(f, _)| f).collect();
+    let data = if selected { Some(gather(node, &r)?) } else { None };
+    let mut answers = Vec::new();
+    let mut failures = Vec::new();
+    if !targets.is_empty() {
+        let mut out = es_codec::stream::StreamOut::new();
+        wire_request(&r).write(&mut out);
+        let body = out.into_bytes();
+        let timeout = crate::node_fanout::timeout_of(timeout.filter(|t| *t >= 0).map(|t| Duration::from_millis(t as u64)));
+        let replies = crate::node_fanout::send_to_nodes(&targets, es_transport::node_stats::NODE_ACTION_NAME, &body, timeout);
+        for ((n, connection), reply) in targets.iter().zip(replies) {
+            match reply.and_then(|bytes| {
+                NodeStatsAnswer::read(&bytes, connection.version())
+                    .map_err(|e| crate::node_fanout::unreadable(&n.id, "node statistics", e))
+            }) {
+                Ok(answer) => answers.push(answer),
+                Err(e) => failures.push(e),
+            }
+        }
+    }
     let human = req.human();
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
-    let n = i64::from(data.is_some());
-    b.start_object(Some("_nodes"));
-    b.field_i64("total", n);
-    b.field_i64("successful", n);
-    b.field_i64("failed", 0);
-    b.end_object();
-    b.field_str("cluster_name", &node.settings.cluster_name);
-    b.start_object(Some("nodes"));
     if let Some(data) = &data {
         render_node(&mut b, node, &r, data);
     }
+    for answer in &answers {
+        render_joined(&mut b, answer, &r, &node.settings.disk_watermarks);
+    }
+    b.end_object();
+    let total = usize::from(selected) + targets.len();
+    let successful = usize::from(selected) + answers.len();
+    let body = format!(
+        r#"{{{},"cluster_name":{},"nodes":{}}}"#,
+        crate::node_fanout::nodes_header(total, successful, &failures),
+        crate::json::string(&node.settings.cluster_name),
+        b.into_string()
+    );
+    Ok(Response::json(200, body))
+}
+
+/// The data roles (DiscoveryNodeRole.canContainData)
+const DATA_ROLES: [&str; 6] = ["data", "data_content", "data_hot", "data_warm", "data_cold", "data_frozen"];
+
+/// NodesStatsRequestParameters of the node level request: the index
+/// statistics and metrics asked for, the shards' statistics unless the
+/// level is node (RestNodesStatsAction)
+fn wire_request(r: &StatsRequest) -> es_transport::node_stats::NodeStatsRequest {
+    es_transport::node_stats::NodeStatsRequest {
+        flags: r.indices.clone(),
+        metrics: r.metrics.iter().copied().collect(),
+        include_shards_stats: r.level != Level::Node,
+    }
+}
+
+/// NodeStats.toXContentChunked of a node that joined this one, from its
+/// answer: the effective watermarks are this master's
+/// (withNodeAllocationStats), the allocations those of the master's
+/// routing, where only a data node has an entry (every shard is on this
+/// node: none on it).
+fn render_joined(b: &mut XContentBuilder, a: &NodeStatsAnswer, r: &StatsRequest, watermarks: &DiskWatermarks) {
+    let n = &a.node;
+    b.start_object(Some(&n.id));
+    b.field_i64("timestamp", a.timestamp);
+    b.field_str("name", &n.name);
+    b.field_str("transport_address", &n.address.describe());
+    b.field_str("host", &n.host_name);
+    b.field_str("ip", &n.address.describe());
+    b.start_array("roles");
+    for role in &n.roles {
+        b.value_str(role);
+    }
+    b.end_array();
+    if !n.attributes.is_empty() {
+        b.start_object(Some("attributes"));
+        for (k, v) in &n.attributes {
+            b.field_str(k, v);
+        }
+        b.end_object();
+    }
+    let params = StatsParams { human: b.human_readable(), include_off_heap: true, include_per_field_stats: false, include_auto_calibration: false };
+    if let Some(indices) = &a.indices {
+        let stats = NodeIndicesStats {
+            stats: indices.stats.clone(),
+            by_shard: Vec::new(),
+            by_index: indices.by_index.iter().map(|(i, s)| (i.name.clone(), i.uuid.clone(), s.clone())).collect(),
+        };
+        render_indices(b, &stats, r.level, &params);
+    }
+    if let Some(os) = &a.os {
+        render_os(b, os);
+    }
+    if let Some(process) = &a.process {
+        render_process(b, process);
+    }
+    if let Some(jvm) = &a.jvm {
+        render_jvm(b, jvm);
+    }
+    if let Some(pools) = &a.thread_pool {
+        render_thread_pool(b, pools);
+    }
+    if let Some(fs) = &a.fs {
+        render_fs(b, fs, watermarks);
+    }
+    if let Some(transport) = &a.transport {
+        render_transport(b, transport);
+    }
+    if let Some(http) = &a.http {
+        crate::http_stats::http_section_xcontent(b, http);
+    }
+    if let Some(breakers) = &a.breakers {
+        render_breakers(b, breakers);
+    }
+    if let Some(script) = &a.script {
+        render_script_section(b, script);
+    }
+    if let Some(discovery) = &a.discovery {
+        render_discovery(b, discovery);
+    }
+    if let Some(ingest) = &a.ingest {
+        render_ingest_section(b, ingest);
+    }
+    if let Some(adaptive) = &a.adaptive_selection {
+        render_adaptive_selection(b, adaptive);
+    }
+    if let Some(script) = &a.script {
+        // ScriptStats.toScriptCacheStats: read with the script statistics,
+        // whether script_cache was asked for or not
+        render_script_cache(b, script);
+    }
+    if let Some(pressure) = &a.indexing_pressure {
+        pressure.stats.to_xcontent(b);
+    }
+    if let Some(repositories) = &a.repositories {
+        render_snapshot_stats(b, repositories);
+    }
+    if r.metrics.contains("allocations") && n.roles.iter().any(|role| DATA_ROLES.contains(&role.as_str())) {
+        b.start_object(Some("allocations"));
+        b.field_i64("shards", 0);
+        b.field_i64("undesired_shards", 0);
+        b.field_f64("forecasted_ingest_load", 0.0);
+        b.human_readable_bytes("forecasted_disk_usage_in_bytes", "forecasted_disk_usage", 0);
+        b.human_readable_bytes("current_disk_usage_in_bytes", "current_disk_usage", 0);
+        b.end_object();
+    }
+    b.end_object();
+}
+
+/// JvmStats.toXContent
+fn render_jvm(b: &mut XContentBuilder, j: &JvmSection) {
+    b.start_object(Some("jvm"));
+    b.field_i64("timestamp", j.timestamp);
+    b.human_readable_time_millis("uptime_in_millis", "uptime", j.uptime_millis);
+    b.start_object(Some("mem"));
+    b.human_readable_bytes("heap_used_in_bytes", "heap_used", j.heap_used);
+    if j.heap_used_percent() >= 0 {
+        b.field_i64("heap_used_percent", i64::from(j.heap_used_percent()));
+    }
+    b.human_readable_bytes("heap_committed_in_bytes", "heap_committed", j.heap_committed);
+    b.human_readable_bytes("heap_max_in_bytes", "heap_max", j.heap_max);
+    b.human_readable_bytes("non_heap_used_in_bytes", "non_heap_used", j.non_heap_used);
+    b.human_readable_bytes("non_heap_committed_in_bytes", "non_heap_committed", j.non_heap_committed);
+    b.start_object(Some("pools"));
+    for p in &j.pools {
+        b.start_object(Some(&p.name));
+        b.human_readable_bytes("used_in_bytes", "used", p.used);
+        b.human_readable_bytes("max_in_bytes", "max", p.max);
+        b.human_readable_bytes("peak_used_in_bytes", "peak_used", p.peak_used);
+        b.human_readable_bytes("peak_max_in_bytes", "peak_max", p.peak_max);
+        b.end_object();
+    }
     b.end_object();
     b.end_object();
-    Ok(Response::json(200, b.into_string()))
+    b.start_object(Some("threads"));
+    b.field_i64("count", i64::from(j.threads));
+    b.field_i64("peak_count", i64::from(j.peak_threads));
+    b.end_object();
+    b.start_object(Some("gc"));
+    b.start_object(Some("collectors"));
+    for c in &j.collectors {
+        b.start_object(Some(&c.name));
+        b.field_i64("collection_count", c.collection_count);
+        b.human_readable_time_millis("collection_time_in_millis", "collection_time", c.collection_time_millis);
+        b.end_object();
+    }
+    b.end_object();
+    b.end_object();
+    b.start_object(Some("buffer_pools"));
+    for p in &j.buffer_pools {
+        b.start_object(Some(&p.name));
+        b.field_i64("count", p.count);
+        b.human_readable_bytes("used_in_bytes", "used", p.used);
+        b.human_readable_bytes("total_capacity_in_bytes", "total_capacity", p.total_capacity);
+        b.end_object();
+    }
+    b.end_object();
+    b.start_object(Some("classes"));
+    b.field_i64("current_loaded_count", j.loaded_classes);
+    b.field_i64("total_loaded_count", j.total_loaded_classes);
+    b.field_i64("total_unloaded_count", j.unloaded_classes);
+    b.end_object();
+    b.end_object();
+}
+
+/// TimeSeries.toXContent: the three windows, the total rendered apart
+fn time_series(b: &mut XContentBuilder, name: &str, series: &TimeSeries) {
+    // areTimingsEmpty
+    if series[..3].iter().any(|v| *v != 0) {
+        b.start_object(Some(name));
+        b.field_i64("5m", series[0]);
+        b.field_i64("15m", series[1]);
+        b.field_i64("24h", series[2]);
+        b.end_object();
+    }
+}
+
+/// ScriptStats.toXContentChunked: the totals are the histories' totals
+fn render_script_section(b: &mut XContentBuilder, s: &ScriptSection) {
+    b.start_object(Some("script"));
+    b.field_i64("compilations", s.compilations_history[3]);
+    b.field_i64("cache_evictions", s.cache_evictions_history[3]);
+    b.field_i64("compilation_limit_triggered", s.compilation_limit_triggered);
+    time_series(b, "compilations_history", &s.compilations_history);
+    time_series(b, "cache_evictions_history", &s.cache_evictions_history);
+    b.start_array("contexts");
+    for c in &s.contexts {
+        b.start_object(None);
+        b.field_str("context", &c.context);
+        b.field_i64("compilations", c.compilations);
+        time_series(b, "compilations_history", &c.compilations_history);
+        b.field_i64("cache_evictions", c.cache_evictions);
+        time_series(b, "cache_evictions_history", &c.cache_evictions_history);
+        b.field_i64("compilation_limit_triggered", c.compilation_limit_triggered);
+        b.end_object();
+    }
+    b.end_array();
+    b.end_object();
+}
+
+/// ScriptCacheStats.toXContent of ScriptStats.toScriptCacheStats: the
+/// general cache's figures without contexts, else their sum and each
+/// context's, by name
+fn render_script_cache(b: &mut XContentBuilder, s: &ScriptSection) {
+    let figures = |b: &mut XContentBuilder, (compilations, evictions, limit): (i64, i64, i64)| {
+        b.field_i64("compilations", compilations);
+        b.field_i64("cache_evictions", evictions);
+        b.field_i64("compilation_limit_triggered", limit);
+    };
+    b.start_object(Some("script_cache"));
+    b.start_object(Some("sum"));
+    if s.contexts.is_empty() {
+        figures(b, (s.compilations_history[3], s.cache_evictions_history[3], s.compilation_limit_triggered));
+        b.end_object();
+        b.end_object();
+        return;
+    }
+    let sum = s.contexts.iter().fold((0, 0, 0), |(c, e, l), x| (c + x.compilations, e + x.cache_evictions, l + x.compilation_limit_triggered));
+    figures(b, sum);
+    b.end_object();
+    let mut contexts: Vec<&ScriptContext> = s.contexts.iter().collect();
+    contexts.sort_by(|x, y| x.context.cmp(&y.context));
+    b.start_array("contexts");
+    for c in contexts {
+        b.start_object(None);
+        b.field_str("context", &c.context);
+        figures(b, (c.compilations, c.cache_evictions, c.compilation_limit_triggered));
+        b.end_object();
+    }
+    b.end_array();
+    b.end_object();
+}
+
+/// DiscoveryStats.toXContent: the sections the node sent
+fn render_discovery(b: &mut XContentBuilder, d: &DiscoverySection) {
+    let ms = |b: &mut XContentBuilder, name: &str, millis: i64| {
+        b.human_readable_time_millis(&format!("{name}_time_millis"), &format!("{name}_time"), millis);
+    };
+    b.start_object(Some("discovery"));
+    if let Some([total, pending, committed]) = d.queue {
+        b.start_object(Some("cluster_state_queue"));
+        b.field_i64("total", i64::from(total));
+        b.field_i64("pending", i64::from(pending));
+        b.field_i64("committed", i64::from(committed));
+        b.end_object();
+    }
+    if let Some(p) = &d.publish {
+        b.start_object(Some("serialized_cluster_states"));
+        for (name, s) in [("full_states", &p.serialization[..3]), ("diffs", &p.serialization[3..])] {
+            b.start_object(Some(name));
+            b.field_i64("count", s[0]);
+            b.human_readable_bytes("uncompressed_size_in_bytes", "uncompressed_size", s[1]);
+            b.human_readable_bytes("compressed_size_in_bytes", "compressed_size", s[2]);
+            b.end_object();
+        }
+        b.end_object();
+        b.start_object(Some("published_cluster_states"));
+        b.field_i64("full_states", p.full_states_received);
+        b.field_i64("incompatible_diffs", p.incompatible_diffs_received);
+        b.field_i64("compatible_diffs", p.compatible_diffs_received);
+        b.end_object();
+    }
+    if let Some(u) = &d.cluster_state_update {
+        // the counts, the unchanged times, then the successful and the
+        // failed updates' seven times each
+        b.start_object(Some("cluster_state_update"));
+        b.start_object(Some("unchanged"));
+        b.field_i64("count", u[0]);
+        ms(b, "computation", u[3]);
+        ms(b, "notification", u[4]);
+        b.end_object();
+        for (name, count, at) in [("success", u[1], 5), ("failure", u[2], 12)] {
+            b.start_object(Some(name));
+            b.field_i64("count", count);
+            for (k, phase) in
+                ["computation", "publication", "context_construction", "commit", "completion", "master_apply", "notification"].iter().enumerate()
+            {
+                ms(b, phase, u[at + k]);
+            }
+            b.end_object();
+        }
+        b.end_object();
+    }
+    if let Some(recordings) = &d.applier {
+        b.start_object(Some("cluster_applier_stats"));
+        b.start_array("recordings");
+        for (name, count, millis) in recordings {
+            b.start_object(None);
+            b.field_str("name", name);
+            b.field_i64("cumulative_execution_count", *count);
+            b.human_readable_time_millis("cumulative_execution_time_millis", "cumulative_execution_time", *millis);
+            b.end_object();
+        }
+        b.end_array();
+        b.end_object();
+    }
+    b.end_object();
+}
+
+/// IngestStats.toXContentChunked of a node's answer: the pipelines
+/// sorted as IngestStats' constructor sorts them (a stable sort by
+/// ingest time, count and bytes produced), keyed by id
+fn render_ingest_section(b: &mut XContentBuilder, s: &IngestSection) {
+    let counts = |b: &mut XContentBuilder, c: &IngestCounts| {
+        b.field_i64("count", c[0]);
+        b.human_readable_time_millis("time_in_millis", "time", c[1]);
+        b.field_i64("current", c[2]);
+        b.field_i64("failed", c[3]);
+    };
+    b.start_object(Some("ingest"));
+    b.start_object(Some("total"));
+    counts(b, &s.total);
+    b.end_object();
+    let mut pipelines: Vec<&IngestPipeline> = s.pipelines.iter().collect();
+    pipelines.sort_by_key(|p| (p.stats[1], p.stats[0], p.bytes[1]));
+    b.start_object(Some("pipelines"));
+    for p in pipelines {
+        b.start_object(Some(&p.id));
+        counts(b, &p.stats);
+        b.human_readable_bytes("ingested_as_first_pipeline_in_bytes", "ingested_as_first_pipeline", p.bytes[0]);
+        b.human_readable_bytes("produced_as_first_pipeline_in_bytes", "produced_as_first_pipeline", p.bytes[1]);
+        b.start_array("processors");
+        for (name, kind, c) in &p.processors {
+            b.start_object(None);
+            b.start_object(Some(name));
+            b.field_str("type", kind);
+            b.start_object(Some("stats"));
+            counts(b, c);
+            b.end_object();
+            b.end_object();
+            b.end_object();
+        }
+        b.end_array();
+        b.end_object();
+    }
+    b.end_object();
+    b.end_object();
+}
+
+/// AdaptiveSelectionStats.toXContent: the node ids of both maps (read
+/// as HashMaps sized for their entries), as Sets.union's HashSet holds
+/// them; only a node with computed statistics has figures
+fn render_adaptive_selection(b: &mut XContentBuilder, s: &AdaptiveSelectionSection) {
+    let outgoing: Vec<&str> = s.outgoing_searches.iter().map(|(id, _)| id.as_str()).collect();
+    let computed: Vec<&str> = s.computed.iter().map(|(id, _)| id.as_str()).collect();
+    let mut union =
+        core_codec_lucene::java_hash::JavaHashSet::from_collection(crate::ccs::sized_map_order(&outgoing).into_iter().map(|i| outgoing[i]));
+    for i in crate::ccs::sized_map_order(&computed) {
+        union.insert(computed[i]);
+    }
+    let human = b.human_readable();
+    b.start_object(Some("adaptive_selection"));
+    for id in union.iter() {
+        b.start_object(Some(id));
+        if let Some((_, stats)) = s.computed.iter().find(|(k, _)| k == id) {
+            let outgoing_searches = s.outgoing_searches.iter().find(|(k, _)| k == id).map_or(0, |(_, v)| *v);
+            b.field_i64("outgoing_searches", outgoing_searches);
+            b.field_i64("avg_queue_size", i64::from(stats.queue_size));
+            let nanos = |v: f64| es_index::settings::human_readable_time(v as i64, 1);
+            if human {
+                b.field_str("avg_service_time", &nanos(stats.service_time));
+            }
+            b.field_i64("avg_service_time_ns", stats.service_time as i64);
+            if human {
+                b.field_str("avg_response_time", &nanos(stats.response_time));
+            }
+            b.field_i64("avg_response_time_ns", stats.response_time as i64);
+            // ComputedNodeStats.innerRank, the cubic queue adjustment
+            let q_hat = 1.0 + (outgoing_searches as f64) * f64::from(stats.client_num) + f64::from(stats.queue_size);
+            let rank = q_hat.powi(3) * (stats.service_time / 1_000_000.0);
+            b.field_str("rank", &format!("{rank:.1}"));
+        }
+        b.end_object();
+    }
+    b.end_object();
+}
+
+/// RepositoriesStats.toXContent: the map read from the wire, in its
+/// HashMap's order
+fn render_snapshot_stats(b: &mut XContentBuilder, repositories: &[(String, SnapshotStats)]) {
+    let names: Vec<&str> = repositories.iter().map(|(n, _)| n.as_str()).collect();
+    let human = b.human_readable();
+    b.start_object(Some("repositories"));
+    for i in crate::ccs::sized_map_order(&names) {
+        let (name, s) = &repositories[i];
+        b.start_object(Some(name));
+        if human {
+            b.field_str("total_read_throttled_time", &es_index::settings::human_readable_time(s.total_read_throttled_nanos, 1));
+            b.field_str("total_write_throttled_time", &es_index::settings::human_readable_time(s.total_write_throttled_nanos, 1));
+        }
+        b.field_i64("total_read_throttled_time_nanos", s.total_read_throttled_nanos);
+        b.field_i64("total_write_throttled_time_nanos", s.total_write_throttled_nanos);
+        b.field_i64("shard_snapshots_started", s.shard_snapshots_started);
+        b.field_i64("shard_snapshots_completed", s.shard_snapshots_completed);
+        b.field_i64("shard_snapshots_in_progress", s.shard_snapshots_in_progress);
+        b.field_i64("uploaded_blobs", s.blobs_uploaded);
+        b.human_readable_bytes("uploaded_size_in_bytes", "uploaded_size", s.bytes_uploaded);
+        b.human_readable_time_millis("total_upload_time_in_millis", "total_upload_time", s.total_upload_time_millis);
+        b.human_readable_time_millis("total_read_time_in_millis", "total_read_time", s.total_upload_read_time_millis);
+        b.end_object();
+    }
+    b.end_object();
 }
 
 /// NodesStatsResponse.xContentChunks for one node, then NodeStats.
@@ -612,14 +1046,14 @@ fn render_indices(b: &mut XContentBuilder, indices: &NodeIndicesStats, level: Le
 }
 
 /// OsStats.toXContent (no cgroup section).
-fn render_os(b: &mut XContentBuilder, os: &OsStats) {
+fn render_os(b: &mut XContentBuilder, os: &OsSection) {
     b.start_object(Some("os"));
     b.field_i64("timestamp", os.timestamp);
     b.start_object(Some("cpu"));
     b.field_i64("percent", i64::from(os.cpu_percent));
-    if let Some(load) = os.load_average.filter(|l| l.iter().any(|v| *v != -1.0)) {
+    if let Some(load) = os.load_average.as_ref().filter(|l| l.iter().any(|v| *v != -1.0)) {
         b.start_object(Some("load_average"));
-        for (name, value) in [("1m", load[0]), ("5m", load[1]), ("15m", load[2])] {
+        for (name, value) in ["1m", "5m", "15m"].into_iter().zip(load.iter().copied()) {
             if value != -1.0 {
                 b.field_f64(name, value);
             }
@@ -642,6 +1076,36 @@ fn render_os(b: &mut XContentBuilder, os: &OsStats) {
     b.human_readable_bytes("free_in_bytes", "free", os.swap_free);
     b.human_readable_bytes("used_in_bytes", "used", used(os.swap_total, os.swap_free));
     b.end_object();
+    if let Some(c) = &os.cgroup {
+        // Cgroup.toXContent: the BigIntegers as numbers
+        b.start_object(Some("cgroup"));
+        b.start_object(Some("cpuacct"));
+        b.field_str("control_group", &c.cpuacct_control_group);
+        b.field_raw("usage_nanos", &c.cpuacct_usage_nanos);
+        b.end_object();
+        b.start_object(Some("cpu"));
+        b.field_str("control_group", &c.cpu_control_group);
+        b.field_i64("cfs_period_micros", c.cpu_cfs_period_micros);
+        b.field_i64("cfs_quota_micros", c.cpu_cfs_quota_micros);
+        b.start_object(Some("stat"));
+        b.field_raw("number_of_elapsed_periods", &c.cpu_stat.number_of_elapsed_periods);
+        b.field_raw("number_of_times_throttled", &c.cpu_stat.number_of_times_throttled);
+        b.field_raw("time_throttled_nanos", &c.cpu_stat.time_throttled_nanos);
+        b.end_object();
+        b.end_object();
+        if let Some(group) = &c.memory_control_group {
+            b.start_object(Some("memory"));
+            b.field_str("control_group", group);
+            if let Some(v) = &c.memory_limit_in_bytes {
+                b.field_str("limit_in_bytes", v);
+            }
+            if let Some(v) = &c.memory_usage_in_bytes {
+                b.field_str("usage_in_bytes", v);
+            }
+            b.end_object();
+        }
+        b.end_object();
+    }
     b.end_object();
 }
 
@@ -717,7 +1181,7 @@ fn size_histogram(b: &mut XContentBuilder, histogram: &[i64]) {
 /// AllCircuitBreakerStats.toXContent: each breaker's limit and estimate,
 /// in bytes and as a ByteSizeValue whatever `human` says
 /// (addBytesFieldsSafe), its overhead and trips.
-fn render_breakers(b: &mut XContentBuilder, breakers: &[es_index::breaker::BreakerStats]) {
+fn render_breakers(b: &mut XContentBuilder, breakers: &[BreakerStats]) {
     let bytes = |b: &mut XContentBuilder, raw: &str, human: &str, v: i64| {
         b.field_i64(raw, v);
         if v >= -1 {
@@ -728,7 +1192,7 @@ fn render_breakers(b: &mut XContentBuilder, breakers: &[es_index::breaker::Break
     };
     b.start_object(Some("breakers"));
     for s in breakers {
-        b.start_object(Some(s.name));
+        b.start_object(Some(&s.name));
         bytes(b, "limit_size_in_bytes", "limit_size", s.limit);
         bytes(b, "estimated_size_in_bytes", "estimated_size", s.estimated);
         b.field_f64("overhead", s.overhead);
@@ -738,16 +1202,16 @@ fn render_breakers(b: &mut XContentBuilder, breakers: &[es_index::breaker::Break
     b.end_object();
 }
 
-pub(crate) fn render_thread_pool(b: &mut XContentBuilder, pools: &[crate::thread_pool::PoolStats]) {
+pub(crate) fn render_thread_pool(b: &mut XContentBuilder, pools: &[ThreadPoolStats]) {
     b.start_object(Some("thread_pool"));
     for s in pools {
-        b.start_object(Some(s.name));
+        b.start_object(Some(&s.name));
         for (name, v) in [
-            ("threads", s.threads),
-            ("queue", s.queue),
-            ("active", s.active),
+            ("threads", i64::from(s.threads)),
+            ("queue", i64::from(s.queue)),
+            ("active", i64::from(s.active)),
             ("rejected", s.rejected),
-            ("largest", s.largest),
+            ("largest", i64::from(s.largest)),
             ("completed", s.completed),
         ] {
             if v != -1 {
@@ -759,28 +1223,32 @@ pub(crate) fn render_thread_pool(b: &mut XContentBuilder, pools: &[crate::thread
     b.end_object();
 }
 
-fn render_process(b: &mut XContentBuilder, p: &ProcessStats) {
+fn render_process(b: &mut XContentBuilder, p: &ProcessSection) {
     b.start_object(Some("process"));
     b.field_i64("timestamp", p.timestamp);
     b.field_i64("open_file_descriptors", p.open_file_descriptors);
     b.field_i64("max_file_descriptors", p.max_file_descriptors);
-    b.start_object(Some("cpu"));
-    b.field_i64("percent", i64::from(p.cpu_percent));
-    b.human_readable_time_millis("total_in_millis", "total", p.cpu_total_millis);
-    b.end_object();
-    b.start_object(Some("mem"));
-    b.human_readable_bytes("total_virtual_in_bytes", "total_virtual", p.total_virtual);
-    b.end_object();
+    if let Some((percent, total)) = p.cpu {
+        b.start_object(Some("cpu"));
+        b.field_i64("percent", i64::from(percent));
+        b.human_readable_time_millis("total_in_millis", "total", total);
+        b.end_object();
+    }
+    if let Some(total_virtual) = p.total_virtual {
+        b.start_object(Some("mem"));
+        b.human_readable_bytes("total_virtual_in_bytes", "total_virtual", total_virtual);
+        b.end_object();
+    }
     b.end_object();
 }
 
 /// FsInfo.Path.toXContent: the figures the probe knows, then the free
 /// space each watermark leaves (for the data paths, from the master's
 /// disk threshold settings).
-fn render_fs_path(b: &mut XContentBuilder, p: &FsDataPath, watermarks: Option<&DiskWatermarks>) {
+fn render_fs_path(b: &mut XContentBuilder, p: &FsPath, watermarks: Option<&DiskWatermarks>) {
     b.start_object(None);
-    if !p.path.is_empty() {
-        b.field_str("path", &p.path);
+    if let Some(path) = &p.path {
+        b.field_str("path", path);
     }
     if let Some(mount) = &p.mount {
         b.field_str("mount", mount);
@@ -822,8 +1290,8 @@ fn add_long(current: i64, other: i64) -> i64 {
 /// FsInfo.toXContent: the total over the distinct mounts, then each path
 /// (no io_stats: DIVERGENCES D-0034).
 /// FsInfo.getTotal
-fn fs_total(fs: &FsStats) -> FsDataPath {
-    let mut total = FsDataPath { path: String::new(), mount: None, fs_type: None, total: -1, free: -1, available: -1 };
+fn fs_total(fs: &FsSection) -> FsPath {
+    let mut total = FsPath { path: None, mount: None, fs_type: None, total: -1, free: -1, available: -1 };
     let mut seen_devices: Vec<&str> = Vec::new();
     for p in &fs.paths {
         if let Some(mount) = &p.mount {
@@ -846,12 +1314,12 @@ pub(crate) fn render_cluster_fs_total(b: &mut XContentBuilder, data_path: Option
     let total = if answers {
         fs_total(&fs_stats(data_path))
     } else {
-        FsDataPath { path: String::new(), mount: None, fs_type: None, total: -1, free: -1, available: -1 }
+        FsPath { path: None, mount: None, fs_type: None, total: -1, free: -1, available: -1 }
     };
     render_fs_path(b, &total, None);
 }
 
-fn render_fs(b: &mut XContentBuilder, fs: &FsStats, watermarks: &DiskWatermarks) {
+fn render_fs(b: &mut XContentBuilder, fs: &FsSection, watermarks: &DiskWatermarks) {
     let total = fs_total(fs);
     b.start_object(Some("fs"));
     b.field_i64("timestamp", fs.timestamp);
@@ -862,12 +1330,82 @@ fn render_fs(b: &mut XContentBuilder, fs: &FsStats, watermarks: &DiskWatermarks)
         render_fs_path(b, p, Some(watermarks));
     }
     b.end_array();
+    if let Some(io) = &fs.io_stats {
+        // IoStats.toXContent: nothing without devices
+        b.start_object(Some("io_stats"));
+        if !io.devices.is_empty() {
+            // DeviceStats: a figure is -1 without a previous sample
+            let delta = |current: i64, previous: i64| if previous == -1 { -1 } else { current - previous };
+            b.start_array("devices");
+            for d in &io.devices {
+                let c = &d.counters;
+                b.start_object(None);
+                b.field_str("device_name", &d.device_name);
+                let operations = if c[1] == -1 || c[3] == -1 { -1 } else { (c[0] - c[1]) + (c[2] - c[3]) };
+                b.field_i64("operations", operations);
+                b.field_i64("read_operations", delta(c[0], c[1]));
+                b.field_i64("write_operations", delta(c[2], c[3]));
+                b.field_i64("read_kilobytes", if c[5] == -1 { -1 } else { (c[4] - c[5]) / 2 });
+                b.field_i64("write_kilobytes", if c[7] == -1 { -1 } else { (c[6] - c[7]) / 2 });
+                b.field_i64("io_time_in_millis", delta(c[8], c[9]));
+                b.end_object();
+            }
+            b.end_array();
+            b.start_object(Some("total"));
+            b.field_i64("operations", io.total_operations);
+            b.field_i64("read_operations", io.total_read_operations);
+            b.field_i64("write_operations", io.total_write_operations);
+            b.field_i64("read_kilobytes", io.total_read_kilobytes);
+            b.field_i64("write_kilobytes", io.total_write_kilobytes);
+            b.field_i64("io_time_in_millis", io.total_io_time_millis);
+            b.end_object();
+        }
+        b.end_object();
+    }
     b.end_object();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_node_s_statistics_render_in_es_s_section_order() {
+        let bytes = include_bytes!("../../es-transport/testdata/node_stats_response.bin");
+        let a = NodeStatsAnswer::read(bytes, es_transport::version::TransportVersion::current()).unwrap();
+        let r = StatsRequest {
+            node_ids: vec!["_all".into()],
+            metrics: METRICS.iter().copied().collect(),
+            indices: CommonStatsFlags::from_flags(&[Flag::Docs]),
+            level: Level::Node,
+        };
+        let mut b = XContentBuilder::new(true);
+        b.start_object(None);
+        render_joined(&mut b, &a, &r, &DiskWatermarks::default());
+        b.end_object();
+        let out = b.into_string();
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let node = doc.as_object().unwrap().values().next().unwrap().as_object().unwrap();
+        let keys: Vec<&str> = node.keys().map(String::as_str).collect();
+        let sections: Vec<&str> = keys.iter().copied().skip_while(|k| *k != "indices").collect();
+        // the script cache comes with the script statistics; es3 is a data
+        // node: an entry in this master's allocations, with no shard
+        assert_eq!(
+            sections,
+            [
+                "indices", "os", "process", "jvm", "thread_pool", "fs", "transport", "http", "breakers", "script",
+                "discovery", "ingest", "adaptive_selection", "script_cache", "indexing_pressure", "repositories", "allocations"
+            ]
+        );
+        assert_eq!(node["name"], "es3");
+        assert_eq!(node["jvm"]["mem"]["heap_max_in_bytes"], 536870912);
+        assert_eq!(node["jvm"]["mem"]["heap_max"], "512mb");
+        let collectors: Vec<&String> = node["jvm"]["gc"]["collectors"].as_object().unwrap().keys().collect();
+        assert_eq!(collectors, ["young", "G1 Concurrent GC", "old"]);
+        // this master's watermarks on every data path
+        assert!(node["fs"]["data"][0].get("low_watermark_free_space_in_bytes").is_some());
+        assert_eq!(node["allocations"]["shards"], 0);
+    }
 
     #[test]
     fn watermarks_follow_the_headroom_on_large_disks() {

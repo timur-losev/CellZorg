@@ -1217,7 +1217,7 @@ fn hash_ordered(fields: &[search::DocumentField], local: bool) -> Vec<&search::D
 /// newMapWithExpectedSize(n), or putAll of n keys into an empty HashMap):
 /// a table of the power of two at or above n / 0.75 + 1, a bucket's keys
 /// in insertion order.
-fn sized_map_order(keys: &[&str]) -> Vec<usize> {
+pub(crate) fn sized_map_order(keys: &[&str]) -> Vec<usize> {
     let n = keys.len();
     let capacity = if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize };
     let table = capacity.max(1).next_power_of_two();

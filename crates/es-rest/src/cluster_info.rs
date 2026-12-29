@@ -137,7 +137,7 @@ pub fn cluster_info(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
             "ingest" => render_ingest(&mut b, &pipeline_ids(node)),
             // ThreadPoolStats.merge sorts the pools by name, as the node's
             // statistics already are
-            "thread_pool" => crate::nodes_stats::render_thread_pool(&mut b, &node.thread_pools.stats()),
+            "thread_pool" => crate::nodes_stats::render_thread_pool(&mut b, &crate::nodes_stats::wire_pools(&node.thread_pools.stats())),
             _ => render_script(&mut b),
         }
     }

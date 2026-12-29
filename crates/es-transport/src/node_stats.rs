@@ -9,7 +9,6 @@
 //     (StreamInput constructor)
 //   action/admin/indices/stats/CommonStatsFlags.java (StreamInput
 //     constructor, writeTo, Flag)
-//   action/admin/cluster/node/stats/NodeStats.java (writeTo)
 //   indices/NodeIndicesStats.java (writeTo)
 //   action/admin/indices/stats/CommonStats.java (writeTo)
 //   index/shard/DocsStats.java, index/store/StoreStats.java,
@@ -26,15 +25,12 @@
 //   index/shard/DenseVectorStats.java, index/shard/SparseVectorStats.java,
 //   index/codec/vectors/diskbbq/SegmentCalibrationParameters.java,
 //   index/codec/vectors/diskbbq/QuantEncoding.java (writeTo)
-//   monitor/os/OsStats.java, monitor/process/ProcessStats.java,
-//   monitor/fs/FsInfo.java, script/ScriptStats.java,
-//   script/TimeSeries.java, threadpool/ThreadPoolStats.java,
-//   indices/breaker/AllCircuitBreakerStats.java,
-//   indices/breaker/CircuitBreakerStats.java (writeTo)
-//   cluster/metadata/ProjectId.java (writeTo)
+//   monitor/fs/FsInfo.java (Path), threadpool/ThreadPoolStats.java
+//   (Stats), indices/breaker/CircuitBreakerStats.java
 //
 // The node level nodes stats request a node sends every node of the
-// cluster, and this node's statistics in their wire form.
+// cluster, CommonStats in its wire form and the small sections the
+// node's answer (node_stats_answer.rs) shares with them.
 
 use std::collections::BTreeSet;
 
@@ -44,7 +40,6 @@ use es_index::stats::{
     SegmentCalibrationParameters, SegmentsStats,
 };
 
-use crate::discovery::DiscoveryNode;
 use crate::version::TransportVersion;
 
 /// TransportNodesStatsAction.TYPE, and its node level action
@@ -383,31 +378,6 @@ pub fn write_common_stats(out: &mut StreamOut, s: &CommonStats, version: Transpo
     write_optional(out, s.sparse_vector_stats.as_ref(), |out, sv| out.write_vlong(sv.value_count));
 }
 
-/// OsStats, without a cgroup
-#[derive(Debug, Clone, PartialEq)]
-pub struct OsStats {
-    pub timestamp: i64,
-    pub cpu_percent: i16,
-    pub load_average: Option<[f64; 3]>,
-    pub available_processors: i32,
-    pub mem_total: i64,
-    pub mem_adjusted_total: i64,
-    pub mem_free: i64,
-    pub swap_total: i64,
-    pub swap_free: i64,
-}
-
-/// ProcessStats
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcessStats {
-    pub timestamp: i64,
-    pub open_file_descriptors: i64,
-    pub max_file_descriptors: i64,
-    pub cpu_percent: i16,
-    pub cpu_total_millis: i64,
-    pub total_virtual: i64,
-}
-
 /// FsInfo.Path
 #[derive(Debug, Clone, PartialEq)]
 pub struct FsPath {
@@ -417,13 +387,6 @@ pub struct FsPath {
     pub total: i64,
     pub free: i64,
     pub available: i64,
-}
-
-/// FsInfo, without IO statistics
-#[derive(Debug, Clone, PartialEq)]
-pub struct FsStats {
-    pub timestamp: i64,
-    pub paths: Vec<FsPath>,
 }
 
 /// ThreadPoolStats.Stats
@@ -446,155 +409,6 @@ pub struct BreakerStats {
     pub estimated: i64,
     pub overhead: f64,
     pub tripped: i64,
-}
-
-/// NodeIndicesStats: the node's totals and the index level statistics.
-/// The statistics by shard go out empty: a request including them is
-/// refused before (the shard statistics' wire form is not written here
-/// yet).
-pub struct IndicesStats<'a> {
-    pub stats: &'a CommonStats,
-    /// (name, uuid, statistics)
-    pub by_index: &'a [(String, String, CommonStats)],
-    /// every index with a copy here (name, uuid), all of the default
-    /// project
-    pub indices: &'a [(String, String)],
-}
-
-/// NodeStats, the sections not asked for None. The JVM, transport, HTTP,
-/// discovery, ingest, adaptive selection, indexing pressure, repositories
-/// and allocation sections are not sent.
-pub struct NodeStats<'a> {
-    pub node: &'a DiscoveryNode,
-    pub timestamp: i64,
-    pub indices: Option<IndicesStats<'a>>,
-    pub os: Option<OsStats>,
-    pub process: Option<ProcessStats>,
-    pub thread_pool: Option<Vec<ThreadPoolStats>>,
-    pub fs: Option<FsStats>,
-    pub breakers: Option<Vec<BreakerStats>>,
-    /// ScriptStats: this node compiles no script, all zero
-    pub script: bool,
-}
-
-impl NodeStats<'_> {
-    /// NodeStats.writeTo
-    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
-        self.node.write_to(out);
-        out.write_vlong(self.timestamp);
-        write_optional(out, self.indices.as_ref(), |out, i| {
-            write_common_stats(out, i.stats, version);
-            // statsByShard
-            out.write_vint(0);
-            out.write_vint(i.by_index.len() as i32);
-            for (name, uuid, stats) in i.by_index {
-                out.write_string(name);
-                out.write_string(uuid);
-                write_common_stats(out, stats, version);
-            }
-            if supports(version, "nodes_stats_supports_multi_project") {
-                out.write_vint(i.indices.len() as i32);
-                for (name, uuid) in i.indices {
-                    out.write_string(name);
-                    out.write_string(uuid);
-                    out.write_string("default");
-                }
-            }
-        });
-        write_optional(out, self.os.as_ref(), |out, os| {
-            out.write_vlong(os.timestamp);
-            out.write_short(os.cpu_percent);
-            match &os.load_average {
-                Some(load) => {
-                    out.write_bool(true);
-                    out.write_vint(3);
-                    for v in load {
-                        out.write_double(*v);
-                    }
-                }
-                None => out.write_bool(false),
-            }
-            if supports(version, "available_processors_in_os_stats") {
-                out.write_int(os.available_processors);
-            }
-            out.write_long(os.mem_total);
-            out.write_long(os.mem_adjusted_total);
-            out.write_long(os.mem_free);
-            out.write_long(os.swap_total);
-            out.write_long(os.swap_free);
-            // no cgroup
-            out.write_bool(false);
-        });
-        write_optional(out, self.process.as_ref(), |out, p| {
-            out.write_vlong(p.timestamp);
-            out.write_long(p.open_file_descriptors);
-            out.write_long(p.max_file_descriptors);
-            out.write_bool(true);
-            out.write_short(p.cpu_percent);
-            out.write_long(p.cpu_total_millis);
-            out.write_bool(true);
-            out.write_long(p.total_virtual);
-        });
-        // JvmStats
-        out.write_bool(false);
-        write_optional(out, self.thread_pool.as_ref(), |out, pools| {
-            out.write_vint(pools.len() as i32);
-            for p in pools {
-                out.write_string(&p.name);
-                out.write_int(p.threads);
-                out.write_int(p.queue);
-                out.write_int(p.active);
-                out.write_long(p.rejected);
-                out.write_int(p.largest);
-                out.write_long(p.completed);
-            }
-        });
-        write_optional(out, self.fs.as_ref(), |out, fs| {
-            out.write_vlong(fs.timestamp);
-            // no IO statistics
-            out.write_bool(false);
-            out.write_vint(fs.paths.len() as i32);
-            for p in &fs.paths {
-                out.write_optional_string(p.path.as_deref());
-                out.write_optional_string(p.mount.as_deref());
-                out.write_optional_string(p.fs_type.as_deref());
-                out.write_long(p.total);
-                out.write_long(p.free);
-                out.write_long(p.available);
-            }
-        });
-        // TransportStats, HttpStats
-        out.write_bool(false);
-        out.write_bool(false);
-        write_optional(out, self.breakers.as_ref(), |out, breakers| {
-            out.write_vint(breakers.len() as i32);
-            for b in breakers {
-                out.write_long(b.limit);
-                out.write_long(b.estimated);
-                out.write_double(b.overhead);
-                out.write_long(b.tripped);
-                out.write_string(&b.name);
-            }
-        });
-        if self.script {
-            out.write_bool(true);
-            // the compilations and cache evictions histories (TimeSeries:
-            // five, fifteen minutes, a day, the total), the compilation
-            // limit triggered, no context
-            for _ in 0..8 {
-                out.write_vlong(0);
-            }
-            out.write_vlong(0);
-            out.write_vint(0);
-        } else {
-            out.write_bool(false);
-        }
-        // DiscoveryStats, IngestStats, AdaptiveSelectionStats,
-        // IndexingPressureStats, RepositoriesStats, NodeAllocationStats
-        for _ in 0..6 {
-            out.write_bool(false);
-        }
-    }
 }
 
 #[cfg(test)]
