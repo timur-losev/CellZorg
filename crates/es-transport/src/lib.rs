@@ -26,6 +26,7 @@ pub mod indices_aliases;
 pub mod master_node;
 pub mod metadata;
 pub mod node_info;
+pub mod node_stats;
 pub mod open_close;
 pub mod put_mapping;
 pub mod remote;

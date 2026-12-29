@@ -321,6 +321,125 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories, thread_pool, breakers })
 }
 
+/// TransportNodesStatsAction.nodeOperation (NodeService.stats) for the
+/// node level request of a node that joined this one: the statistics
+/// GET /_nodes/stats gathers, in their wire form
+pub fn transport_handler(node: std::sync::Arc<Node>, local: es_transport::discovery::DiscoveryNode) -> es_transport::server::RequestHandler {
+    std::sync::Arc::new(move |body: &[u8], version| {
+        let request = es_transport::node_stats::NodeStatsRequest::read(body)
+            .map_err(|e| es_transport::exception::WireException::illegal_state(e.0))?;
+        wire_node_stats(&node, &local, &request, version).map_err(|e| es_transport::exception::from_es_exception(&e))
+    })
+}
+
+fn wire_node_stats(
+    node: &Node,
+    local: &es_transport::discovery::DiscoveryNode,
+    r: &es_transport::node_stats::NodeStatsRequest,
+    version: es_transport::version::TransportVersion,
+) -> Result<Vec<u8>, EsException> {
+    use es_transport::node_stats as wire;
+    let wants = |m: &str| r.metrics.contains(&m);
+    let timestamp = now_millis();
+    let indices = if r.flags.any_set() {
+        if r.include_shards_stats {
+            return Err(EsException::not_supported(
+                "node statistics by index or shard (level=indices or level=shards) over the transport protocol are not supported yet",
+            ));
+        }
+        Some(node.indices_service()?.node_indices_stats(&r.flags)?)
+    } else {
+        None
+    };
+    let copies: Vec<(String, String)> =
+        indices.iter().flat_map(|i| i.by_shard.iter().map(|s| (s.name.clone(), s.uuid.clone()))).collect();
+    let os = wants("os").then(|| {
+        let o = os_stats();
+        wire::OsStats {
+            timestamp: o.timestamp,
+            cpu_percent: o.cpu_percent,
+            load_average: o.load_average,
+            available_processors: o.available_processors,
+            mem_total: o.mem_total,
+            mem_adjusted_total: o.mem_adjusted_total,
+            mem_free: o.mem_free,
+            swap_total: o.swap_total,
+            swap_free: o.swap_free,
+        }
+    });
+    let process = wants("process").then(|| {
+        let p = process_stats();
+        wire::ProcessStats {
+            timestamp: p.timestamp,
+            open_file_descriptors: p.open_file_descriptors,
+            max_file_descriptors: p.max_file_descriptors,
+            cpu_percent: p.cpu_percent,
+            cpu_total_millis: p.cpu_total_millis,
+            total_virtual: p.total_virtual,
+        }
+    });
+    let thread_pool = wants("thread_pool").then(|| {
+        node.thread_pools
+            .stats()
+            .iter()
+            .map(|p| wire::ThreadPoolStats {
+                name: p.name.to_string(),
+                threads: p.threads as i32,
+                queue: p.queue as i32,
+                active: p.active as i32,
+                rejected: p.rejected,
+                largest: p.largest as i32,
+                completed: p.completed,
+            })
+            .collect()
+    });
+    let fs = wants("fs").then(|| {
+        let f = fs_stats(node.indices_service().ok().map(|i| i.data_path()));
+        wire::FsStats {
+            timestamp: f.timestamp,
+            paths: f
+                .paths
+                .iter()
+                .map(|p| wire::FsPath {
+                    path: Some(p.path.clone()),
+                    mount: p.mount.clone(),
+                    fs_type: p.fs_type.clone(),
+                    total: p.total,
+                    free: p.free,
+                    available: p.available,
+                })
+                .collect(),
+        }
+    });
+    let breakers = wants("breaker").then(|| {
+        es_index::breaker::service()
+            .stats()
+            .iter()
+            .map(|b| wire::BreakerStats {
+                name: b.name.to_string(),
+                limit: b.limit,
+                estimated: b.estimated,
+                overhead: b.overhead,
+                tripped: b.tripped,
+            })
+            .collect()
+    });
+    let stats = wire::NodeStats {
+        node: local,
+        timestamp,
+        indices: indices.as_ref().map(|i| wire::IndicesStats { stats: &i.stats, by_index: &i.by_index, indices: &copies }),
+        os,
+        process,
+        thread_pool,
+        fs,
+        breakers,
+        script: wants("script"),
+    };
+    let mut out = es_codec::stream::StreamOut::new();
+    stats.write(&mut out, version);
+    Ok(out.into_bytes())
+}
+
 /// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]
 pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let r = parse_request(req)?;

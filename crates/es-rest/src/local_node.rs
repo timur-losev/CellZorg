@@ -193,6 +193,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::open_close::CLOSE_ACTION_NAME, crate::master_actions::close_index_handler(node.clone())),
             (es_transport::allocation_stats::ACTION_NAME, crate::master_actions::allocation_stats_handler(node.clone())),
             (es_transport::node_info::NODE_ACTION_NAME, crate::nodes_info::transport_handler(node.clone(), discovery.clone())),
+            (es_transport::node_stats::NODE_ACTION_NAME, crate::nodes_stats::transport_handler(node.clone(), discovery.clone())),
         ],
     }
 }
