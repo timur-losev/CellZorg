@@ -210,10 +210,11 @@ pub fn health(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         let h = crate::health::cluster_health_summary(node);
         let mut t = health_table(req);
         t.start_row();
+        let (nodes, data_nodes) = crate::coordinator::node_counts(node);
         t.add_cell(node.settings.cluster_name.as_str());
         t.add_cell(h.status);
-        t.add_cell(1);
-        t.add_cell(1);
+        t.add_cell(nodes as i32);
+        t.add_cell(data_nodes as i32);
         t.add_cell(h.active_shards as i32);
         t.add_cell(h.active_primary_shards as i32);
         t.add_cell(0);

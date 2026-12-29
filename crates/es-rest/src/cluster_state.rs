@@ -190,15 +190,43 @@ pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
         fields.push(format!(r#""blocks":{}"#, blocks_xcontent(&project)));
     }
     if metrics.contains(&Metric::Nodes) {
-        fields.push(format!(r#""nodes":{{{}}}"#, node.local.to_xcontent()));
-        // CompatibilityVersions.toXContent: no system index mappings here
-        fields.push(format!(
-            r#""nodes_versions":[{{"node_id":{},"transport_version":{},"mappings_versions":{{}}}}]"#,
+        // this node, then the nodes that joined it
+        let joined = node.coordinator.get().map(|c| c.nodes_part().nodes_after_local()).unwrap_or_default();
+        let mut nodes = vec![node.local.to_xcontent()];
+        nodes.extend(joined.iter().map(|(n, _, _)| discovery_node_xcontent(n)));
+        fields.push(format!(r#""nodes":{{{}}}"#, nodes.join(",")));
+        // CompatibilityVersions.toXContent: this node has no system index
+        // mappings versions
+        let mut versions = vec![format!(
+            r#"{{"node_id":{},"transport_version":{},"mappings_versions":{{}}}}"#,
             string(&node.local.id),
             string(TRANSPORT_VERSION)
-        ));
-        // ClusterFeatures.toXContentChunked
-        fields.push(format!(r#""nodes_features":[{{"node_id":{},"features":[]}}]"#, string(&node.local.id)));
+        )];
+        for (n, v, _) in &joined {
+            let mappings: Vec<String> =
+                v.system_index_mappings.iter().map(|(name, version, hash)| format!(r#"{}:{{"version":{version},"hash":{hash}}}"#, string(name))).collect();
+            versions.push(format!(
+                r#"{{"node_id":{},"transport_version":{},"mappings_versions":{{{}}}}}"#,
+                string(&n.id),
+                string(&v.transport_version.to_string()),
+                mappings.join(",")
+            ));
+        }
+        fields.push(format!(r#""nodes_versions":[{}]"#, versions.join(",")));
+        // ClusterFeatures.toXContentChunked: by node id, each node's
+        // features sorted
+        let mut features: Vec<(String, Vec<String>)> = vec![(node.local.id.clone(), Vec::new())];
+        features.extend(joined.iter().map(|(n, _, f)| (n.id.clone(), f.clone())));
+        features.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+        let features: Vec<String> = features
+            .into_iter()
+            .map(|(id, mut f)| {
+                f.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                let f: Vec<String> = f.iter().map(|x| string(x)).collect();
+                format!(r#"{{"node_id":{},"features":[{}]}}"#, string(&id), f.join(","))
+            })
+            .collect();
+        fields.push(format!(r#""nodes_features":[{}]"#, features.join(",")));
     }
     if metrics.contains(&Metric::Metadata) {
         fields.push(format!(r#""metadata":{}"#, metadata_xcontent(node, &view, &project, filtered.as_deref(), flat, req.human())?));
@@ -221,6 +249,25 @@ pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     }
     // Metric::Customs: this node's cluster state has no customs
     Ok(Response::json(200, format!("{{{}}}", fields.join(","))))
+}
+
+/// DiscoveryNode.toXContent of a node that joined this one
+fn discovery_node_xcontent(n: &es_transport::discovery::DiscoveryNode) -> String {
+    let attributes: Vec<String> = n.attributes.iter().map(|(k, v)| format!("{}:{}", string(k), string(v))).collect();
+    let roles: Vec<String> = n.roles.iter().map(|r| string(r)).collect();
+    format!(
+        r#"{}:{{"name":{},"ephemeral_id":{},"transport_address":{},"external_id":{},"attributes":{{{}}},"roles":[{}],"version":{},"min_index_version":{},"max_index_version":{}}}"#,
+        string(&n.id),
+        string(&n.name),
+        string(&n.ephemeral_id),
+        string(&n.address.describe()),
+        string(&n.external_id),
+        attributes.join(","),
+        roles.join(","),
+        string(&es_transport::discovery::version_string(n.version)),
+        n.min_index_version,
+        n.max_index_version,
+    )
 }
 
 /// ClusterBlock.toXContent
@@ -733,6 +780,29 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
 /// version and the requested indices, or with metadata not asked for the
 /// cluster UUID and coordination metadata only), the routing table of the
 /// requested indices or of all, and every block.
+/// IndicesOptions as a transport request carries them; the views,
+/// datasets and cross-project modes are refused.
+pub(crate) fn indices_options_from_wire(o: &es_transport::search::IndicesOptions) -> Result<IndicesOptions, EsException> {
+    if o.resolve_views || o.resolve_datasets || o.resolve_cross_project {
+        return Err(EsException::not_supported(
+            "the views, datasets and cross-project modes of indices options over the transport protocol are not supported yet",
+        ));
+    }
+    Ok(IndicesOptions {
+        ignore_unavailable: o.ignore_unavailable,
+        match_open: o.match_open,
+        match_closed: o.match_closed,
+        include_hidden: o.include_hidden,
+        allow_no_indices: o.allow_no_indices,
+        allow_alias_to_multiple_indices: o.allow_alias_to_multiple_indices,
+        allow_closed_indices: o.allow_closed_indices,
+        allow_selectors: o.allow_selectors,
+        include_failure_indices: o.include_failure_indices,
+        ignore_throttled: o.ignore_throttled,
+        ignore_aliases: o.ignore_aliases,
+    })
+}
+
 pub(crate) fn transport_parts(
     node: &Node,
     request: &es_transport::cluster_state::RemoteClusterStateRequest,
@@ -747,25 +817,7 @@ pub(crate) fn transport_parts(
     if !(request.metadata || request.routing_table || request.blocks) {
         return Ok(parts);
     }
-    let o = &request.indices_options;
-    if o.resolve_views || o.resolve_datasets || o.resolve_cross_project {
-        return Err(EsException::not_supported(
-            "the views, datasets and cross-project modes of indices options over the transport protocol are not supported yet",
-        ));
-    }
-    let options = IndicesOptions {
-        ignore_unavailable: o.ignore_unavailable,
-        match_open: o.match_open,
-        match_closed: o.match_closed,
-        include_hidden: o.include_hidden,
-        allow_no_indices: o.allow_no_indices,
-        allow_alias_to_multiple_indices: o.allow_alias_to_multiple_indices,
-        allow_closed_indices: o.allow_closed_indices,
-        allow_selectors: o.allow_selectors,
-        include_failure_indices: o.include_failure_indices,
-        ignore_throttled: o.ignore_throttled,
-        ignore_aliases: o.ignore_aliases,
-    };
+    let options = indices_options_from_wire(&request.indices_options)?;
     let svc = node.indices_service()?;
     let view = svc.state_view();
     let project = Project::from_node(node)?;

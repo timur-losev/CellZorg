@@ -9,6 +9,7 @@
 
 pub mod blocks;
 pub mod client;
+pub mod cluster_health;
 pub mod cluster_state;
 pub mod coordination;
 pub mod data_stream_metadata;

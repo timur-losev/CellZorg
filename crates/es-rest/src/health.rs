@@ -12,10 +12,14 @@
 //   action/admin/cluster/stats/ClusterStatsLevel.java (of)
 //   action/support/ActiveShardCount.java (enoughShardsActive)
 //   action/support/IndicesOptions.java (lenientExpandHidden, strictExpand)
+//   action/support/master/TransportMasterNodeAction.java (the elected
+//     master runs the action a node of the cluster forwards)
 //
-// `GET /_cluster/health[/{index}]` on a single-node cluster: every primary
-// of an index of the cluster state is on this node and active (indices
-// served read-only too), every replica is unassigned. An index is green
+// `GET /_cluster/health[/{index}]`, and the action as the elected master
+// answers it for a node that joined it: every primary of an index of the
+// cluster state is on this node and active (indices served read-only
+// too), every replica is unassigned (the nodes that joined hold no
+// shards). An index is green
 // with no replicas and yellow with any; nothing relocates, initializes or
 // waits in the master's queue.
 //
@@ -347,9 +351,9 @@ fn parse_int(s: &str) -> Result<i64, EsException> {
     java_parse_long(s).filter(|v| i32::try_from(*v).is_ok()).ok_or_else(|| number_format(s))
 }
 
-/// prepareResponse's wait_for_nodes check against this one-node cluster.
-fn nodes_condition(expr: &str) -> Result<bool, EsException> {
-    let nodes = 1i64;
+/// prepareResponse's wait_for_nodes check against the cluster's nodes.
+fn nodes_condition(expr: &str, nodes: usize) -> Result<bool, EsException> {
+    let nodes = nodes as i64;
     let inner = |s: &str, prefix: usize| parse_int(&s[prefix..s.len() - 1]);
     Ok(if let Some(n) = expr.strip_prefix(">=") {
         nodes >= parse_int(n)?
@@ -395,7 +399,7 @@ fn evaluate(node: &Node, r: &HealthRequest) -> Result<(StateHealth, Status, usiz
             status = Status::Red;
         }
     }
-    if !r.wait_for_nodes.is_empty() && nodes_condition(&r.wait_for_nodes)? {
+    if !r.wait_for_nodes.is_empty() && nodes_condition(&r.wait_for_nodes, crate::coordinator::node_counts(node).0)? {
         ready += 1;
     }
     Ok((health, status, ready))
@@ -435,9 +439,10 @@ fn format_one_decimal(v: f64) -> String {
 
 fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealth, status: Status, timed_out: bool) -> String {
     let human = req.human();
+    let (nodes, data_nodes) = crate::coordinator::node_counts(node);
     let mut s = format!(
         concat!(
-            r#"{{"cluster_name":{},"status":"{}","timed_out":{},"number_of_nodes":1,"number_of_data_nodes":1,"#,
+            r#"{{"cluster_name":{},"status":"{}","timed_out":{},"number_of_nodes":{},"number_of_data_nodes":{},"#,
             r#""active_primary_shards":{},"active_shards":{},"relocating_shards":0,"initializing_shards":0,"#,
             r#""unassigned_shards":{},"unassigned_primary_shards":{},"delayed_unassigned_shards":0,"#,
             r#""number_of_pending_tasks":0,"number_of_in_flight_fetch":0,"#
@@ -445,6 +450,8 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
         string(&node.settings.cluster_name),
         status.name(),
         timed_out,
+        nodes,
+        data_nodes,
         health.active_primary_shards,
         health.active_shards,
         health.unassigned_shards,
@@ -525,15 +532,19 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
 pub fn cluster_health(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let r = from_request(req)?;
     req.finish_prepare()?;
-    let waits = wait_count(&r);
-    let respond = |health: &StateHealth, status: Status, timed_out: bool| {
-        let body = render(node, req, &r, health, status, timed_out);
-        // ClusterHealthResponse.status: 408 when timed out
-        Response::json(if timed_out { 408 } else { 200 }, body)
-    };
-    let (health, status, ready) = evaluate(node, &r)?;
+    let (health, status, timed_out) = execute_health(node, &r)?;
+    let body = render(node, req, &r, &health, status, timed_out);
+    // ClusterHealthResponse.status: 408 when timed out
+    Ok(Response::json(if timed_out { 408 } else { 200 }, body))
+}
+
+/// executeHealth: the health once every wait condition holds or the
+/// timeout passes (whether it did)
+fn execute_health(node: &Node, r: &HealthRequest) -> Result<(StateHealth, Status, bool), EsException> {
+    let waits = wait_count(r);
+    let (health, status, ready) = evaluate(node, r)?;
     if r.timeout_ms == 0 || ready == waits {
-        return Ok(respond(&health, status, ready != waits));
+        return Ok((health, status, ready != waits));
     }
     // a negative timeout waits without a deadline
     let deadline = (r.timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(r.timeout_ms as u64));
@@ -541,18 +552,115 @@ pub fn cluster_health(node: &Node, req: &RestRequest) -> Result<Response, EsExce
         let now = Instant::now();
         if let Some(d) = deadline {
             if now >= d {
-                let (health, status, _) = evaluate(node, &r)?;
-                return Ok(respond(&health, status, true));
+                let (health, status, _) = evaluate(node, r)?;
+                return Ok((health, status, true));
             }
             std::thread::sleep(POLL_INTERVAL.min(d - now));
         } else {
             std::thread::sleep(POLL_INTERVAL);
         }
-        let (health, status, ready) = evaluate(node, &r)?;
+        let (health, status, ready) = evaluate(node, r)?;
         if ready == waits {
-            return Ok(respond(&health, status, false));
+            return Ok((health, status, false));
         }
     }
+}
+
+/// TimeValue.millis()
+fn millis(t: &es_index::rollover::TimeValue) -> i64 {
+    (t.duration as i128 * t.nanos_per_unit / 1_000_000) as i64
+}
+
+fn status_of(value: u8) -> Result<Status, EsException> {
+    match value {
+        0 => Ok(Status::Green),
+        1 => Ok(Status::Yellow),
+        2 => Ok(Status::Red),
+        v => Err(EsException::illegal_argument(format!("No cluster health status for value [{v}]"))),
+    }
+}
+
+/// The action as the elected master runs it for a node of the cluster:
+/// the forwarded ClusterHealthRequest, answered with the
+/// ClusterHealthResponse (every index's and shard's health; the node that
+/// asked renders the level)
+pub fn transport_handler(node: std::sync::Arc<Node>) -> es_transport::server::RequestHandler {
+    use es_transport::cluster_health::{ClusterHealthRequest, ClusterHealthResponse, IndexHealth, ShardHealth};
+    use es_transport::exception::{from_es_exception, WireException};
+    std::sync::Arc::new(move |body: &[u8], version| {
+        let request = ClusterHealthRequest::read(body, version).map_err(|e| WireException::illegal_state(e.0))?;
+        let wire = |e: EsException| from_es_exception(&e);
+        let r = HealthRequest {
+            indices: request.indices.clone(),
+            options: crate::cluster_state::indices_options_from_wire(&request.indices_options).map_err(wire)?,
+            timeout_ms: millis(&request.timeout),
+            wait_for_status: request.wait_for_status.map(status_of).transpose().map_err(wire)?,
+            wait_for_no_relocating_shards: request.wait_for_no_relocating_shards,
+            wait_for_no_initializing_shards: request.wait_for_no_initializing_shards,
+            // ActiveShardCount: NONE (or DEFAULT, which the request never
+            // carries) waits for nothing
+            wait_for_active_shards: match request.wait_for_active_shards {
+                0 | -2 => None,
+                n => Some(n),
+            },
+            wait_for_nodes: request.wait_for_nodes.clone(),
+            level: Level::Shards,
+        };
+        let (health, status, timed_out) = execute_health(&node, &r).map_err(wire)?;
+        let (nodes, data_nodes) = crate::coordinator::node_counts(&node);
+        let n = |v: u64| v as i32;
+        let response = ClusterHealthResponse {
+            cluster_name: node.settings.cluster_name.clone(),
+            status: status as u8,
+            active_primary_shards: n(health.active_primary_shards),
+            active_shards: n(health.active_shards),
+            relocating_shards: 0,
+            initializing_shards: 0,
+            unassigned_shards: n(health.unassigned_shards),
+            number_of_nodes: nodes as i32,
+            number_of_data_nodes: data_nodes as i32,
+            state_status: health.status as u8,
+            indices: health
+                .indices
+                .iter()
+                .map(|i| IndexHealth {
+                    index: i.name.clone(),
+                    number_of_shards: i.shards as i32,
+                    number_of_replicas: i.replicas as i32,
+                    active_primary_shards: n(i.active_primaries()),
+                    active_shards: n(i.active_primaries()),
+                    relocating_shards: 0,
+                    initializing_shards: 0,
+                    unassigned_shards: n(i.unassigned()),
+                    status: i.status() as u8,
+                    shards: (0..i.shards)
+                        .map(|shard| ShardHealth {
+                            shard_id: shard as i32,
+                            status: i.shard_status(shard) as u8,
+                            active_shards: i32::from(i.primary_active(shard)),
+                            relocating_shards: 0,
+                            initializing_shards: 0,
+                            unassigned_shards: (i.replicas + u32::from(!i.primary_active(shard))) as i32,
+                            primary_active: i.primary_active(shard),
+                            unassigned_primary_shards: i32::from(!i.primary_active(shard)),
+                        })
+                        .collect(),
+                    unassigned_primary_shards: i.unassigned_primaries.len() as i32,
+                })
+                .collect(),
+            active_shards_percent: health.active_shards_percent,
+            unassigned_primary_shards: n(health.unassigned_primary_shards),
+            number_of_pending_tasks: 0,
+            timed_out,
+            number_of_in_flight_fetch: 0,
+            delayed_unassigned_shards: 0,
+            // MasterService.getMaxTaskWaitTime with no task waiting
+            task_max_waiting_time: es_index::rollover::TimeValue { duration: 0, nanos_per_unit: 1_000_000 },
+        };
+        let mut out = es_codec::stream::StreamOut::new();
+        response.write(&mut out);
+        Ok(out.into_bytes())
+    })
 }
 
 #[cfg(test)]
@@ -570,10 +678,10 @@ mod tests {
 
     #[test]
     fn node_conditions_follow_prepare_response() {
-        assert!(nodes_condition("1").unwrap());
-        assert!(!nodes_condition("2").unwrap());
-        assert!(nodes_condition(">=1").unwrap() && nodes_condition("ge(1)").unwrap());
-        assert!(!nodes_condition(">1").unwrap() && nodes_condition("lt(2)").unwrap());
-        assert_eq!(nodes_condition("x").unwrap_err().reason, "For input string: \"x\"");
+        assert!(nodes_condition("1", 1).unwrap());
+        assert!(!nodes_condition("2", 1).unwrap() && nodes_condition("2", 2).unwrap());
+        assert!(nodes_condition(">=1", 1).unwrap() && nodes_condition("ge(1)", 1).unwrap());
+        assert!(!nodes_condition(">1", 1).unwrap() && nodes_condition("lt(2)", 1).unwrap());
+        assert_eq!(nodes_condition("x", 1).unwrap_err().reason, "For input string: \"x\"");
     }
 }

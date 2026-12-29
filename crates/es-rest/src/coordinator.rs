@@ -95,6 +95,20 @@ pub struct NodesPart {
     pub node_left_generation: i64,
 }
 
+impl NodesPart {
+    /// The nodes after this one (those that joined it), each with its
+    /// compatibility versions and features.
+    pub fn nodes_after_local(self) -> Vec<(DiscoveryNode, CompatibilityVersions, Vec<String>)> {
+        self.nodes
+            .into_iter()
+            .zip(self.versions)
+            .zip(self.features)
+            .skip(1)
+            .map(|((n, (_, v)), (_, f))| (n, v, f))
+            .collect()
+    }
+}
+
 /// The cluster coordination of the elected master.
 pub struct Coordinator {
     node: Weak<Node>,
@@ -601,6 +615,18 @@ fn check_join(part: &NodesPart, request: &JoinRequest) -> Result<(), WireExcepti
         return Err(WireException::illegal_argument(message));
     }
     Ok(())
+}
+
+/// How many nodes the cluster has, and how many of them can hold data:
+/// this node and the nodes that joined it.
+pub fn node_counts(node: &Node) -> (usize, usize) {
+    match node.coordinator.get() {
+        Some(c) => {
+            let part = c.nodes_part();
+            (part.nodes.len(), part.nodes.iter().filter(|n| n.can_contain_data()).count())
+        }
+        None => (1, 1),
+    }
 }
 
 /// DiscoveryNodes.Builder.validateAdd against the cluster's nodes
