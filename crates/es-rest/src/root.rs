@@ -34,7 +34,7 @@ pub(crate) const MIN_INDEX_COMPAT_VERSION: &str = "8.0.0";
 /// Build.Type.UNKNOWN
 pub(crate) const BUILD_TYPE: &str = "unknown";
 pub(crate) const BUILD_HASH: &str = env!("CZ_BUILD_HASH");
-const BUILD_DATE: &str = env!("CZ_BUILD_DATE");
+pub(crate) const BUILD_DATE: &str = env!("CZ_BUILD_DATE");
 /// Metadata.UNKNOWN_CLUSTER_UUID
 const UNKNOWN_CLUSTER_UUID: &str = "_na_";
 

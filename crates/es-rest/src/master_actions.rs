@@ -17,6 +17,11 @@
 //     (masterOperation; the origin exempting system indices)
 //   action/admin/indices/alias/TransportIndicesAliasesAction.java
 //     (masterOperation; the origin exempting system indices)
+//   action/admin/cluster/allocation/TransportGetAllocationStatsAction.java
+//     (masterOperation: the allocation stats when asked for, the disk
+//     threshold settings with fs)
+//   cluster/routing/allocation/DiskThresholdSettings.java (the frozen
+//     flood stage defaults)
 //   action/admin/indices/open/TransportOpenIndexAction.java and
 //   action/admin/indices/close/TransportCloseIndexAction.java (doExecute,
 //     masterOperation)
@@ -36,6 +41,7 @@ use es_index::settings::SettingRaw;
 use es_codec::stream::StreamOut;
 use es_index::errors::EsException;
 use es_index::rollover::TimeValue;
+use es_transport::allocation_stats::{AllocationStatsRequest, ByteSize, DiskThresholds, NodeAllocationStats, RelativeByteSize, Stage};
 use es_transport::create_index::CreateIndexRequest;
 use es_transport::delete_index::DeleteIndexRequest;
 use es_transport::exception::{from_es_exception, WireException};
@@ -320,6 +326,71 @@ fn close_index(node: &Node, r: &OpenCloseRequest) -> Result<Vec<u8>, EsException
         crate::close_open::execute_close_index(node, &r.indices, options, wait_for, Some(millis(&r.ack_timeout)))?;
     let mut out = StreamOut::new();
     es_transport::open_close::write_close_response(&mut out, true, met, &closed);
+    Ok(out.into_bytes())
+}
+
+/// A disk watermark stage as DiskThresholdSettings writes it (a max
+/// headroom of -1 bytes when there is none)
+fn threshold_stage(stage: &crate::disk_watermarks::Stage) -> Stage {
+    use crate::disk_watermarks::Relative;
+    let size = |b: &es_index::byte_size::ByteSizeValue| ByteSize { bytes: b.bytes, unit: b.desired_unit as usize };
+    Stage {
+        watermark: match &stage.watermark {
+            Relative::Percent(p) => RelativeByteSize::Percent(*p),
+            Relative::Absolute(b) => RelativeByteSize::Absolute(size(b)),
+        },
+        max_headroom: stage.max_headroom.as_ref().map_or(ByteSize { bytes: -1, unit: 0 }, size),
+    }
+}
+
+/// TransportGetAllocationStatsAction on the elected master
+pub fn allocation_stats_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = AllocationStatsRequest::read(body).map_err(|e| WireException::illegal_state(e.0))?;
+        allocation_stats(&node, &request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn allocation_stats(
+    node: &Node,
+    r: &AllocationStatsRequest,
+    version: es_transport::version::TransportVersion,
+) -> Result<Vec<u8>, EsException> {
+    // AllocationStatsService.stats: the routing nodes, the data nodes,
+    // which here is this node alone (a joined node holds no data)
+    let mut stats = Vec::new();
+    if r.metrics.contains(&"allocations") {
+        let indices = node.indices_service()?;
+        let figures = crate::cat_allocation::allocation_figures(indices)?;
+        // no write load forecaster, no desired balance apart from where
+        // the copies are
+        stats.push((
+            indices.node_id().to_string(),
+            NodeAllocationStats {
+                shards: figures.shards,
+                undesired_shards: 0,
+                forecasted_ingest_load: 0.0,
+                forecasted_disk_usage: figures.store_bytes,
+                current_disk_usage: figures.store_bytes,
+            },
+        ));
+    }
+    let thresholds = r.metrics.contains(&"fs").then(|| {
+        let w = &node.settings.disk_watermarks;
+        DiskThresholds {
+            low: threshold_stage(&w.low),
+            high: threshold_stage(&w.high),
+            flood_stage: threshold_stage(&w.flood_stage),
+            // the frozen tier's defaults: this node has no frozen tier
+            // and takes no setting for it
+            frozen_flood_stage: Stage {
+                watermark: RelativeByteSize::Percent(95.0),
+                max_headroom: ByteSize { bytes: 20 << 30, unit: 3 },
+            },
+        }
+    });
+    let mut out = StreamOut::new();
+    es_transport::allocation_stats::write_response(&mut out, &stats, thresholds.as_ref(), version);
     Ok(out.into_bytes())
 }
 

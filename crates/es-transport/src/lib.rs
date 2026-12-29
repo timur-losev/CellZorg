@@ -7,6 +7,7 @@
 // The binary transport protocol nodes and remote clusters speak: the
 // transport versions they negotiate, the message framing, the handshakes.
 
+pub mod allocation_stats;
 pub mod blocks;
 pub mod client;
 pub mod cluster_health;
@@ -24,6 +25,7 @@ pub mod index_metadata;
 pub mod indices_aliases;
 pub mod master_node;
 pub mod metadata;
+pub mod node_info;
 pub mod open_close;
 pub mod put_mapping;
 pub mod remote;

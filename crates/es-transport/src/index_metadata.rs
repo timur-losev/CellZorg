@@ -461,6 +461,17 @@ fn byte_size_value_always_uses_bytes() -> TransportVersion {
     TransportVersion::from_name("byte_size_value_always_uses_bytes")
 }
 
+/// ByteSizeValue.writeTo: the size in bytes (in its desired unit before
+/// byte_size_value_always_uses_bytes), then the unit's ordinal
+pub fn write_byte_size_value(out: &mut StreamOut, bytes: i64, unit: usize, version: TransportVersion) {
+    if version.supports(byte_size_value_always_uses_bytes()) {
+        out.write_zlong(bytes);
+    } else {
+        out.write_zlong(bytes / byte_unit_bytes(unit));
+    }
+    out.write_vint(unit as i32);
+}
+
 /// RolloverInfo.writeTo: the alias, the time, the met conditions as named
 /// writeables.
 fn write_rollover_info(info: &RolloverInfo, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
@@ -498,12 +509,7 @@ fn write_rollover_info(info: &RolloverInfo, out: &mut StreamOut, version: Transp
             // ByteSizeValue.writeTo
             "min_size" | "min_primary_shard_size" => {
                 let (bytes, unit) = parse_size_rep(&text(value)?)?;
-                if version.supports(byte_size_value_always_uses_bytes()) {
-                    out.write_zlong(bytes);
-                } else {
-                    out.write_zlong(bytes / byte_unit_bytes(unit));
-                }
-                out.write_vint(unit as i32);
+                write_byte_size_value(out, bytes, unit, version);
             }
             other => return err(format!("unknown rollover condition [{other}]")),
         }

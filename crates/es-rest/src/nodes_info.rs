@@ -514,6 +514,159 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
     Ok(format!("{}:{{{}}}", string(&local.id), f.join(",")))
 }
 
+/// A transport address as text ("ip:port", an IPv6 address in brackets)
+fn wire_address(text: &str) -> Result<es_transport::discovery::TransportAddress, EsException> {
+    text.parse::<std::net::SocketAddr>()
+        .map(|a| es_transport::discovery::TransportAddress::of(&a))
+        .map_err(|_| EsException::internal(format!("the address [{text}] is not an ip and port")))
+}
+
+fn bound_address(bound: &[String], publish: &str) -> Result<es_transport::node_info::BoundAddress, EsException> {
+    Ok(es_transport::node_info::BoundAddress {
+        bound: bound.iter().map(|b| wire_address(b)).collect::<Result<_, _>>()?,
+        publish: wire_address(publish)?,
+    })
+}
+
+/// TransportNodesInfoAction.nodeOperation (NodeService.info): this
+/// node's information, the sections the request names; the same as
+/// GET /_nodes renders, so no JVM section and no total indexing buffer
+pub fn transport_handler(node: std::sync::Arc<Node>, local: es_transport::discovery::DiscoveryNode) -> es_transport::server::RequestHandler {
+    std::sync::Arc::new(move |body: &[u8], _version| {
+        let metrics =
+            es_transport::node_info::read_request(body).map_err(|e| es_transport::exception::WireException::illegal_state(e.0))?;
+        let info = wire_node_info(&node, &local, &metrics).map_err(|e| es_transport::exception::from_es_exception(&e))?;
+        let mut out = es_codec::stream::StreamOut::new();
+        info.write(&mut out);
+        Ok(out.into_bytes())
+    })
+}
+
+fn wire_node_info(
+    node: &Node,
+    local_node: &es_transport::discovery::DiscoveryNode,
+    metrics: &[String],
+) -> Result<es_transport::node_info::NodeInfo, EsException> {
+    use es_transport::node_info::*;
+    let wants = |m: &str| metrics.iter().any(|x| x == m);
+    let local = &node.local;
+    let date = crate::root::BUILD_DATE.to_string();
+    let build = Build {
+        flavor: "default".into(),
+        build_type: crate::root::BUILD_TYPE.into(),
+        hash: crate::root::BUILD_HASH.into(),
+        display_string: format!("[{}][{}][{}][{}]", crate::root::BUILD_TYPE, crate::root::BUILD_HASH, date, crate::local_node::VERSION),
+        date,
+        version: crate::local_node::VERSION.into(),
+        qualifier: None,
+        snapshot: false,
+        min_wire_compat_version: crate::root::MIN_WIRE_COMPAT_VERSION.into(),
+        min_index_compat_version: crate::root::MIN_INDEX_COMPAT_VERSION.into(),
+    };
+    let os = wants("os").then(|| {
+        let names = os_info();
+        OsInfo {
+            refresh_interval_ms: REFRESH_INTERVAL_MS,
+            available_processors: crate::thread_pool::available_processors(),
+            allocated_processors: f64::from(crate::thread_pool::allocated_processors()),
+            name: Some(names.name),
+            pretty_name: Some(names.pretty_name),
+            arch: Some(names.arch),
+            version: Some(names.version),
+        }
+    });
+    let process =
+        wants("process").then(|| ProcessInfo { refresh_interval_ms: REFRESH_INTERVAL_MS, id: i64::from(std::process::id()), mlockall: false });
+    let thread_pool = wants("thread_pool").then(|| {
+        node.thread_pools
+            .infos()
+            .iter()
+            .map(|p| ThreadPoolInfo {
+                name: p.name.to_string(),
+                pool_type: p.kind.name().to_string(),
+                min: p.min,
+                max: p.max,
+                keep_alive: p.keep_alive.map(|ms| es_index::rollover::TimeValue { duration: ms, nanos_per_unit: 1_000_000 }),
+                queue_size: p.queue_size,
+            })
+            .collect()
+    });
+    let transport = match (&local.transport_info, wants("transport")) {
+        (Some((bound, publish)), true) => Some(bound_address(bound, publish)?),
+        _ => None,
+    };
+    let http = if wants("http") {
+        Some((bound_address(&local.http_bound, &local.http_publish)?, MAX_CONTENT_LENGTH as i64))
+    } else {
+        None
+    };
+    let plugins = wants("plugins").then(|| PluginsAndModules {
+        plugins: crate::plugins::loaded()
+            .iter()
+            .map(|p| {
+                let d = &p.descriptor;
+                (
+                    PluginDescriptor {
+                        name: d.name.clone(),
+                        description: d.description.clone(),
+                        version: d.version.clone(),
+                        elasticsearch_version: d.elasticsearch_version.clone(),
+                        java_version: d.java_version.clone(),
+                        classname: d.classname.clone(),
+                        module_name: d.module_name.clone(),
+                        extended_plugins: d.extended_plugins.clone(),
+                        has_native_controller: d.has_native_controller,
+                        licensed: d.licensed,
+                        modular: d.is_modular,
+                        stable: d.is_stable,
+                    },
+                    p.is_official,
+                )
+            })
+            .collect(),
+        modules: MODULES
+            .iter()
+            .map(|m| PluginDescriptor {
+                name: m.name.into(),
+                description: m.description.into(),
+                version: crate::root::VERSION_NUMBER.into(),
+                elasticsearch_version: crate::root::VERSION_NUMBER.into(),
+                java_version: MODULE_JAVA_VERSION.into(),
+                classname: Some(m.classname.into()),
+                module_name: None,
+                extended_plugins: m.extended_plugins.iter().map(|p| p.to_string()).collect(),
+                has_native_controller: false,
+                licensed: false,
+                modular: false,
+                stable: false,
+            })
+            .collect(),
+    });
+    let ingest = wants("ingest").then(|| crate::ingest::PROCESSOR_TYPES.iter().map(|t| t.to_string()).collect());
+    let aggregations = wants("aggregations").then(|| {
+        AGGREGATIONS.iter().map(|(name, types)| (name.to_string(), types.iter().map(|t| t.to_string()).collect())).collect()
+    });
+    Ok(NodeInfo {
+        node: local_node.clone(),
+        version: crate::local_node::VERSION.into(),
+        compatibility_versions: es_transport::cluster_state::CompatibilityVersions::of(
+            es_transport::version::TransportVersion::current().id(),
+        ),
+        index_version: crate::local_node::MAX_INDEX_VERSION,
+        build,
+        total_indexing_buffer: None,
+        settings: wants("settings").then(|| node.settings.given.clone()),
+        os,
+        process,
+        thread_pool,
+        transport,
+        http,
+        plugins,
+        ingest,
+        aggregations,
+    })
+}
+
 /// The os.* system properties a JDK reports on this host, and OsProbe's
 /// pretty name.
 struct OsNames {
