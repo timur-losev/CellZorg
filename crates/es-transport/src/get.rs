@@ -101,7 +101,7 @@ pub enum WireVersionType {
 }
 
 impl WireVersionType {
-    fn read(input: &mut StreamIn<'_>) -> Result<WireVersionType> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<WireVersionType> {
         match input.read_byte()? {
             0 => Ok(WireVersionType::Internal),
             1 => Ok(WireVersionType::External),
@@ -110,7 +110,7 @@ impl WireVersionType {
         }
     }
 
-    fn write(self, out: &mut StreamOut) {
+    pub(crate) fn write(self, out: &mut StreamOut) {
         out.write_byte(match self {
             WireVersionType::Internal => 0,
             WireVersionType::External => 1,

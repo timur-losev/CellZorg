@@ -251,9 +251,26 @@ fn handle_connection(stream: TcpStream, ctx: &Arc<ServerContext>) -> std::io::Re
         };
         COUNTERS.rx_count.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
-        let response = match fork(&header, &message[body_at..], channel, ctx, &writer) {
+        // InboundDecoder: a compressed request's content (after its
+        // variable header) read back through its scheme's decompressor; a
+        // compressed handshake is refused below
+        let mut header = header;
+        let decompressed;
+        let body = if header.is_compressed() && header.is_request() && !header.is_handshake() {
+            match crate::compression::decompress(&message[body_at..]) {
+                Ok(b) => {
+                    header.status &= !framing::STATUS_COMPRESS;
+                    decompressed = b;
+                    &decompressed[..]
+                }
+                Err(m) => return close_on(FrameError::IllegalState(m), &channel, &mut lock(&writer)),
+            }
+        } else {
+            &message[body_at..]
+        };
+        let response = match fork(&header, body, channel, ctx, &writer) {
             true => Some(None),
-            false => handle_request(&header, &message[body_at..], &channel, ctx).map(Some),
+            false => handle_request(&header, body, &channel, ctx).map(Some),
         };
         let sent = match &response {
             Some(Some(r)) => send(&mut lock(&writer), r),

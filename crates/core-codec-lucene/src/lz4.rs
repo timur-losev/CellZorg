@@ -38,6 +38,10 @@ pub fn decompress(
                 }
             }
             let lit = input.read_bytes(literal_len)?;
+            // Java's array bounds: a corrupt length fails, never overruns
+            if d + literal_len > dest.len() {
+                return Err(CorruptIndex::msg(input.position(), "LZ4 literals overrun the decompressed length"));
+            }
             dest[d..d + literal_len].copy_from_slice(lit);
             d += literal_len;
         }
@@ -59,6 +63,9 @@ pub fn decompress(
             }
         }
         match_len += 4; // MIN_MATCH
+        if match_dec > d || d + match_len > dest.len() {
+            return Err(CorruptIndex::msg(input.position(), "LZ4 match out of bounds"));
+        }
         let mut r = d - match_dec;
         for _ in 0..match_len {
             dest[d] = dest[r];

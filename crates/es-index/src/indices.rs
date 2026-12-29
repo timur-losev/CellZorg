@@ -1124,11 +1124,18 @@ impl IndexService {
             if !self.primary_active(id) {
                 continue;
             }
-            let mut shard = self.shard(id)?;
-            shard.refresh().map_err(|e| self.engine_error(id, e))?;
-            // a replication action: updateCheckPoints
-            shard.engine.update_global_checkpoint_on_primary();
+            self.refresh_primary(id)?;
         }
+        Ok(())
+    }
+
+    /// TransportShardRefreshAction on a shard's primary: refreshed, then
+    /// its checkpoints updated as after any replication action
+    /// (updateCheckPoints)
+    pub fn refresh_primary(&self, id: u32) -> Result<(), EsException> {
+        let mut shard = self.shard(id)?;
+        shard.refresh().map_err(|e| self.engine_error(id, e))?;
+        shard.engine.update_global_checkpoint_on_primary();
         Ok(())
     }
 

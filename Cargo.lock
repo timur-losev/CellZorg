@@ -267,8 +267,10 @@ dependencies = [
 name = "es-transport"
 version = "0.0.1"
 dependencies = [
+ "core-codec-lucene",
  "es-codec",
  "es-index",
+ "miniz_oxide",
  "serde_json",
 ]
 

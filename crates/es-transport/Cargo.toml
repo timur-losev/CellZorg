@@ -8,8 +8,10 @@ description = "The binary transport protocol: versions, framing, handshakes"
 publish = false
 
 [dependencies]
+core-codec-lucene = { path = "../core-codec-lucene" }
 es-codec = { path = "../es-codec" }
 es-index = { path = "../es-index" }
+miniz_oxide = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [lints]

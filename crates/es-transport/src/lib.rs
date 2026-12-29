@@ -9,9 +9,11 @@
 
 pub mod allocation_stats;
 pub mod blocks;
+pub mod bulk;
 pub mod client;
 pub mod cluster_health;
 pub mod cluster_state;
+pub mod compression;
 pub mod coordination;
 pub mod create_index;
 pub mod data_stream_metadata;
@@ -32,6 +34,7 @@ pub mod open_close;
 pub mod put_mapping;
 pub mod remote;
 pub mod remote_cluster_stats;
+pub mod replication;
 pub mod routing_table;
 pub mod search;
 pub mod server;

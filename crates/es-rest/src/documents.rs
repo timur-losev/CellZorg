@@ -449,7 +449,7 @@ pub(crate) fn request_timeout(req: &RestRequest) -> Result<(i64, String), EsExce
 /// ReplicationOperation.checkActiveShardCount on a shard of `copies`
 /// copies of which only the primary is ever active here: None when
 /// enough are, else the reason.
-fn active_shard_count_failure(count: Option<i32>, copies: u32) -> Option<String> {
+pub(crate) fn active_shard_count_failure(count: Option<i32>, copies: u32) -> Option<String> {
     let (enough, shown, needed) = match count {
         None | Some(0) => return None,
         Some(-1) => (copies == 1, "ALL".to_string(), copies.to_string()),
@@ -489,7 +489,7 @@ fn write_request_string(item: &WriteItem, index: &str) -> Option<String> {
 
 /// UnavailableShardsException for a shard request short of active copies:
 /// "[index][shard] reason Timeout: [t], request: [BulkShardRequest.toString]".
-fn unavailable_shards(
+pub(crate) fn unavailable_shards(
     index: &str,
     shard: u32,
     reason: &str,
@@ -1458,77 +1458,8 @@ fn write_items(
         }
         let total = 1 + svc.number_of_replicas();
         let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
-        let bulk_started = std::time::Instant::now();
-        // TransportShardBulkAction: the items in order, an update item
-        // translated against the shard as the items before it left it
-        let mut results: Vec<Result<(WriteResult, Option<String>), EsException>> = Vec::with_capacity(list.len());
-        // the _id each operation's parse derived (a time_series document's)
-        let mut parsed_ids: Vec<Option<String>> = Vec::with_capacity(list.len());
-        let mut batch: Vec<usize> = Vec::new();
-        for i in 0..=list.len() {
-            if i < list.len() && list[i].1.update.is_none() {
-                batch.push(i);
-                continue;
-            }
-            if !batch.is_empty() {
-                let ops: Vec<WriteOp> = batch.iter().map(|&b| write_op(&list[b].1, list[b].2)).collect();
-                match indices.write_ops_with_ids(&svc, shard, &ops) {
-                    Ok(r) => {
-                        for (result, id) in r {
-                            results.push(result.map(|w| (w, None)));
-                            parsed_ids.push(id);
-                        }
-                    }
-                    Err(e) => {
-                        results.extend(ops.iter().map(|_| Err(e.clone())));
-                        parsed_ids.extend(ops.iter().map(|_| None));
-                    }
-                }
-                batch.clear();
-            }
-            if i < list.len() {
-                results.push(execute_update(indices, &svc, shard, &list[i].1));
-                parsed_ids.push(None);
-            }
-        }
-        if let Err(e) = indices.finish_shard_request(&svc, shard) {
-            for r in results.iter_mut() {
-                *r = Err(e.clone());
-            }
-        }
-        // ShardBulkStats.afterBulk: BulkShardRequest.totalSizeInBytes
-        // counts index sources and update items' partial documents
-        let size: usize = list
-            .iter()
-            .map(|(_, item, _, _)| match &item.update {
-                Some(u) => u.doc_size_in_bytes(),
-                None if item.delete => 0,
-                None => item.source.len(),
-            })
-            .sum();
-        if let Ok(m) = svc.shard_metrics(shard) {
-            m.after_bulk(size as i64, bulk_started.elapsed());
-        }
-        // the last operation written (a noop writes none)
-        let max_seq_no = results
-            .iter()
-            .filter_map(|r| r.as_ref().ok())
-            .filter(|(w, _)| w.result != DocResult::Noop)
-            .map(|(w, _)| w.seq_no)
-            .max();
-        // PostWriteRefresh, on the shard of this shard request
-        let forced = match refresh {
-            RefreshPolicy::None => Ok(false),
-            RefreshPolicy::Immediate => svc.refresh_shard(shard).map(|_| true),
-            RefreshPolicy::WaitUntil => match max_seq_no {
-                Some(s) => svc.wait_for_refresh(shard, s),
-                None => Ok(false),
-            },
-        };
-        let (forced, refresh_error) = match forced {
-            Ok(f) => (f, None),
-            Err(e) => (false, Some(e)),
-        };
+        let items: Vec<(&WriteItem, i64)> = list.iter().map(|(_, item, timestamp, _)| (item, *timestamp)).collect();
+        let ShardBulk { results, parsed_ids, forced, refresh_error } = shard_bulk(indices, &svc, shard, &items, refresh);
         let seq_no_disabled = svc.mapping().seq_no_disabled;
         for (((pos, item, _, requested), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
             // Engine.IndexResult's id: the request's, else the one the
@@ -1570,6 +1501,102 @@ fn write_items(
         redirect_failures(node, &mut outcomes, redirects, now, refresh, wait)?;
     }
     Ok(outcomes.into_iter().map(|o| o.expect("every item answered")).collect())
+}
+
+/// What a shard request's primary stage answers: each item's result (with
+/// the GetResult an update fetched), the _id each operation's parse
+/// derived, whether the refresh it asked for was forced, and the failure
+/// of that refresh (which fails the items written).
+pub(crate) struct ShardBulk {
+    pub(crate) results: Vec<Result<(WriteResult, Option<String>), EsException>>,
+    pub(crate) parsed_ids: Vec<Option<String>>,
+    pub(crate) forced: bool,
+    pub(crate) refresh_error: Option<EsException>,
+}
+
+/// TransportShardBulkAction's primary stage for the items of one shard
+/// request (each with the timestamp of its generated id): the items in
+/// order, an update item translated against the shard as the items before
+/// it left it, the shard's bulk statistics, then PostWriteRefresh.
+pub(crate) fn shard_bulk(
+    indices: &es_index::indices::IndicesService,
+    svc: &Arc<IndexService>,
+    shard: u32,
+    items: &[(&WriteItem, i64)],
+    refresh: RefreshPolicy,
+) -> ShardBulk {
+    let bulk_started = std::time::Instant::now();
+    // TransportShardBulkAction: the items in order, an update item
+    // translated against the shard as the items before it left it
+    let mut results: Vec<Result<(WriteResult, Option<String>), EsException>> = Vec::with_capacity(items.len());
+    // the _id each operation's parse derived (a time_series document's)
+    let mut parsed_ids: Vec<Option<String>> = Vec::with_capacity(items.len());
+    let mut batch: Vec<usize> = Vec::new();
+    for i in 0..=items.len() {
+        if i < items.len() && items[i].0.update.is_none() {
+            batch.push(i);
+            continue;
+        }
+        if !batch.is_empty() {
+            let ops: Vec<WriteOp> = batch.iter().map(|&b| write_op(items[b].0, items[b].1)).collect();
+            match indices.write_ops_with_ids(svc, shard, &ops) {
+                Ok(r) => {
+                    for (result, id) in r {
+                        results.push(result.map(|w| (w, None)));
+                        parsed_ids.push(id);
+                    }
+                }
+                Err(e) => {
+                    results.extend(ops.iter().map(|_| Err(e.clone())));
+                    parsed_ids.extend(ops.iter().map(|_| None));
+                }
+            }
+            batch.clear();
+        }
+        if i < items.len() {
+            results.push(execute_update(indices, svc, shard, items[i].0));
+            parsed_ids.push(None);
+        }
+    }
+    if let Err(e) = indices.finish_shard_request(svc, shard) {
+        for r in results.iter_mut() {
+            *r = Err(e.clone());
+        }
+    }
+    // ShardBulkStats.afterBulk: BulkShardRequest.totalSizeInBytes
+    // counts index sources and update items' partial documents
+    let size: usize = items
+        .iter()
+        .map(|(item, _)| match &item.update {
+            Some(u) => u.doc_size_in_bytes(),
+            None if item.delete => 0,
+            None => item.source.len(),
+        })
+        .sum();
+    if let Ok(m) = svc.shard_metrics(shard) {
+        m.after_bulk(size as i64, bulk_started.elapsed());
+    }
+    // the last operation written (a noop writes none)
+    let max_seq_no = results
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .filter(|(w, _)| w.result != DocResult::Noop)
+        .map(|(w, _)| w.seq_no)
+        .max();
+    // PostWriteRefresh, on the shard of this shard request
+    let forced = match refresh {
+        RefreshPolicy::None => Ok(false),
+        RefreshPolicy::Immediate => svc.refresh_shard(shard).map(|_| true),
+        RefreshPolicy::WaitUntil => match max_seq_no {
+            Some(s) => svc.wait_for_refresh(shard, s),
+            None => Ok(false),
+        },
+    };
+    let (forced, refresh_error) = match forced {
+        Ok(f) => (f, None),
+        Err(e) => (false, Some(e)),
+    };
+    ShardBulk { results, parsed_ids, forced, refresh_error }
 }
 
 /// BulkOperation.doRedirectFailures: the failure stores marked

@@ -352,9 +352,16 @@ fn read_loop(stream: TcpStream, shared: &Shared) {
             // InboundHandler: a response no handler waits for (timed out)
             continue;
         };
-        let body = &message[body_at..];
-        let reply = if header.is_compressed() {
-            Err(RequestError::Transport("compressed transport messages are not supported yet".into()))
+        let decompressed = match header.is_compressed() {
+            true => Some(crate::compression::decompress(&message[body_at..])),
+            false => None,
+        };
+        let body = match &decompressed {
+            Some(Ok(b)) => &b[..],
+            _ => &message[body_at..],
+        };
+        let reply = if let Some(Err(e)) = &decompressed {
+            Err(RequestError::Transport(format!("failed to decompress the response: {e}")))
         } else if header.is_error() {
             match crate::exception::read_exception(&mut StreamIn::new(body)) {
                 Ok(Some(mut e)) => {

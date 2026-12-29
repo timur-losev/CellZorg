@@ -115,13 +115,13 @@ fn multi_get_shard(node: &Node, r: &MultiGetShardRequest) -> Result<Vec<u8>, EsE
 
 /// The shard the coordinating node resolved (always set on a shard
 /// request)
-fn shard_of(shard: &Option<ShardId>) -> Result<&ShardId, EsException> {
+pub(crate) fn shard_of(shard: &Option<ShardId>) -> Result<&ShardId, EsException> {
     shard.as_ref().ok_or_else(|| EsException::java("illegal_state_exception", "a shard request without its shard"))
 }
 
 /// IndicesService.indexServiceSafe: the index of this node with that
 /// name and UUID
-fn index_service_safe(node: &Node, shard: &ShardId) -> Result<Arc<IndexService>, EsException> {
+pub(crate) fn index_service_safe(node: &Node, shard: &ShardId) -> Result<Arc<IndexService>, EsException> {
     let not_found = || {
         EsException::new("index_not_found_exception", format!("no such index [{}]", shard.index), 404)
             .with_resource("index_or_alias", &shard.index)
@@ -133,7 +133,7 @@ fn index_service_safe(node: &Node, shard: &ShardId) -> Result<Arc<IndexService>,
     }
 }
 
-fn version_type(v: WireVersionType) -> VersionType {
+pub(crate) fn version_type(v: WireVersionType) -> VersionType {
     match v {
         WireVersionType::Internal => VersionType::Internal,
         WireVersionType::External => VersionType::External,
