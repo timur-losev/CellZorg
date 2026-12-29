@@ -1502,6 +1502,23 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_variable_width_histogram_aggregations() {
+        use crate::aggregations::BuilderKind;
+        // "v":{"variable_width_histogram":{"field":"n","buckets":3,
+        // "shard_size":4,"initial_buffer":5}}: the last two are not sent
+        let golden = include_bytes!("../testdata/node_query_request_aggs_variable_width_histogram.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let a = source.aggregations.unwrap().aggs.remove(0);
+        let BuilderKind::VariableWidthHistogram { source, num_buckets } = a.kind else { panic!("{:?}", a.kind) };
+        assert_eq!((source.field.as_deref(), num_buckets), (Some("n"), 3));
+    }
+
+    #[test]
     fn a_node_query_request_reads_its_auto_date_histogram_aggregations() {
         use crate::aggregations::BuilderKind;
         let auto = |golden: &[u8]| {

@@ -45,6 +45,8 @@
 //     MatrixStatsAggregationBuilder}.java (internalXContent, doXContentBody) and
 //     elasticsearch/aggregations/bucket/histogram/AutoDateHistogramAggregationBuilder.java
 //     (doXContentBody), search/aggregations/bucket/terms/IncludeExclude.java (toXContent)
+//   search/aggregations/bucket/histogram/VariableWidthHistogramAggregationBuilder.java
+//     (the state its stream form carries)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
@@ -974,6 +976,14 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             }
             BuilderKind::DateHistogram(d) => {
                 body.insert("date_histogram".into(), date_histogram_json(d)?);
+            }
+            // VariableWidthHistogramAggregationBuilder: the target number of
+            // buckets alone (the shard size and initial buffer are not sent,
+            // so this node uses their defaults, as a data node does)
+            BuilderKind::VariableWidthHistogram { source, num_buckets } => {
+                let mut o = values_source_json(source, "variable_width_histogram")?;
+                o.insert("buckets".into(), Value::from(*num_buckets));
+                body.insert("variable_width_histogram".into(), Value::Object(o));
             }
             // AutoDateHistogramAggregationBuilder.doXContentBody, with the
             // time zone the values source carries

@@ -77,6 +77,11 @@
 //   buildEmptyAggregation), AutoDateHistogramAggregationBuilder.java
 //   (buildRoundings, createRounding), InternalAutoDateHistogram.java
 //   (getLeaderReducer: reduceBuckets and mergeBucketsIfNeeded, mergeBuckets)
+// and server/src/main/java/org/elasticsearch/search/aggregations/bucket/
+//   histogram/VariableWidthHistogramAggregator.java (buildAggregations,
+//   buildEmptyAggregation), InternalVariableWidthHistogram.java
+//   (getLeaderReducer: reduceBuckets, reduceBucket, mergeBucketsIfNeeded,
+//   mergeBucketsWithPlan)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -110,7 +115,7 @@ use es_transport::aggregations::{
     TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
     InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket, BucketCountThresholds, InternalSignificant, SignificanceHeuristic,
     SignificantBucket, SignificantKey, SignificantTerms, InternalRare, RareBucket, RareFilter, RareTerms as WireRare, RareTermsBuilder, MatrixResults,
-    AutoDateHistogramBuilder, AutoRoundingInfo, InternalAutoDateHistogram,
+    AutoDateHistogramBuilder, AutoRoundingInfo, InternalAutoDateHistogram, InternalVariableWidthHistogram, VariableWidthBucket,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
@@ -157,6 +162,10 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
                 }
             }
             InternalBody::AutoDateHistogram(h) => {
+                h.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                set_targets(&mut h.empty_aggs, target);
+            }
+            InternalBody::VariableWidthHistogram(h) => {
                 h.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
                 set_targets(&mut h.empty_aggs, target);
             }
@@ -245,6 +254,28 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         }
         (BuilderKind::Histogram(h), ShardAgg::Histogram { format, buckets, empty: empty_aggs, .. }) => {
             InternalBody::Histogram(Box::new(shard_histogram(b, h, *format, buckets, empty_aggs.as_deref(), empty)?))
+        }
+        // VariableWidthHistogramAggregator.buildAggregations (and
+        // buildEmptyAggregation, `empty`: no bucket): the clusters by
+        // centroid, the sub-aggregations' empty results, the target
+        (BuilderKind::VariableWidthHistogram { source, num_buckets }, ShardAgg::VariableWidthHistogram { format, buckets, empty: empty_aggs }) => {
+            let buckets = if empty {
+                Vec::new()
+            } else {
+                buckets
+                    .iter()
+                    .map(|x| {
+                        let [centroid, min, max] = x.key;
+                        Ok(VariableWidthBucket { centroid, doc_count: x.count as i64, min, max, aggs: results_of(&b.subs, &x.subs, false)? })
+                    })
+                    .collect::<Result<Vec<_>, EsException>>()?
+            };
+            InternalBody::VariableWidthHistogram(Box::new(InternalVariableWidthHistogram {
+                empty_aggs: results_of(&b.subs, empty_aggs, true)?,
+                format: hist_format(*format, source)?,
+                buckets,
+                target_buckets: *num_buckets,
+            }))
         }
         (BuilderKind::AutoDateHistogram(ad), ShardAgg::AutoDateHistogram { format, buckets, idx, empty: empty_aggs }) => {
             InternalBody::AutoDateHistogram(Box::new(shard_auto_date_histogram(b, ad, *format, buckets, *idx, empty_aggs, empty)?))
@@ -1440,6 +1471,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::Histogram(_)
             | InternalBody::DateHistogram(_)
             | InternalBody::AutoDateHistogram(_)
+            | InternalBody::VariableWidthHistogram(_)
             | InternalBody::Single { .. }
             | InternalBody::Filters { .. }
             | InternalBody::Adjacency(_)
@@ -1914,6 +1946,7 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
         InternalBody::Histogram(_) => return reduce_histogram(aggs),
         InternalBody::DateHistogram(_) => return reduce_date_histogram(aggs),
         InternalBody::AutoDateHistogram(_) => return reduce_auto_date_histogram(aggs),
+        InternalBody::VariableWidthHistogram(_) => return reduce_variable_width_histogram(aggs),
         // InternalCardinality's reducer: the sketches merged, in order, into
         // one of the first's precision (at bucket 0: a full size cell); its
         // clone keeps the cell's slot order
@@ -2258,6 +2291,89 @@ fn reduce_auto_date_histogram(aggs: Vec<InternalAggregation>) -> Result<Internal
     Ok(InternalAggregation { name, metadata, body: InternalBody::AutoDateHistogram(Box::new(h)) })
 }
 
+/// InternalVariableWidthHistogram.reduceBucket: the bounds' union, the
+/// centroid the doc-count-weighted mean of the centroids (summed in the
+/// list's order), the sub-aggregations reduced with the first bucket's
+fn reduce_width_bucket(buckets: Vec<VariableWidthBucket>) -> Result<VariableWidthBucket, EsException> {
+    let n = buckets.len();
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    let mut sum = 0.0;
+    let mut doc_count = 0i64;
+    let mut lists = Vec::with_capacity(n);
+    for b in buckets {
+        min = java_min(min, b.min);
+        max = java_max(max, b.max);
+        sum += b.doc_count as f64 * b.centroid;
+        doc_count += b.doc_count;
+        lists.push(b.aggs);
+    }
+    let aggs = reduce_several(lists, n)?;
+    Ok(VariableWidthBucket { centroid: sum / doc_count as f64, doc_count, min, max, aggs })
+}
+
+/// InternalVariableWidthHistogram's leader reducer, partially
+/// (reduceBuckets): the buckets merged by centroid (Double.compare)
+/// through a priority queue, those of one centroid reduced together, then
+/// mergeBucketsIfNeeded: the two closest centroids of the plan merged
+/// until the target number of buckets remains, and each planned range of
+/// more than one bucket reduced from the last range back, the range's
+/// buckets from its end down to its start; the leader's empty results,
+/// format and target
+fn reduce_variable_width_histogram(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    let mut leader: Option<(String, es_codec::stream::Generic, InternalVariableWidthHistogram)> = None;
+    let mut lists = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        let InternalBody::VariableWidthHistogram(mut h) = a.body else { continue };
+        let buckets = std::mem::take(&mut h.buckets);
+        if !buckets.is_empty() {
+            lists.push(buckets);
+        }
+        leader.get_or_insert((a.name, a.metadata, *h));
+    }
+    let (name, metadata, mut h) = leader.expect("a leading variable width histogram");
+    let groups = merge_groups(
+        lists,
+        |a: &VariableWidthBucket, b: &VariableWidthBucket| java_double_compare(a.centroid, b.centroid) == Ordering::Less,
+        |a, b| java_double_compare(a.centroid, b.centroid) == Ordering::Equal,
+    );
+    let buckets = groups.into_iter().map(reduce_width_bucket).collect::<Result<Vec<_>, EsException>>()?;
+    // mergeBucketsIfNeeded: the plan (BucketRange: start, end, centroid,
+    // doc count)
+    let mut ranges: Vec<(usize, usize, f64, i64)> = buckets.iter().enumerate().map(|(i, b)| (i, i, b.centroid, b.doc_count)).collect();
+    while ranges.len() > h.target_buckets.max(0) as usize {
+        let mut closest = 0;
+        let mut smallest = f64::INFINITY;
+        for i in 0..ranges.len() - 1 {
+            let d = ranges[i + 1].2 - ranges[i].2;
+            if d < smallest {
+                closest = i;
+                smallest = d;
+            }
+        }
+        let next = ranges.remove(closest + 1);
+        // BucketRange.mergeWith
+        let r = &mut ranges[closest];
+        r.0 = r.0.min(next.0);
+        r.1 = r.1.max(next.1);
+        if r.3 + next.3 > 0 {
+            r.2 = ((r.2 * r.3 as f64) + (next.2 * next.3 as f64)) / (r.3 + next.3) as f64;
+            r.3 += next.3;
+        }
+    }
+    // mergeBucketsWithPlan
+    let mut slots: Vec<Option<VariableWidthBucket>> = buckets.into_iter().map(Some).collect();
+    for &(start, end, _, _) in ranges.iter().rev() {
+        if start == end {
+            continue;
+        }
+        let to_merge: Vec<VariableWidthBucket> = (start..=end).rev().map(|i| slots[i].take().expect("a bucket")).collect();
+        slots[start] = Some(reduce_width_bucket(to_merge)?);
+    }
+    h.buckets = slots.into_iter().flatten().collect();
+    Ok(InternalAggregation { name, metadata, body: InternalBody::VariableWidthHistogram(Box::new(h)) })
+}
+
 fn terms_of(a: &InternalAggregation) -> &InternalTerms {
     match &a.body {
         InternalBody::Terms(t) => t,
@@ -2557,6 +2673,38 @@ mod tests {
         added.sort();
         added.push(es[3]);
         assert_eq!(java_long_set(added), es);
+    }
+
+    #[test]
+    fn a_partial_reduction_of_variable_width_histograms_merges_the_closest_centroids() {
+        let width = |buckets: Vec<(f64, i64, f64, f64)>, target_buckets| InternalAggregation {
+            name: "v".into(),
+            metadata: Generic::Null,
+            body: InternalBody::VariableWidthHistogram(Box::new(InternalVariableWidthHistogram {
+                empty_aggs: Vec::new(),
+                format: DocValueFormat::Raw,
+                buckets: buckets
+                    .into_iter()
+                    .map(|(centroid, doc_count, min, max)| VariableWidthBucket { centroid, doc_count, min, max, aggs: Vec::new() })
+                    .collect(),
+                target_buckets,
+            })),
+        };
+        let shown = |a: InternalAggregation| {
+            let InternalBody::VariableWidthHistogram(h) = a.body else { panic!() };
+            h.buckets.into_iter().map(|b| (b.centroid, b.doc_count, b.min, b.max)).collect::<Vec<_>>()
+        };
+        // equal centroids reduced together: the bounds' union, the weighted
+        // mean of the centroids
+        let a = width(vec![(1.0, 2, 0.0, 2.0), (5.0, 1, 5.0, 5.0)], 10);
+        let b = width(vec![(1.0, 2, 1.0, 3.0), (9.0, 3, 8.0, 10.0)], 10);
+        let reduced = reduce_variable_width_histogram(vec![a, b]).unwrap();
+        assert_eq!(shown(reduced), vec![(1.0, 4, 0.0, 3.0), (5.0, 1, 5.0, 5.0), (9.0, 3, 8.0, 10.0)]);
+        // over the target: the two closest centroids (1 and 2) merge first,
+        // then the merged range (1.5) and 5
+        let a = width(vec![(1.0, 1, 1.0, 1.0), (2.0, 1, 2.0, 2.0), (5.0, 2, 4.0, 6.0), (20.0, 1, 20.0, 20.0)], 2);
+        let reduced = reduce_variable_width_histogram(vec![a]).unwrap();
+        assert_eq!(shown(reduced), vec![(3.25, 4, 1.0, 6.0), (20.0, 1, 20.0, 20.0)]);
     }
 
     #[test]

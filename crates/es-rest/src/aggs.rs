@@ -1371,6 +1371,8 @@ pub enum ShardAgg {
     VariableWidthHistogram {
         format: histogram::HistFormat,
         buckets: Vec<Bucket<[f64; 3]>>,
+        /// the sub-aggregations' empty results (EmptyBucketInfo)
+        empty: Vec<ShardAgg>,
     },
     Metric {
         format: Format,

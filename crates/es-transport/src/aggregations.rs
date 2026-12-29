@@ -67,6 +67,8 @@
 //   metrics/{InternalNumericMetricsAggregation,Min,Max,Sum,InternalAvg,InternalValueCount,
 //     InternalStats,InternalExtendedStats}.java
 //   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java,
+//     bucket/histogram/{VariableWidthHistogramAggregationBuilder,
+//     InternalVariableWidthHistogram}.java (their stream forms),
 //     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/range/{InternalRange,InternalDateRange}.java
 //   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
@@ -265,6 +267,10 @@ pub enum BuilderKind {
     Histogram(Box<HistogramBuilder>),
     DateHistogram(Box<DateHistogramBuilder>),
     AutoDateHistogram(Box<AutoDateHistogramBuilder>),
+    /// VariableWidthHistogramAggregationBuilder: the values source and the
+    /// target number of buckets (its shard_size and initial_buffer are not
+    /// sent: a data node uses their defaults)
+    VariableWidthHistogram { source: ValuesSource, num_buckets: i32 },
     /// filter: its query
     Filter(Box<Query>),
     Filters(Box<FiltersBuilder>),
@@ -754,7 +760,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 34] = [
+const BUILDER_TYPES: [&str; 35] = [
+    "variable_width_histogram",
     "auto_date_histogram",
     "matrix_stats",
     "rare_terms",
@@ -801,6 +808,7 @@ impl BuilderKind {
             BuilderKind::Histogram(_) => "histogram",
             BuilderKind::DateHistogram(_) => "date_histogram",
             BuilderKind::AutoDateHistogram(_) => "auto_date_histogram",
+            BuilderKind::VariableWidthHistogram { .. } => "variable_width_histogram",
             BuilderKind::Filter(_) => "filter",
             BuilderKind::Filters(_) => "filters",
             BuilderKind::Missing(_) => "missing",
@@ -963,6 +971,10 @@ impl AggregationBuilder {
             }
             (None, "histogram") => BuilderKind::Histogram(Box::new(HistogramBuilder::read(input)?)),
             (None, "date_histogram") => BuilderKind::DateHistogram(Box::new(DateHistogramBuilder::read(input)?)),
+            (None, "variable_width_histogram") => BuilderKind::VariableWidthHistogram {
+                source: ValuesSource::read(input, false, "variable_width_histogram")?,
+                num_buckets: input.read_vint()?,
+            },
             (None, "auto_date_histogram") => BuilderKind::AutoDateHistogram(Box::new(AutoDateHistogramBuilder {
                 source: ValuesSource::read(input, false, "auto_date_histogram")?,
                 num_buckets: input.read_vint()?,
@@ -1115,6 +1127,10 @@ impl AggregationBuilder {
             }
             BuilderKind::Histogram(h) => h.write(out),
             BuilderKind::DateHistogram(d) => d.write(out),
+            BuilderKind::VariableWidthHistogram { source, num_buckets } => {
+                source.write(out, false);
+                out.write_vint(*num_buckets);
+            }
             BuilderKind::AutoDateHistogram(a) => {
                 a.source.write(out, false);
                 out.write_vint(a.num_buckets);
@@ -2019,6 +2035,8 @@ pub enum InternalBody {
     DateHistogram(Box<InternalDateHistogram>),
     /// InternalAutoDateHistogram
     AutoDateHistogram(Box<InternalAutoDateHistogram>),
+    /// InternalVariableWidthHistogram
+    VariableWidthHistogram(Box<InternalVariableWidthHistogram>),
     /// InternalFilter, InternalMissing and InternalGlobal: the bucket's
     /// doc count and sub-aggregations
     Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
@@ -2486,6 +2504,28 @@ pub struct InternalAutoDateHistogram {
     pub inner_interval: i64,
 }
 
+/// InternalVariableWidthHistogram: its EmptyBucketInfo (the
+/// sub-aggregations' empty results), the format, the buckets by centroid
+/// and the target number of buckets
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalVariableWidthHistogram {
+    pub empty_aggs: Vec<InternalAggregation>,
+    pub format: DocValueFormat,
+    pub buckets: Vec<VariableWidthBucket>,
+    pub target_buckets: i32,
+}
+
+/// InternalVariableWidthHistogram.Bucket: the centroid, the doc count, the
+/// bounds (BucketBounds) and the sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariableWidthBucket {
+    pub centroid: f64,
+    pub doc_count: i64,
+    pub min: f64,
+    pub max: f64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
 /// AutoDateHistogramAggregationBuilder.RoundingInfo: the rounding, its
 /// rough duration, the inner intervals, the unit's abbreviation and its
 /// name (ALLOWED_INTERVALS)
@@ -2612,6 +2652,7 @@ impl InternalAggregation {
             InternalBody::Histogram(_) => "histogram",
             InternalBody::DateHistogram(_) => "date_histogram",
             InternalBody::AutoDateHistogram(_) => "auto_date_histogram",
+            InternalBody::VariableWidthHistogram(_) => "variable_width_histogram",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
             InternalBody::Adjacency(_) => "adjacency_matrix",
@@ -2723,6 +2764,19 @@ impl InternalAggregation {
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
                 }
+            }
+            InternalBody::VariableWidthHistogram(h) => {
+                write_aggregations(&h.empty_aggs, out, version);
+                h.format.write(out);
+                out.write_vint(h.buckets.len() as i32);
+                for b in &h.buckets {
+                    out.write_double(b.centroid);
+                    out.write_vlong(b.doc_count);
+                    out.write_double(b.min);
+                    out.write_double(b.max);
+                    write_aggregations(&b.aggs, out, version);
+                }
+                out.write_vint(h.target_buckets);
             }
             InternalBody::AutoDateHistogram(h) => {
                 out.write_vint(h.roundings.len() as i32);
@@ -3783,6 +3837,34 @@ mod tests {
         assert_eq!(written(&[rare(Some(long), 1)]), include_bytes!("../testdata/aggregations_rare_terms_long.bin").to_vec());
         // an unmapped field's UnmappedRareTerms
         assert_eq!(written(&[rare(None, 0)]), include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin").to_vec());
+    }
+
+    #[test]
+    fn variable_width_histograms_are_written_as_a_data_node_writes_them() {
+        let width = |empty_aggs, buckets, target_buckets| InternalAggregation {
+            name: "v".into(),
+            metadata: Generic::Null,
+            body: InternalBody::VariableWidthHistogram(Box::new(InternalVariableWidthHistogram {
+                empty_aggs,
+                format: DocValueFormat::Raw,
+                buckets,
+                target_buckets,
+            })),
+        };
+        let bucket = |centroid, doc_count, min, max| VariableWidthBucket { centroid, doc_count, min, max, aggs: Vec::new() };
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): "variable_width_histogram":{"field":"n","buckets":3}
+        let three = vec![bucket(2.5, 22, 0.0, 5.0), bucket(7.5, 14, 6.0, 9.0), bucket(10.857142857142858, 7, 10.0, 12.0)];
+        assert_eq!(written(&[width(Vec::new(), three, 3)]), include_bytes!("../testdata/aggregations_variable_width_histogram.bin").to_vec());
+        // no matching document: no bucket, the sub-aggregations' empty
+        // results ("aggs":{"a":{"avg":{"field":"d"}}})
+        let avg = InternalAggregation {
+            name: "a".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Avg { format: DocValueFormat::Raw, sum: 0.0, count: 0 },
+        };
+        let empty = width(vec![avg], Vec::new(), 10);
+        assert_eq!(written(&[empty]), include_bytes!("../testdata/aggregations_variable_width_histogram_empty.bin").to_vec());
     }
 
     #[test]

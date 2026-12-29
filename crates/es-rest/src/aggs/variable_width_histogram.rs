@@ -485,7 +485,12 @@ pub(super) fn collect(
     }
     // shards return their buckets by centroid
     out.sort_by(|a, b| java_compare(a.key[0], b.key[0]));
-    Ok(ShardAgg::VariableWidthHistogram { format: built.format(), buckets: out })
+    // EmptyBucketInfo: buildEmptySubAggregations (which builds no
+    // sub-aggregator's buckets)
+    let _not_owning = super::profile::Suspend::new();
+    let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, super::Top::default())?;
+    super::empty_scripted_metrics(&spec.subs, &mut empty);
+    Ok(ShardAgg::VariableWidthHistogram { format: built.format(), buckets: out, empty })
 }
 
 // ---------------------------------------------------------------- reduce
@@ -570,7 +575,7 @@ fn merge_with_plan<'a>(specs: &[AggSpec], list: Vec<Merging<'a>>, plan: &[Range]
 pub(super) fn reduce(spec: &AggSpec, v: &VariableWidthHistogramSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     fn parts(a: &ShardAgg) -> (HistFormat, &[Bucket<[f64; 3]>]) {
         match a {
-            ShardAgg::VariableWidthHistogram { format, buckets } => (*format, buckets),
+            ShardAgg::VariableWidthHistogram { format, buckets, .. } => (*format, buckets),
             _ => unreachable!("a variable_width_histogram's shard results are variable_width_histograms"),
         }
     }
