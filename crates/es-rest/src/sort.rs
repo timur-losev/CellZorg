@@ -26,6 +26,8 @@
 //     index/mapper/vectors/VectorIndexFieldData.java (the fielddata and sort errors)
 //   index/query/SearchExecutionContext.java (buildAnonymousFieldType)
 //   action/search/SearchPhaseController.java (mergeTopDocs, getHits)
+//   search/sort/MinAndMax.java, FieldSortBuilder.java (getMinMaxOrNull: a shard's
+//     bounds of the primary sort field)
 //   rest/action/search/RestSearchAction.java (the `sort` URL parameter)
 //   search/builder/SearchSourceBuilder.java (the sort, track_scores and search_after keys)
 //   index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
@@ -1135,11 +1137,37 @@ pub struct SortField {
     missing_last: bool,
     source: Source,
     format: ValueFormat,
+    /// what FieldSortBuilder.getMinMaxOrNull reads of the field
+    shortcut: Shortcut,
+}
+
+/// What FieldSortBuilder.getMinMaxOrNull reads of a mapped field: a
+/// keyword field's terms, a number field's points (NumberFieldType
+/// parsePoint: LongPoint, IntPoint for integer, short and byte, DoublePoint,
+/// FloatPoint; a half_float's comparator source has the CUSTOM sort type)
+/// or a date field's (LongPoint); nothing for the others
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    None,
+    Keyword,
+    Long,
+    Int,
+    Double,
+    Float,
+    Date,
 }
 
 impl SortField {
     fn score(reverse: bool) -> SortField {
-        SortField { name: None, ty: SortType::Score, reverse, missing_last: false, source: Source::Score, format: ValueFormat::Raw }
+        SortField {
+            name: None,
+            ty: SortType::Score,
+            reverse,
+            missing_last: false,
+            source: Source::Score,
+            format: ValueFormat::Raw,
+            shortcut: Shortcut::None,
+        }
     }
 
     fn name_text(&self) -> &str {
@@ -1367,6 +1395,7 @@ fn build_field(
         missing_last: false,
         source,
         format: ValueFormat::Raw,
+        shortcut: Shortcut::None,
     };
     match f.field.as_str() {
         "_doc" => return Ok(base(None, SortType::Doc, Source::Doc)),
@@ -1727,6 +1756,16 @@ fn build_resolved(
         other => other,
     };
 
+    let shortcut = match (&resolved.kind, &source) {
+        (_, Source::Numeric { runtime: Some(_), .. } | Source::Terms { runtime: Some(_), .. }) => Shortcut::None,
+        (Kind::Keyword, Source::Terms { constant: None, key: None, flattened: None, .. }) => Shortcut::Keyword,
+        (Kind::Number(NumberType::Long), _) => Shortcut::Long,
+        (Kind::Number(_), _) => Shortcut::Int,
+        (Kind::Floating(FloatType::Double), _) => Shortcut::Double,
+        (Kind::Floating(FloatType::Float), _) => Shortcut::Float,
+        (Kind::Date { .. }, _) => Shortcut::Date,
+        _ => Shortcut::None,
+    };
     Ok(SortField {
         name: Some(name),
         ty,
@@ -1734,6 +1773,7 @@ fn build_resolved(
         missing_last: sort_missing_last(f.missing.as_ref()) ^ reverse,
         source,
         format,
+        shortcut,
     })
 }
 
@@ -1809,6 +1849,7 @@ fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortFiel
         missing_last: s.ty == ScriptSortType::Version && s.order != Order::Desc,
         source: Source::Script { script: std::sync::Arc::new(script), ty: s.ty, scores: false },
         format: ValueFormat::Raw,
+        shortcut: Shortcut::None,
     })
 }
 
@@ -1878,6 +1919,7 @@ fn build_geo_distance(
                 runtime: Some(std::sync::Arc::new(compiled)),
             },
             format: ValueFormat::Raw,
+            shortcut: Shortcut::None,
         });
     }
     let Some(mapping) = mapping else {
@@ -1980,6 +2022,7 @@ fn build_geo_distance(
             runtime: None,
         },
         format: ValueFormat::Raw,
+        shortcut: Shortcut::None,
     })
 }
 
@@ -2403,7 +2446,183 @@ pub(crate) fn plane_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 
     (x * x + y * y).sqrt() * EARTH_MEAN_RADIUS
 }
 
+/// A shard's can-match answer: whether the request can match there, and
+/// the bounds of its primary sort field (MinAndMax)
+pub type CanMatch = (bool, Option<(SortValue, SortValue)>);
+
+/// What a search of one shard collected for a sorted request: the shard's
+/// sort and its top hits with their sort values (the query phase of a node
+/// that joined this one; SearchParams.wire_sort).
+#[derive(Clone, Debug)]
+pub struct WireSorted {
+    pub sort: ShardSort,
+    pub hits: Vec<SortedHit>,
+}
+
+impl SortValue {
+    /// The value as Lucene.writeSortValue writes it
+    pub fn wire(&self) -> es_transport::search_phases::SortFieldValue {
+        use es_transport::search_phases::SortFieldValue as W;
+        match self {
+            SortValue::Int(i) => W::Int(*i),
+            SortValue::Long(l) => W::Long(*l),
+            SortValue::Float(f) => W::Float(*f),
+            SortValue::Double(d) => W::Double(*d),
+            SortValue::Bytes(Some(b)) => W::BytesRef(b.clone()),
+            SortValue::Bytes(None) => W::Null,
+        }
+    }
+}
+
+impl SortField {
+    /// Lucene.rewriteMergeSortField: the generic SortField the coordinator
+    /// merges by. A comparator source's reduced type and missing value
+    /// (XFieldComparatorSource.missingValue: none for the numeric ones;
+    /// BytesRefFieldComparatorSource: STRING_LAST or STRING_FIRST for
+    /// `_last` and `_first`, none for a value of its own); the score and
+    /// the doc unnamed.
+    fn merge_sort_field(&self) -> Result<es_transport::search_phases::MergeSortField, EsException> {
+        use es_transport::search_phases::{LuceneSortType as T, MergeSortField, SortMissing};
+        let ty = match self.ty {
+            SortType::Score => T::Score,
+            SortType::Doc => T::Doc,
+            SortType::Int => T::Int,
+            SortType::Long => T::Long,
+            SortType::Float => T::Float,
+            SortType::Double => T::Double,
+            SortType::String => T::String,
+            SortType::Custom => return Err(EsException::not_supported("a geo distance sort over the transport protocol is not supported yet")),
+        };
+        let missing = match &self.source {
+            Source::Score | Source::Doc | Source::ShardDoc | Source::Numeric { .. } => SortMissing::Null,
+            Source::Terms { missing: Some(_), .. } => SortMissing::Null,
+            Source::Terms { missing: None, .. } if self.missing_last => SortMissing::StringLast,
+            Source::Terms { missing: None, .. } => SortMissing::StringFirst,
+            Source::Script { .. } | Source::GeoDistance { .. } => {
+                return Err(EsException::not_supported("a script or geo distance sort over the transport protocol is not supported yet"))
+            }
+        };
+        Ok(MergeSortField { field: self.name.clone(), ty, missing, reverse: self.reverse })
+    }
+
+    /// The entry's DocValueFormat as a named writeable
+    fn doc_value_format(&self) -> Result<es_transport::search_phases::DocValueFormat, EsException> {
+        use es_transport::search_phases::DocValueFormat as F;
+        Ok(match &self.format {
+            ValueFormat::Raw => F::Raw,
+            ValueFormat::Boolean => F::Bool,
+            ValueFormat::Ip => F::Ip,
+            ValueFormat::Tsid => F::Tsid,
+            // DateFieldType.docValueFormat: the requested format (which
+            // formats sort values) or the field's, in UTC
+            ValueFormat::Date { field, custom, resolution } => {
+                let f: &DateFormatter = custom.as_ref().unwrap_or(*field);
+                F::DateTime {
+                    pattern: f.pattern().to_string(),
+                    locale: es_data::date::locale_string(f.locale()).to_string(),
+                    zone: "Z".to_string(),
+                    nanos: *resolution == Resolution::Nanoseconds,
+                    format_sort_values: custom.is_some(),
+                }
+            }
+            ValueFormat::RoutingHash => {
+                return Err(EsException::not_supported("a sort on [_ts_routing_hash] over the transport protocol is not supported yet"))
+            }
+        })
+    }
+}
+
 impl ShardSort {
+    /// Each entry's merged sort field (Lucene.writeSortField)
+    pub fn merge_sort_fields(&self) -> Result<Vec<es_transport::search_phases::MergeSortField>, EsException> {
+        self.fields.iter().map(SortField::merge_sort_field).collect()
+    }
+
+    /// FieldSortBuilder.getMinMaxOrNull over a shard's reader, for a
+    /// request whose first sort is by a field: the lowest and highest
+    /// indexed value of a keyword field (its terms) or a number or date
+    /// field (its points, deleted documents' included), in the sort field's
+    /// type; None for the other fields and the score and doc sorts, and
+    /// when no segment has terms or points of the field (a field indexed
+    /// with a doc values skipper and no points included: the skipper is
+    /// not read here). A failure along the way gives None, as
+    /// SearchService.canMatch's answer to it carries none.
+    pub fn min_and_max(&self, reader: &mut IndexReader) -> Option<(SortValue, SortValue)> {
+        let f = self.fields.first()?;
+        let field = match &f.source {
+            Source::Numeric { field: Some(field), .. } | Source::Terms { field: Some(field), .. } => field.clone(),
+            _ => return None,
+        };
+        if f.shortcut == Shortcut::Keyword {
+            // MultiTerms.getMin / getMax: over the segments' dictionaries
+            let mut bounds: Option<(Vec<u8>, Vec<u8>)> = None;
+            for leaf in &mut reader.leaves {
+                let Ok(Some(data)) = leaf.seg.field_data(&field) else { continue };
+                let (Some((lo, _)), Some((hi, _))) = (data.terms.first_key_value(), data.terms.last_key_value()) else { continue };
+                bounds = Some(match bounds {
+                    None => (lo.clone(), hi.clone()),
+                    Some((a, b)) => (a.min(lo.clone()), b.max(hi.clone())),
+                });
+            }
+            let (lo, hi) = bounds?;
+            return Some((SortValue::Bytes(Some(lo)), SortValue::Bytes(Some(hi))));
+        }
+        let (min, max) = reader.point_bounds(&field).ok()??;
+        use core_codec_lucene::segment_writer::{sortable_bytes_to_long, sortable_int_to_float, sortable_long_to_double};
+        // the point as its Java Number
+        enum N {
+            L(i64),
+            I(i32),
+            D(f64),
+            F(f32),
+        }
+        let int = |b: &[u8]| i32::from_be_bytes(b[..4].try_into().expect("an int point")) ^ i32::MIN;
+        let decode = |b: &[u8]| match f.shortcut {
+            Shortcut::Long | Shortcut::Date => Some(N::L(sortable_bytes_to_long(b))),
+            Shortcut::Int => Some(N::I(int(b))),
+            Shortcut::Double => Some(N::D(sortable_long_to_double(sortable_bytes_to_long(b)))),
+            Shortcut::Float => Some(N::F(sortable_int_to_float(int(b)))),
+            Shortcut::None | Shortcut::Keyword => None,
+        };
+        let (min, max) = (decode(&min)?, decode(&max)?);
+        if f.shortcut == Shortcut::Date {
+            // dateResolutionConverter: to the resolution the sort's
+            // numeric_type asks for (date or date_nanos)
+            let convert = match &f.source {
+                Source::Numeric { convert, .. } if f.ty == SortType::Long => *convert,
+                _ => Convert::None,
+            };
+            let (N::L(min), N::L(max)) = (min, max) else { return None };
+            return Some((SortValue::Long(convert.apply(min).ok()?), SortValue::Long(convert.apply(max).ok()?)));
+        }
+        // Number.longValue, intValue, doubleValue and floatValue (Java's
+        // narrowing casts)
+        let typed = |n: N| -> Option<SortValue> {
+            let (l, d) = match n {
+                N::L(l) => (Some(l), l as f64),
+                N::I(i) => (Some(i as i64), i as f64),
+                N::D(d) => (None, d),
+                N::F(x) => (None, x as f64),
+            };
+            Some(match f.ty {
+                SortType::Long => SortValue::Long(l.unwrap_or(d as i64)),
+                SortType::Int => SortValue::Int(match l {
+                    Some(l) => l as i32,
+                    None => d as i32,
+                }),
+                SortType::Double => SortValue::Double(d),
+                SortType::Float => SortValue::Float(d as f32),
+                _ => return None,
+            })
+        };
+        Some((typed(min)?, typed(max)?))
+    }
+
+    /// Each entry's format (QuerySearchResult.sortValueFormats)
+    pub fn doc_value_formats(&self) -> Result<Vec<es_transport::search_phases::DocValueFormat>, EsException> {
+        self.fields.iter().map(SortField::doc_value_format).collect()
+    }
+
     /// Sort.RELEVANCE: the score, best first (what a collapse groups by
     /// when the request does not sort).
     pub fn relevance() -> ShardSort {
@@ -3016,8 +3235,55 @@ mod tests {
                     runtime: None,
                 },
                 format: ValueFormat::Raw,
+                shortcut: Shortcut::None,
             }],
         }
+    }
+
+    #[test]
+    fn merged_sort_fields_carry_the_comparators_missing_values() {
+        use es_transport::search_phases::{DocValueFormat, LuceneSortType, MergeSortField, SortMissing};
+        // a numeric comparator source gives no missing value
+        let longs = numeric_sort(SortType::Long);
+        assert_eq!(
+            longs.merge_sort_fields().unwrap(),
+            [MergeSortField { field: Some("n".into()), ty: LuceneSortType::Long, missing: SortMissing::Null, reverse: false }]
+        );
+        assert_eq!(longs.doc_value_formats().unwrap(), [DocValueFormat::Raw]);
+        // a terms one STRING_LAST or STRING_FIRST, none for its own value
+        let terms = |missing_last, missing: Option<Vec<u8>>| ShardSort {
+            fields: vec![SortField {
+                ty: SortType::String,
+                missing_last,
+                source: Source::Terms {
+                    field: Some("k".into()),
+                    max: false,
+                    missing,
+                    constant: None,
+                    key: None,
+                    uninvert: None,
+                    split: None,
+                    flattened: None,
+                    runtime: None,
+                },
+                ..longs.fields[0].clone()
+            }],
+        };
+        let missing_of = |s: ShardSort| s.merge_sort_fields().unwrap()[0].missing;
+        assert_eq!(missing_of(terms(true, None)), SortMissing::StringLast);
+        assert_eq!(missing_of(terms(false, None)), SortMissing::StringFirst);
+        assert_eq!(missing_of(terms(true, Some(b"m".to_vec()))), SortMissing::Null);
+        // the score is unnamed
+        let score = ShardSort { fields: vec![SortField::score(true)] };
+        assert_eq!(
+            score.merge_sort_fields().unwrap(),
+            [MergeSortField { field: None, ty: LuceneSortType::Score, missing: SortMissing::Null, reverse: true }]
+        );
+        // a FieldDoc's values as Lucene.writeSortValue takes them
+        use es_transport::search_phases::SortFieldValue as W;
+        assert_eq!(SortValue::Bytes(None).wire(), W::Null);
+        assert_eq!(SortValue::Bytes(Some(b"a".to_vec())).wire(), W::BytesRef(b"a".to_vec()));
+        assert_eq!(SortValue::Int(-3).wire(), W::Int(-3));
     }
 
     #[test]

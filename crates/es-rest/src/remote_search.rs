@@ -84,6 +84,44 @@ fn not_supported(what: &str) -> EsException {
 /// The search a SearchRequest asks for, run on this node, as SearchResponse
 /// holds its response.
 pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::SearchResponse, EsException> {
+    // a sorted search's hits carry sort values the response does not write
+    // yet
+    if request.source.as_ref().is_some_and(|s| !s.sorts.is_empty()) {
+        return Err(not_supported("the [sort] section of a search source"));
+    }
+    let response = execute(node, request, Slots::default())?;
+    response_of(node, &response.body, request.local_cluster_alias.as_deref(), false)
+}
+
+/// The search of one shard a node that joined this one asks for in its
+/// query phase, and a sorted search's sort and sort values (which the
+/// hits of the response then go without)
+pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<(search::SearchResponse, Option<crate::sort::WireSorted>), EsException> {
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let response = execute(node, request, Slots { sort: Some(slot.clone()), can_match: None })?;
+    let response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
+    let sorted = slot.lock().unwrap().take();
+    Ok((response, sorted))
+}
+
+/// Whether the search can match on the one shard it names (the can-match
+/// phase of a node that joined this one)
+pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::sort::CanMatch, EsException> {
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    execute(node, request, Slots { sort: None, can_match: Some(slot.clone()) })?;
+    let can_match = slot.lock().unwrap().take();
+    Ok(can_match.unwrap_or((true, None)))
+}
+
+/// Where a search of one shard leaves what a phase of a joined node needs
+#[derive(Default)]
+struct Slots {
+    sort: Option<Arc<std::sync::Mutex<Option<crate::sort::WireSorted>>>>,
+    can_match: Option<Arc<std::sync::Mutex<Option<crate::sort::CanMatch>>>>,
+}
+
+/// The search of a request, run as this node runs a REST search
+fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::http::Response, EsException> {
     if request.scroll.is_some() {
         return Err(not_supported("a scroll search"));
     }
@@ -115,6 +153,8 @@ pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::Search
     // the scores of the named queries go back with each hit; the
     // coordinator prints them if its request asks
     params.named_queries_score = true;
+    params.wire_sort = slots.sort;
+    params.wire_can_match = slots.can_match;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -137,11 +177,10 @@ pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::Search
         ignore_aliases: o.ignore_aliases,
     });
     let alias = request.local_cluster_alias.as_deref();
-    let response = node.run_search_or_count(&req, true, index, params, Instant::now()).map_err(|mut e| {
+    node.run_search_or_count(&req, true, index, params, Instant::now()).map_err(|mut e| {
         qualify(&mut e, alias);
         e
-    })?;
-    response_of(node, &response.body, alias)
+    })
 }
 
 /// A shard's QueryShardException names the index of its
@@ -434,7 +473,39 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     if !s.runtime_mappings.is_empty() {
         m.insert("runtime_mappings".into(), generic_json(&Generic::Map { linked: false, entries: s.runtime_mappings.clone() })?);
     }
+    if !s.sorts.is_empty() {
+        m.insert("sort".into(), Value::Array(s.sorts.iter().map(sort_json).collect::<Result<_, _>>()?));
+    }
     Ok(Value::Object(m))
+}
+
+/// A sort as FieldSortBuilder and ScoreSortBuilder.toXContent print it
+fn sort_json(sort: &search::SortBuilder) -> Result<Value, EsException> {
+    Ok(match sort {
+        search::SortBuilder::Score { order } => wrap("_score", wrap("order", Value::String(order.name().into()))),
+        search::SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format } => {
+            let mut o = Map::new();
+            if let Some(order) = order {
+                o.insert("order".into(), Value::String(order.name().into()));
+            }
+            if *missing != Generic::Null {
+                o.insert("missing".into(), generic_json(missing)?);
+            }
+            if let Some(mode) = mode {
+                o.insert("mode".into(), Value::String(mode.to_string()));
+            }
+            if let Some(t) = unmapped_type {
+                o.insert("unmapped_type".into(), Value::String(t.clone()));
+            }
+            if let Some(t) = numeric_type {
+                o.insert("numeric_type".into(), Value::String(t.clone()));
+            }
+            if let Some(f) = format {
+                o.insert("format".into(), Value::String(f.clone()));
+            }
+            wrap(field, Value::Object(o))
+        }
+    })
 }
 
 type RawMap = std::collections::HashMap<String, Box<RawValue>>;
@@ -498,7 +569,7 @@ fn shard_number(name: &str) -> Option<i32> {
 }
 
 /// A hit of the response, as SearchHit holds it.
-fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>) -> Result<search::SearchHit, EsException> {
+fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>, sorted: bool) -> Result<search::SearchHit, EsException> {
     let map = raw_map(raw)?;
     let mut hit = search::SearchHit {
         score: f32::NAN,
@@ -521,6 +592,8 @@ fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>) -> Result<search::Se
             "_node" => node_id = value_of(value)?.as_str().map(str::to_string),
             "_id" => hit.id = value_of(value)?.as_str().map(str::to_string),
             "_score" => hit.score = score_of(&value_of(value)?)?,
+            // a sorted search of one shard: its values were kept as they are
+            "sort" if sorted => {}
             "_version" => hit.version = as_i64(&value_of(value)?, "_version")?,
             "_seq_no" => hit.seq_no = as_i64(&value_of(value)?, "_seq_no")?,
             "_primary_term" => hit.primary_term = as_i64(&value_of(value)?, "_primary_term")?,
@@ -619,7 +692,7 @@ fn shard_failure_of(node: &Node, v: &Value, alias: Option<&str>) -> Result<searc
 }
 
 /// The search response this node printed, as SearchResponse holds it.
-fn response_of(node: &Node, body: &str, alias: Option<&str>) -> Result<search::SearchResponse, EsException> {
+fn response_of(node: &Node, body: &str, alias: Option<&str>, sorted: bool) -> Result<search::SearchResponse, EsException> {
     let top: RawMap = serde_json::from_str(body).map_err(internal)?;
     let get = |k: &str| top.get(k).map(|r| value_of(r)).transpose();
     let shards = get("_shards")?.unwrap_or(Value::Null);
@@ -648,7 +721,7 @@ fn response_of(node: &Node, body: &str, alias: Option<&str>) -> Result<search::S
     if let Some(list) = hits_map.get("hits") {
         let list: Vec<Box<RawValue>> = serde_json::from_str(list.get()).map_err(internal)?;
         for h in &list {
-            hits.push(hit_of(node, h, alias)?);
+            hits.push(hit_of(node, h, alias, sorted)?);
         }
     }
     for k in top.keys() {

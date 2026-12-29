@@ -29,6 +29,9 @@
 //   common/document/DocumentField.java (writeTo)
 //   action/search/ShardSearchFailure.java (writeTo)
 //   tasks/TaskId.java (readFromStream, writeTo)
+//   search/sort/FieldSortBuilder.java, search/sort/ScoreSortBuilder.java
+//     (StreamInput constructors, writeTo), search/sort/SortOrder.java,
+//     search/sort/SortMode.java
 //
 // The cross-cluster search action's request and response on the wire
 // (indices:data/read/search). A search request carries its search source
@@ -38,7 +41,8 @@
 //
 // What is read or written here is a subset: score-ordered searches whose
 // queries are among match_all, match_none, match, term, terms, range,
-// bool, exists and ids, without aggregations, sorts, highlighting,
+// bool, exists and ids, with field and score sorts (read; the search
+// action itself refuses them), without aggregations, highlighting,
 // suggesters, rescorers, script fields, collapse, search_after, slices,
 // points in time, knn, rank builders, ext sections or profiling. A request
 // with any other part fails as "not supported yet" (WireError::NotSupported)
@@ -688,6 +692,109 @@ pub struct SearchSource {
     /// the runtime mappings, a generic map
     pub runtime_mappings: Vec<(Generic, Generic)>,
     pub skip_inner_hits: bool,
+    /// the sorts, in order (none: by score)
+    pub sorts: Vec<SortBuilder>,
+}
+
+/// SortOrder, by its ordinal
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    Asc,
+    Desc,
+}
+
+impl SortOrder {
+    fn read(input: &mut StreamIn<'_>) -> Result<SortOrder> {
+        Ok(if input.read_enum(2)? == 0 { SortOrder::Asc } else { SortOrder::Desc })
+    }
+
+    fn write(self, out: &mut StreamOut) {
+        out.write_enum(self as usize);
+    }
+
+    /// SortOrder.toString
+    pub fn name(self) -> &'static str {
+        match self {
+            SortOrder::Asc => "asc",
+            SortOrder::Desc => "desc",
+        }
+    }
+}
+
+/// SortMode's names, by ordinal
+const SORT_MODES: [&str; 5] = ["min", "max", "sum", "avg", "median"];
+
+/// A sort of a search source (a SortBuilder, a named writeable): the sorts
+/// by a field (`_doc` and `_shard_doc` among them) and by score. The
+/// others (script, geo distance) and nested field sorts are refused.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SortBuilder {
+    /// FieldSortBuilder
+    Field {
+        field: String,
+        /// the missing value (null: the default, `_last`)
+        missing: Generic,
+        order: Option<SortOrder>,
+        /// SortMode's name
+        mode: Option<&'static str>,
+        unmapped_type: Option<String>,
+        numeric_type: Option<String>,
+        format: Option<String>,
+    },
+    /// ScoreSortBuilder
+    Score { order: SortOrder },
+}
+
+impl SortBuilder {
+    /// StreamInput.readNamedWriteable(SortBuilder.class)
+    fn read(input: &mut StreamIn<'_>) -> Result<SortBuilder> {
+        let name = input.read_string()?;
+        match name.as_str() {
+            "field_sort" => {
+                let field = input.read_string()?;
+                let missing = input.read_generic()?;
+                let order = if input.read_bool()? { Some(SortOrder::read(input)?) } else { None };
+                let mode = if input.read_bool()? { Some(SORT_MODES[input.read_enum(SORT_MODES.len())?]) } else { None };
+                let unmapped_type = input.read_optional_string()?;
+                if input.read_bool()? {
+                    return not_supported("the nested sort of a field sort");
+                }
+                let numeric_type = input.read_optional_string()?;
+                let format = input.read_optional_string()?;
+                Ok(SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format })
+            }
+            "_score" => Ok(SortBuilder::Score { order: SortOrder::read(input)? }),
+            other => not_supported(format!("the [{other}] sort of a search source")),
+        }
+    }
+
+    /// StreamOutput.writeNamedWriteable
+    fn write(&self, out: &mut StreamOut) {
+        match self {
+            SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format } => {
+                out.write_string("field_sort");
+                out.write_string(field);
+                out.write_generic(missing);
+                out.write_bool(order.is_some());
+                if let Some(o) = order {
+                    o.write(out);
+                }
+                out.write_bool(mode.is_some());
+                if let Some(m) = mode {
+                    out.write_enum(SORT_MODES.iter().position(|x| x == m).expect("a sort mode"));
+                }
+                out.write_optional_string(unmapped_type.as_deref());
+                // no nested sort
+                out.write_bool(false);
+                out.write_optional_string(numeric_type.as_deref());
+                out.write_optional_string(format.as_deref());
+            }
+            SortBuilder::Score { order } => {
+                out.write_string("_score");
+                order.write(out);
+            }
+        }
+    }
 }
 
 impl Default for SearchSource {
@@ -713,6 +820,7 @@ impl Default for SearchSource {
             fetch_fields: None,
             runtime_mappings: Vec::new(),
             skip_inner_hits: false,
+            sorts: Vec::new(),
         }
     }
 }
@@ -759,9 +867,12 @@ impl SearchSource {
             return source_part("script_fields");
         }
         let size = input.read_vint()?;
-        if input.read_bool()? {
-            return source_part("sort");
-        }
+        let sorts = if input.read_bool()? {
+            let n = input.read_vint()?;
+            (0..n.max(0)).map(|_| SortBuilder::read(input)).collect::<Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
         let stats = if input.read_bool()? { Some(read_strings(input)?) } else { None };
         if input.read_bool()? {
             return source_part("suggest");
@@ -826,6 +937,7 @@ impl SearchSource {
             fetch_fields,
             runtime_mappings,
             skip_inner_hits,
+            sorts,
         })
     }
 
@@ -876,8 +988,11 @@ impl SearchSource {
         out.write_bool(false);
         out.write_bool(false);
         out.write_vint(self.size);
-        // no sorts
-        out.write_bool(false);
+        out.write_bool(!self.sorts.is_empty());
+        if !self.sorts.is_empty() {
+            out.write_vint(self.sorts.len() as i32);
+            self.sorts.iter().for_each(|s| s.write(out));
+        }
         match &self.stats {
             Some(s) => {
                 out.write_bool(true);

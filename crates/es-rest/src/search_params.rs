@@ -146,6 +146,13 @@ pub struct SearchParams {
     /// SearchRequest.maxConcurrentShardRequests, when the URL sets it (a
     /// cross-cluster search passes it on)
     pub max_concurrent_shard_requests: Option<i32>,
+    /// the query phase of a node that joined this one, searching one shard:
+    /// where a sorted search leaves the shard's sort and its sorted hits
+    pub(crate) wire_sort: Option<std::sync::Arc<std::sync::Mutex<Option<crate::sort::WireSorted>>>>,
+    /// the can-match phase of a node that joined this one, for one shard:
+    /// where the search leaves whether the request can match there and the
+    /// bounds of its primary sort field, in place of running it
+    pub(crate) wire_can_match: Option<std::sync::Arc<std::sync::Mutex<Option<crate::sort::CanMatch>>>>,
 }
 
 impl SearchParams {

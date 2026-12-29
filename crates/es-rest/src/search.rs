@@ -976,6 +976,15 @@ impl Target<'_> {
     /// against a searcher of it (acquiring one marks the shard accessed),
     /// unless a refresh is pending. A failure along the way answers that
     /// the shard can match.
+    /// FieldSortBuilder.getMinMaxOrNull on one of the target's shards
+    fn min_and_max(&self, shard: u32, sort: &ShardSort) -> Option<(SortValue, SortValue)> {
+        let Resolved::Managed(svc) = &self.source else { return None };
+        let guard = svc.shard(shard).ok()?;
+        let mut reader = guard.engine.open_reader(es_index::engine::Scope::External).ok()?;
+        drop(guard);
+        sort.min_and_max(&mut reader)
+    }
+
     fn can_match(&self, shard: u32, project: Option<&Project>, query: &SourceQuery) -> Result<bool, EsException> {
         let Resolved::Managed(svc) = &self.source else {
             return Err(EsException::not_supported(format!(
@@ -2606,6 +2615,29 @@ impl Node {
             && !has_suggest
             && pre_filter_size < total_shards
             && (can_match::can_rewrite_to_match_none(&source_query) || primary_field_sort);
+        // the can-match phase of a node that joined this one, for the one
+        // shard the request names: SearchService.canMatch, where a failure
+        // answers that the request can match
+        if let Some(slot) = &outer_params.wire_can_match {
+            let can_match = match shards.first() {
+                Some(&(shard, t)) => match request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
+                    Err(e) if e.error_type != "query_shard_exception" => (true, None),
+                    _ => {
+                        let can = targets[t].can_match(shard, project.as_ref(), &source_query).unwrap_or(true);
+                        // a shard that can match gives the bounds of the
+                        // primary sort field (FieldSortBuilder.getMinMaxOrNull)
+                        let bounds = match can.then(|| request.translate(project.as_ref(), &targets[t])) {
+                            Some(Ok(translated)) => translated.sort.as_ref().and_then(|s| targets[t].min_and_max(shard, s)),
+                            _ => None,
+                        };
+                        (can, bounds)
+                    }
+                },
+                None => (true, None),
+            };
+            *slot.lock().unwrap() = Some(can_match);
+            return Ok(Response::json(200, "{}".to_string()));
+        }
         let mut skipped = 0;
         if pre_filter {
             // the coordinator parsed the request before asking any shard
@@ -3482,6 +3514,11 @@ impl Node {
             let track_scores = tr(shards[0].1).track_scores;
             let shard_hits: Vec<Vec<SortedHit>> = results.iter_mut().map(|r| std::mem::take(&mut r.sorted)).collect();
             let merged = sort::merge(&sorts, shard_hits, from, size)?;
+            // the query phase of a node that joined this one (a search of
+            // one shard) takes the shard's sort and its hits' sort values
+            if let Some(slot) = &outer_params.wire_sort {
+                *slot.lock().unwrap() = Some(sort::WireSorted { sort: sorts[0].clone(), hits: merged.iter().map(|(_, h)| h.clone()).collect() });
+            }
             if is_scroll {
                 for (shard, h) in &merged {
                     emitted[*shard] = Some(LastEmitted::Fields { doc: h.doc, values: h.values.clone() });

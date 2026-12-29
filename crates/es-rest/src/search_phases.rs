@@ -17,6 +17,11 @@
 //     the fetch; freeReaderContext; the reader context's default keep
 //     alive)
 //   search/SearchContextMissingException.java
+//   search/SearchService.java (canMatch(CanMatchNodeRequest), canMatch)
+//   common/lucene/Lucene.java (TopDocs.merge of field documents:
+//     mergeTopDocs over TopFieldDocs)
+//   search/fetch/subphase/FetchScorePhase.java, search/fetch/FetchContext.java
+//     (the fetched hits scored when sorted with track_scores)
 //
 // The search phases a node that joined this one runs against this node's
 // shards. The query of a node's shards (search[query][n]) runs each shard
@@ -25,13 +30,17 @@
 // their order, as its search context; a document's number in the context
 // is its place in that order, which ties as the shard's doc ids do. The
 // node then reduces the shard results as Elasticsearch's data node does:
-// the top documents of all of them by score (equal scores by shard, then
-// document), with the coordinator's shard indices, and the hit statistics.
+// the top documents of all of them by score, or for a sorted search by
+// their sort values (field documents, with the shard's merged sort fields
+// and formats), equal ones by shard, then document, with the
+// coordinator's shard indices, and the hit statistics.
 // A shard none of whose documents made the top has its context freed at
 // once, its id still reported (as Elasticsearch's data node reports it).
 // The fetch (search[phase/fetch/id]) answers the context's hits the
 // coordinator picked, in its order, without score or shard, and frees the
-// context; a free context request releases one.
+// context; a free context request releases one. The can-match phase
+// (search[can_match][n]) answers whether the request can match on each
+// shard, as this node's own pre-filter decides it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -42,8 +51,9 @@ use es_index::errors::EsException;
 use es_transport::exception::{from_es_exception, WireException};
 use es_transport::search::{SearchHit, WireError};
 use es_transport::search_phases::{
-    read_free_context_request, write_fetch_result, write_free_context_response, write_node_query_response, ContextId, FetchRequest,
-    NodeQueryRequest, ScoreDoc, ShardQueryResult, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
+    read_free_context_request, write_can_match_response, write_fetch_result, write_free_context_response, write_node_query_response,
+    CanMatchNodeRequest, CanMatchShard, CanMatchShardResponse, ContextId, FetchRequest, NodeQueryRequest, ScoreDoc, ShardQueryResult,
+    TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
 };
 use es_transport::server::RequestHandler;
 use es_transport::version::TransportVersion;
@@ -77,6 +87,8 @@ fn not_supported(what: &str) -> EsException {
 /// used (the reader context's keep alive runs from then)
 struct PhaseContext {
     hits: Vec<SearchHit>,
+    /// the hits keep their scores in the fetch (FetchContext.fetchScores)
+    fetch_scores: bool,
     last_access: Instant,
     keep_alive_ms: i64,
 }
@@ -124,6 +136,8 @@ struct ShardOutcome {
     timed_out: bool,
     terminated_early: Option<bool>,
     hits: Vec<SearchHit>,
+    /// a sorted search's sort and its hits' sort values
+    sorted: Option<crate::sort::WireSorted>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo
@@ -156,9 +170,11 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     for shard in &r.shards {
         outcomes.push(query_shard(node, r, shard, top_n));
     }
-    // the reduction: the shards' top documents merged (score, then the
-    // data node's index of the shard, then the document), each then given
-    // the coordinator's shard index
+    // the reduction: the shards' top documents merged (by score or sort
+    // values, then the data node's index of the shard, then the document),
+    // each then given the coordinator's shard index
+    let track_scores = source.is_some_and(|s| s.track_scores);
+    let sort = outcomes.iter().find_map(|o| o.as_ref().ok().and_then(|o| o.sorted.as_ref())).map(|w| w.sort.clone());
     let mut stats = TopDocsStats {
         track_total_hits_up_to: track_total_hits_up_to(r),
         max_score: f32::NEG_INFINITY,
@@ -168,7 +184,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
         timed_out: false,
         terminated_early: None,
     };
-    let mut docs: Vec<(f32, usize, i32)> = Vec::new();
+    let mut docs: Vec<(usize, i32)> = Vec::new();
     let mut merged_total = 0i64;
     let mut merged_lower_bound = false;
     for (local, outcome) in outcomes.iter().enumerate() {
@@ -189,18 +205,43 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
         if has_top_docs {
             merged_total += o.total;
             merged_lower_bound |= o.lower_bound;
-            docs.extend(o.hits.iter().enumerate().map(|(place, h)| (h.score, local, place as i32)));
+            docs.extend((0..o.hits.len()).map(|place| (local, place as i32)));
         }
     }
-    // TopDocs.merge: by score, ties by shard, then document
-    docs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    docs.truncate(top_n.max(0) as usize);
-    let top_docs = (has_top_docs && !docs.is_empty()).then(|| TopDocs {
-        total_hits: merged_total,
-        lower_bound: merged_lower_bound,
-        score_docs: docs.iter().map(|&(score, local, doc)| ScoreDoc { doc, score, shard_index: r.shards[local].shard_index }).collect(),
+    let outcome = |local: usize| outcomes[local].as_ref().expect("a shard with hits");
+    let sorted_hit = |(local, place): (usize, i32)| &outcome(local).sorted.as_ref().expect("a sorted shard").hits[place as usize];
+    // TopDocs.merge: by score (or the sort), ties by shard, then document
+    docs.sort_by(|&a, &b| {
+        match &sort {
+            Some(sort) => sort.compare(&sorted_hit(a).values, &sorted_hit(b).values),
+            None => outcome(b.0).hits[b.1 as usize].score.total_cmp(&outcome(a.0).hits[a.1 as usize].score),
+        }
+        .then(a.0.cmp(&b.0))
+        .then(a.1.cmp(&b.1))
     });
-    let relevant: Vec<bool> = (0..r.shards.len()).map(|local| docs.iter().any(|d| d.1 == local)).collect();
+    docs.truncate(top_n.max(0) as usize);
+    let top_docs = if has_top_docs && !docs.is_empty() {
+        let score_docs = docs
+            .iter()
+            .map(|&(local, doc)| {
+                let shard_index = r.shards[local].shard_index;
+                match &sort {
+                    // a field document goes without a score (the fetch
+                    // phase scores the hits of a search with track_scores)
+                    Some(_) => {
+                        let h = sorted_hit((local, doc));
+                        ScoreDoc { doc, score: f32::NAN, shard_index, fields: h.values.iter().map(crate::sort::SortValue::wire).collect() }
+                    }
+                    None => ScoreDoc { doc, score: outcome(local).hits[doc as usize].score, shard_index, fields: Vec::new() },
+                }
+            })
+            .collect();
+        let sort_fields = sort.as_ref().map(|s| s.merge_sort_fields()).transpose()?;
+        Some(TopDocs { total_hits: merged_total, lower_bound: merged_lower_bound, sort_fields, score_docs })
+    } else {
+        None
+    };
+    let relevant: Vec<bool> = (0..r.shards.len()).map(|local| docs.iter().any(|d| d.0 == local)).collect();
     // each shard's result: its context (kept when one of its documents
     // made the top; its id reported either way)
     let mut results = Vec::with_capacity(outcomes.len());
@@ -213,14 +254,22 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
             Ok(o) => {
                 let id = node.scrolls.next_context_id();
                 let kept_top_docs = (!has_top_docs).then_some((o.total, o.lower_bound, o.max_score));
+                let shard_sort = match &o.sorted {
+                    Some(w) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
+                    None => None,
+                };
                 if relevant[local] {
-                    map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, last_access: Instant::now(), keep_alive_ms });
+                    // FetchContext.fetchScores: a sorted search with
+                    // track_scores scores its hits in the fetch phase
+                    let fetch_scores = sort.is_some() && track_scores;
+                    map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, fetch_scores, last_access: Instant::now(), keep_alive_ms });
                 }
                 results.push(Ok(ShardQueryResult {
                     context_id: Some(ContextId { id, session_id: session_id.clone(), searcher_id: None }),
                     from,
                     size,
                     top_docs: kept_top_docs,
+                    sort: shard_sort,
                     timed_out: o.timed_out,
                     terminated_early: o.terminated_early,
                     // the search thread pool's task execution EWMA and
@@ -259,14 +308,12 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let response = crate::remote_search::run(node, &search).map_err(|e| {
-        // a search of one shard fails with that shard's failure
-        if e.error_type == "search_phase_execution_exception" && e.root_causes.len() == 1 {
-            e.root_causes[0].clone()
-        } else {
-            e
+    let (response, sorted) = crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
+    if let Some(w) = &sorted {
+        if w.hits.len() != response.hits.hits.len() {
+            return Err(EsException::internal(format!("{} sorted hits for {} hits", w.hits.len(), response.hits.hits.len())));
         }
-    })?;
+    }
     let (total, lower_bound) = response.hits.total.unwrap_or((0, false));
     Ok(ShardOutcome {
         total,
@@ -275,7 +322,70 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
         timed_out: response.timed_out,
         terminated_early: response.terminated_early,
         hits: response.hits.hits,
+        sorted,
     })
+}
+
+/// A search of one shard fails with that shard's failure
+fn one_shard_failure(e: EsException) -> EsException {
+    if e.error_type == "search_phase_execution_exception" && e.root_causes.len() == 1 {
+        e.root_causes[0].clone()
+    } else {
+        e
+    }
+}
+
+/// The handler of the can-match phase
+pub fn can_match_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = CanMatchNodeRequest::read_request(body, version).map_err(unreadable)?;
+        let results: Vec<_> = request.shards.iter().map(|shard| can_match_shard(&node, &request, shard).map_err(|e| from_es_exception(&e))).collect();
+        let mut out = StreamOut::new();
+        write_can_match_response(&results, &mut out);
+        Ok(out.into_bytes())
+    })
+}
+
+/// SearchService.canMatch for one shard: a shard whose index is not here
+/// fails; otherwise the request can match there unless its query rewrites
+/// to match_none (this node's own pre-filter decides), any failure
+/// answering that it can. A shard read through a point in time, reached
+/// through a filtering alias, or that waits for a checkpoint (assumed to
+/// wait for a refresh) can match. A shard that can match gives the
+/// bounds of the primary sort field, which the coordinator orders the
+/// shards by (and so breaks ties between their documents).
+fn can_match_shard(node: &Node, r: &CanMatchNodeRequest, shard: &CanMatchShard) -> Result<CanMatchShardResponse, EsException> {
+    crate::shard_get::index_service_safe(node, &shard.shard_id)?;
+    let can = CanMatchShardResponse { can_match: true, min_and_max: None };
+    if shard.reader_id.is_some() || shard.alias_filter.filter.is_some() || shard.wait_for_checkpoint != -2 || r.scroll.is_some() {
+        return Ok(can);
+    }
+    let search = es_transport::search::SearchRequest {
+        parent_task: None,
+        search_type: r.search_type,
+        indices: vec![shard.shard_id.index.clone()],
+        routing: None,
+        preference: Some(format!("_shards:{}", shard.shard_id.shard)),
+        scroll: None,
+        source: r.source.clone(),
+        indices_options: r.indices_options,
+        request_cache: r.request_cache,
+        batched_reduce_size: 512,
+        max_concurrent_shard_requests: 5,
+        pre_filter_shard_size: None,
+        allow_partial_search_results: Some(r.allow_partial_search_results),
+        local_cluster_alias: None,
+        absolute_start_millis: es_transport::search::DEFAULT_ABSOLUTE_START_MILLIS,
+        final_reduce: true,
+        ccs_minimize_roundtrips: false,
+        wait_for_checkpoints: Vec::new(),
+        wait_for_checkpoints_timeout: r.wait_for_checkpoints_timeout.clone(),
+        force_synthetic_source: false,
+        project_routing: None,
+        routing_from_slice: false,
+    };
+    let (can_match, bounds) = crate::remote_search::can_match(node, &search).unwrap_or((true, None));
+    Ok(CanMatchShardResponse { can_match, min_and_max: bounds.map(|(min, max)| (min.wire(), max.wire())) })
 }
 
 /// The handler of the fetch phase
@@ -299,9 +409,12 @@ fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsExcep
             return Err(EsException::java("illegal_argument_exception", format!("docID must be >= 0 and < maxDoc={} (got docID={doc})", context.hits.len())));
         };
         let mut hit = hit.clone();
-        // the fetch phase scores nothing; the coordinator sets the score
-        // and the shard of each hit it merges
-        hit.score = f32::NAN;
+        // the fetch phase scores the hits of a sorted search with
+        // track_scores (FetchScorePhase); the coordinator sets the score of
+        // the others, and the shard of each hit it merges
+        if !context.fetch_scores {
+            hit.score = f32::NAN;
+        }
         hit.shard = None;
         hits.push(hit);
     }

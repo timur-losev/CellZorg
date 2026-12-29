@@ -199,6 +199,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::bulk::BULK_SHARD_ACTION_NAME, crate::shard_bulk::bulk_shard_handler(node.clone())),
             (es_transport::replication::REFRESH_SHARD_ACTION_NAME, crate::shard_bulk::refresh_shard_handler(node.clone())),
             (es_transport::update::UPDATE_SHARD_ACTION_NAME, crate::shard_bulk::update_shard_handler(node.clone())),
+            (es_transport::search_phases::CAN_MATCH_ACTION_NAME, crate::search_phases::can_match_handler(node.clone())),
             (es_transport::search_phases::NODE_QUERY_ACTION_NAME, crate::search_phases::node_query_handler(node.clone())),
             (es_transport::search_phases::FETCH_ID_ACTION_NAME, crate::search_phases::fetch_handler()),
             (

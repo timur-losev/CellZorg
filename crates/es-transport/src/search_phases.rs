@@ -23,6 +23,12 @@
 //   common/lucene/Lucene.java (writeTopDocsIncludingShardIndex, writeTotalHits,
 //     readScoreDoc)
 //   cluster/routing/SplitShardCountSummary.java
+//   action/search/CanMatchNodeRequest.java, action/search/CanMatchNodeResponse.java,
+//     search/CanMatchShardResponse.java, search/sort/MinAndMax.java
+//   common/lucene/Lucene.java (writeSortField, rewriteMergeSortField,
+//     writeMissingValue, writeSortValue, writeFieldDoc)
+//   search/DocValueFormat.java (the named writeables: raw, bool, ip,
+//     date_time, tsid)
 //
 // The search phases a coordinating node runs against the shards this node
 // holds: the query of all of a node's shards in one request (the batched
@@ -200,6 +206,125 @@ impl NodeQueryRequest {
     }
 }
 
+/// SearchTransportService.QUERY_CAN_MATCH_NODE_NAME
+pub const CAN_MATCH_ACTION_NAME: &str = "indices:data/read/search[can_match][n]";
+
+/// A shard of a can-match request (CanMatchNodeRequest.Shard): the indices
+/// the search named, the shard, the coordinator's index of it, the filter
+/// of the aliases it was reached through, its index boost, the point in
+/// time context it reads (and its keep alive), and the checkpoint the
+/// search waits for (-2: none)
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanMatchShard {
+    pub indices: Vec<String>,
+    pub shard_id: ShardId,
+    pub shard_index: i32,
+    pub alias_filter: AliasFilter,
+    pub boost: f32,
+    pub reader_id: Option<ContextId>,
+    pub keep_alive: Option<TimeValue>,
+    pub wait_for_checkpoint: i64,
+}
+
+/// CanMatchNodeRequest: the search's source and options, then the shards
+/// of the node to ask
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanMatchNodeRequest {
+    pub parent_task: ParentTask,
+    pub source: Option<SearchSource>,
+    pub indices_options: IndicesOptions,
+    pub search_type: u8,
+    pub scroll: Option<TimeValue>,
+    pub request_cache: Option<bool>,
+    pub allow_partial_search_results: bool,
+    pub total_shards: i32,
+    pub now_in_millis: i64,
+    pub cluster_alias: Option<String>,
+    pub wait_for_checkpoints_timeout: TimeValue,
+    pub shards: Vec<CanMatchShard>,
+}
+
+impl CanMatchNodeRequest {
+    pub fn read_request(body: &[u8], version: TransportVersion) -> Result<CanMatchNodeRequest> {
+        let mut input = StreamIn::new(body);
+        let parent_task = read_parent_task(&mut input)?;
+        let source = if input.read_bool()? { Some(SearchSource::read(&mut input, version)?) } else { None };
+        let indices_options = IndicesOptions::read(&mut input, version)?;
+        let search_type = input.read_byte()?;
+        if search_type > MAX_SEARCH_TYPE {
+            return Err(StreamError(format!("No search type for [{search_type}]")).into());
+        }
+        let scroll = TimeValue::read_optional(&mut input)?;
+        let request_cache = input.read_optional_bool()?;
+        let allow_partial_search_results = input.read_bool()?;
+        let total_shards = input.read_vint()?;
+        let now_in_millis = input.read_vlong()?;
+        let cluster_alias = input.read_optional_string()?;
+        let wait_for_checkpoints_timeout = TimeValue::read(&mut input)?;
+        let n = input.read_vint()?;
+        let mut shards = Vec::with_capacity(n.max(0) as usize);
+        for _ in 0..n.max(0) {
+            let indices = read_strings(&mut input)?;
+            let shard_id = ShardId::read(&mut input)?;
+            let shard_index = input.read_vint()?;
+            let alias_filter = AliasFilter::read(&mut input)?;
+            let boost = input.read_float()?;
+            let reader_id = read_optional_context(&mut input)?;
+            let keep_alive = TimeValue::read_optional(&mut input)?;
+            let wait_for_checkpoint = input.read_long()?;
+            read_split(&mut input, version)?;
+            shards.push(CanMatchShard { indices, shard_id, shard_index, alias_filter, boost, reader_id, keep_alive, wait_for_checkpoint });
+        }
+        expect_end(&input, CAN_MATCH_ACTION_NAME)?;
+        Ok(CanMatchNodeRequest {
+            parent_task,
+            source,
+            indices_options,
+            search_type,
+            scroll,
+            request_cache,
+            allow_partial_search_results,
+            total_shards,
+            now_in_millis,
+            cluster_alias,
+            wait_for_checkpoints_timeout,
+            shards,
+        })
+    }
+}
+
+/// A shard's CanMatchShardResponse: whether the search can match there, and
+/// the minimum and maximum of the primary sort field (MinAndMax), which
+/// the coordinator orders the shards by
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanMatchShardResponse {
+    pub can_match: bool,
+    pub min_and_max: Option<(SortFieldValue, SortFieldValue)>,
+}
+
+/// CanMatchNodeResponse: each shard's response or failure, in the
+/// request's order
+pub fn write_can_match_response(results: &[std::result::Result<CanMatchShardResponse, WireException>], out: &mut StreamOut) {
+    out.write_vint(results.len() as i32);
+    for result in results {
+        match result {
+            Ok(r) => {
+                out.write_bool(true);
+                out.write_bool(r.can_match);
+                out.write_bool(r.min_and_max.is_some());
+                if let Some((min, max)) = &r.min_and_max {
+                    min.write(out);
+                    max.write(out);
+                }
+            }
+            Err(e) => {
+                out.write_bool(false);
+                e.write(out);
+            }
+        }
+    }
+}
+
 /// InboundHandler's check that a request was read whole
 fn expect_end(input: &StreamIn<'_>, action: &str) -> Result<()> {
     if input.remaining() != 0 {
@@ -228,6 +353,9 @@ pub struct ShardQueryResult {
     pub size: i32,
     /// the kept top documents: total hits, lower bound, maximum score
     pub top_docs: Option<(i64, bool, f32)>,
+    /// a sorted search's: each sort entry's format, and its merged sort
+    /// fields (the kept top documents are then TopFieldDocs)
+    pub sort: Option<(Vec<DocValueFormat>, Vec<MergeSortField>)>,
     pub timed_out: bool,
     pub terminated_early: Option<bool>,
     pub service_time_ewma: i64,
@@ -251,16 +379,32 @@ impl ShardQueryResult {
         }
         out.write_vint(self.from);
         out.write_vint(self.size);
-        // no sort value formats
-        out.write_vint(0);
+        // the sort value formats: their number plus one, 0 for none
+        match &self.sort {
+            Some((formats, _)) => {
+                out.write_vint(formats.len() as i32 + 1);
+                formats.iter().for_each(|f| f.write(out));
+            }
+            None => out.write_vint(0),
+        }
         // the top documents (TopDocsAndMaxScore), unless consumed
         match self.top_docs {
             Some((total, lower_bound, max_score)) => {
                 out.write_bool(true);
-                // Lucene.writeTopDocs: score documents
-                out.write_byte(0);
-                write_total_hits(out, total, lower_bound);
-                out.write_float(max_score);
+                // Lucene.writeTopDocs: field or score documents (none)
+                match &self.sort {
+                    Some((_, fields)) => {
+                        out.write_byte(1);
+                        write_total_hits(out, total, lower_bound);
+                        out.write_float(max_score);
+                        write_sort_fields(fields, out);
+                    }
+                    None => {
+                        out.write_byte(0);
+                        write_total_hits(out, total, lower_bound);
+                        out.write_float(max_score);
+                    }
+                }
                 out.write_vint(0);
             }
             None => out.write_bool(false),
@@ -299,21 +443,153 @@ fn write_directory_metrics(out: &mut StreamOut, version: TransportVersion) {
 }
 
 /// A score document of the node's reduced top documents: the document,
-/// its score and the coordinator's index of its shard
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// its score, the coordinator's index of its shard, and in a sorted
+/// search its sort values (a FieldDoc)
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScoreDoc {
     pub doc: i32,
     pub score: f32,
     pub shard_index: i32,
+    pub fields: Vec<SortFieldValue>,
 }
 
-/// The reduced top documents (score sorted): the total hits (a lower bound
-/// or exact) and the score documents
+/// The reduced top documents: the total hits (a lower bound or exact), the
+/// merged sort fields of a sorted search (TopFieldDocs) and the score
+/// documents
 #[derive(Debug, Clone, PartialEq)]
 pub struct TopDocs {
     pub total_hits: i64,
     pub lower_bound: bool,
+    pub sort_fields: Option<Vec<MergeSortField>>,
     pub score_docs: Vec<ScoreDoc>,
+}
+
+/// SortField.Type, by its ordinal (the types a merged sort field has)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LuceneSortType {
+    Score = 0,
+    Doc = 1,
+    String = 2,
+    Int = 3,
+    Float = 4,
+    Long = 5,
+    Double = 6,
+}
+
+/// The missing value of a merged sort field (writeMissingValue): a generic
+/// value (null here: the numeric comparator sources give none), or
+/// SortField.STRING_FIRST or STRING_LAST
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMissing {
+    Null,
+    StringFirst,
+    StringLast,
+}
+
+/// A shard's SortField as Lucene.rewriteMergeSortField turns it into the
+/// generic one the coordinator merges by: its field (none for the score
+/// and the doc), type, missing value and direction
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeSortField {
+    pub field: Option<String>,
+    pub ty: LuceneSortType,
+    pub missing: SortMissing,
+    pub reverse: bool,
+}
+
+impl MergeSortField {
+    /// Lucene.writeSortField
+    fn write(&self, out: &mut StreamOut) {
+        out.write_optional_string(self.field.as_deref());
+        out.write_vint(self.ty as i32);
+        match self.missing {
+            SortMissing::Null => {
+                out.write_byte(0);
+                // writeGenericValue(null)
+                out.write_byte(0xff);
+            }
+            SortMissing::StringFirst => out.write_byte(1),
+            SortMissing::StringLast => out.write_byte(2),
+        }
+        out.write_bool(self.reverse);
+    }
+}
+
+fn write_sort_fields(fields: &[MergeSortField], out: &mut StreamOut) {
+    out.write_vint(fields.len() as i32);
+    fields.iter().for_each(|f| f.write(out));
+}
+
+/// A FieldDoc's value for one sort entry (Lucene.writeSortValue): the
+/// Java classes a comparator gives
+#[derive(Debug, Clone, PartialEq)]
+pub enum SortFieldValue {
+    Null,
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    BytesRef(Vec<u8>),
+}
+
+impl SortFieldValue {
+    fn write(&self, out: &mut StreamOut) {
+        match self {
+            SortFieldValue::Null => out.write_byte(0),
+            SortFieldValue::Int(i) => {
+                out.write_byte(2);
+                out.write_int(*i);
+            }
+            SortFieldValue::Long(l) => {
+                out.write_byte(3);
+                out.write_long(*l);
+            }
+            SortFieldValue::Float(f) => {
+                out.write_byte(4);
+                out.write_float(*f);
+            }
+            SortFieldValue::Double(d) => {
+                out.write_byte(5);
+                out.write_double(*d);
+            }
+            SortFieldValue::BytesRef(b) => {
+                out.write_byte(9);
+                out.write_byte_array(b);
+            }
+        }
+    }
+}
+
+/// A sort entry's DocValueFormat (a named writeable)
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocValueFormat {
+    Raw,
+    Bool,
+    Ip,
+    /// DateTime: the formatter's pattern and locale, the zone, the
+    /// resolution (milliseconds 0, nanoseconds 1) and whether sort values
+    /// are formatted (a requested format)
+    DateTime { pattern: String, locale: String, zone: String, nanos: bool, format_sort_values: bool },
+    Tsid,
+}
+
+impl DocValueFormat {
+    fn write(&self, out: &mut StreamOut) {
+        match self {
+            DocValueFormat::Raw => out.write_string("raw"),
+            DocValueFormat::Bool => out.write_string("bool"),
+            DocValueFormat::Ip => out.write_string("ip"),
+            DocValueFormat::Tsid => out.write_string("tsid"),
+            DocValueFormat::DateTime { pattern, locale, zone, nanos, format_sort_values } => {
+                out.write_string("date_time");
+                out.write_string(pattern);
+                out.write_string(locale);
+                out.write_string(zone);
+                out.write_vint(*nanos as i32);
+                out.write_bool(*format_sort_values);
+            }
+        }
+    }
 }
 
 /// TopDocsStats: the total hits tracking limit, the maximum score
@@ -385,10 +661,18 @@ pub fn write_node_query_response(
             out.write_vint(0);
         }
         Some(t) => {
-            out.write_byte(0);
+            out.write_byte(if t.sort_fields.is_some() { 1 } else { 0 });
             write_total_hits(out, t.total_hits, t.lower_bound);
+            if let Some(fields) = &t.sort_fields {
+                write_sort_fields(fields, out);
+            }
             out.write_vint(t.score_docs.len() as i32);
             for d in &t.score_docs {
+                if t.sort_fields.is_some() {
+                    // Lucene.writeFieldDoc: the values, then the document
+                    out.write_vint(d.fields.len() as i32);
+                    d.fields.iter().for_each(|v| v.write(out));
+                }
                 out.write_vint(d.doc);
                 out.write_float(d.score);
                 out.write_vint(d.shard_index);
@@ -576,6 +860,8 @@ pub fn write_free_context_response(freed: bool, out: &mut StreamOut) {
 mod tests {
     // Method: original.
     use super::*;
+    use crate::search::{SortBuilder, SortOrder};
+    use es_codec::stream::Generic;
 
     // golden bodies captured between two Elasticsearch 9.6.0 nodes: a
     // coordinating-only node searching an index of 2 shards and 3
@@ -598,6 +884,7 @@ mod tests {
             from: 0,
             size,
             top_docs,
+            sort: None,
             timed_out: false,
             terminated_early: None,
             service_time_ewma: ewma,
@@ -622,7 +909,11 @@ mod tests {
         let top_docs = TopDocs {
             total_hits: 2,
             lower_bound: false,
-            score_docs: vec![ScoreDoc { doc: 0, score, shard_index: 1 }, ScoreDoc { doc: 1, score, shard_index: 1 }],
+            sort_fields: None,
+            score_docs: vec![
+                ScoreDoc { doc: 0, score, shard_index: 1, fields: Vec::new() },
+                ScoreDoc { doc: 1, score, shard_index: 1, fields: Vec::new() },
+            ],
         };
         let stats = TopDocsStats {
             track_total_hits_up_to: 10_000,
@@ -653,6 +944,69 @@ mod tests {
         let mut out = StreamOut::new();
         write_node_query_response(&results, None, 0, &stats, &mut out, es());
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_size0.bin").to_vec());
+    }
+
+    fn n_desc() -> Vec<MergeSortField> {
+        vec![MergeSortField { field: Some("n".into()), ty: LuceneSortType::Long, missing: SortMissing::Null, reverse: true }]
+    }
+
+    #[test]
+    fn a_sorted_node_query_response_holds_field_documents() {
+        // sort on the long n, descending: shard 0 holds 3, shard 1 holds 1 and 2
+        let sorted = |id, ewma| {
+            result(id, 10, None, ewma).map(|mut r| {
+                r.sort = Some((vec![DocValueFormat::Raw], n_desc()));
+                r
+            })
+        };
+        let doc = |doc, n, shard_index| ScoreDoc { doc, score: f32::NAN, shard_index, fields: vec![SortFieldValue::Long(n)] };
+        let top_docs = TopDocs { total_hits: 3, lower_bound: false, sort_fields: Some(n_desc()), score_docs: vec![doc(0, 3, 0), doc(1, 2, 1), doc(0, 1, 1)] };
+        let stats = TopDocsStats {
+            track_total_hits_up_to: 10_000,
+            max_score: f32::NEG_INFINITY,
+            total_hits: 3,
+            lower_bound: false,
+            fetch_hits: 3,
+            timed_out: false,
+            terminated_early: None,
+        };
+        let mut out = StreamOut::new();
+        write_node_query_response(&[sorted(11, 2_506_586), sorted(12, 2_865_017)], Some(&top_docs), 0, &stats, &mut out, es());
+        assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_sorted.bin").to_vec());
+    }
+
+    #[test]
+    fn a_can_match_request_reads_its_shards_and_sort() {
+        let r = CanMatchNodeRequest::read_request(include_bytes!("../testdata/can_match_request.bin"), es()).unwrap();
+        assert_eq!(r.shards.iter().map(|s| (s.shard_id.shard, s.shard_index, s.wait_for_checkpoint)).collect::<Vec<_>>(), [(0, 0, -2), (1, 1, -2)]);
+        assert!(r.shards.iter().all(|s| s.indices == ["zz-s"] && s.boost == 1.0 && s.reader_id.is_none() && s.alias_filter.filter.is_none()));
+        assert_eq!((r.total_shards, r.search_type, r.allow_partial_search_results), (2, 1, true));
+        let source = r.source.unwrap();
+        assert_eq!(
+            source.sorts,
+            [SortBuilder::Field {
+                field: "n".into(),
+                missing: Generic::Null,
+                order: Some(SortOrder::Desc),
+                mode: None,
+                unmapped_type: None,
+                numeric_type: None,
+                format: None
+            }]
+        );
+        // the sort writes back as it was read
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let again = SearchSource::read(&mut StreamIn::new(&out.into_bytes()), es()).unwrap();
+        assert_eq!(again, source);
+    }
+
+    #[test]
+    fn a_can_match_response_carries_each_shards_bounds() {
+        let shard = |min, max| Ok(CanMatchShardResponse { can_match: true, min_and_max: Some((SortFieldValue::Long(min), SortFieldValue::Long(max))) });
+        let mut out = StreamOut::new();
+        write_can_match_response(&[shard(3, 3), shard(1, 2)], &mut out);
+        assert_eq!(out.into_bytes(), include_bytes!("../testdata/can_match_response.bin").to_vec());
     }
 
     fn hit(id: &str, source: &str) -> SearchHit {
