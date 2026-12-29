@@ -10,6 +10,9 @@
 //   transport/Lz4TransportDecompressor.java (the LZ4 blocks: magic,
 //     token, little-endian lengths, the unread checksum, the empty end
 //     block)
+//   common/compress/DeflateCompressor.java (its header, a raw deflate
+//     stream at level 3: what a node compresses its partial aggregations
+//     with)
 //
 // The body of a compressed transport message (transport.compress, which
 // compresses indexing data by default) read back: a deflate stream or LZ4
@@ -43,6 +46,15 @@ pub fn decompress(body: &[u8]) -> Result<Vec<u8>, String> {
         // TransportDecompressor.createIllegalState
         h => Err(format!("unknown compression header [{:?}]", String::from_utf8_lossy(h))),
     }
+}
+
+/// DeflateCompressor's form of `data`: its DFL\0 header, then a raw
+/// deflate stream (Deflater(LEVEL 3, nowrap)). The compressed bytes need
+/// not match Java's, only inflate to the same.
+pub fn compress_deflate(data: &[u8]) -> Vec<u8> {
+    let mut out = DEFLATE_HEADER.to_vec();
+    out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(data, 3));
+    out
 }
 
 fn le_i32(b: &[u8]) -> i64 {

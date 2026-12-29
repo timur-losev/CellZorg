@@ -153,6 +153,10 @@ pub struct SearchParams {
     /// where the search leaves whether the request can match there and the
     /// bounds of its primary sort field, in place of running it
     pub(crate) wire_can_match: Option<std::sync::Arc<std::sync::Mutex<Option<crate::sort::CanMatch>>>>,
+    /// the query phase of a node that joined this one, searching one shard:
+    /// where the search leaves the shard's aggregation results, unreduced
+    /// (the node reduces them with its other shards')
+    pub(crate) wire_aggs: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>>,
 }
 
 impl SearchParams {

@@ -117,6 +117,7 @@ mod pipeline;
 pub(crate) mod profile;
 mod range;
 pub(crate) mod reduced;
+pub(crate) mod wire;
 mod sampler;
 mod dedup;
 mod significant;

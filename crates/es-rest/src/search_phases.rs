@@ -22,6 +22,10 @@
 //     mergeTopDocs over TopFieldDocs)
 //   search/fetch/subphase/FetchScorePhase.java, search/fetch/FetchContext.java
 //     (the fetched hits scored when sorted with track_scores)
+//   action/search/QueryPhaseResultConsumer.java (consumePartialMergeResultDataNode,
+//     partialReduce: the shards' aggregations in shard index order),
+//     SearchQueryThenFetchAsyncAction.java (writeReductionFailureResponse:
+//     the contexts released)
 //
 // The search phases a node that joined this one runs against this node's
 // shards. The query of a node's shards (search[query][n]) runs each shard
@@ -51,9 +55,9 @@ use es_index::errors::EsException;
 use es_transport::exception::{from_es_exception, WireException};
 use es_transport::search::{SearchHit, WireError};
 use es_transport::search_phases::{
-    read_free_context_request, write_can_match_response, write_fetch_result, write_free_context_response, write_node_query_response,
-    CanMatchNodeRequest, CanMatchShard, CanMatchShardResponse, ContextId, FetchRequest, NodeQueryRequest, ScoreDoc, ShardQueryResult,
-    TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
+    read_free_context_request, write_can_match_response, write_fetch_result, write_free_context_response,
+    write_node_query_reduction_failure, write_node_query_response, CanMatchNodeRequest, CanMatchShard, CanMatchShardResponse,
+    ContextId, FetchRequest, NodeQueryRequest, ScoreDoc, ShardQueryResult, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
 };
 use es_transport::server::RequestHandler;
 use es_transport::version::TransportVersion;
@@ -138,6 +142,8 @@ struct ShardOutcome {
     hits: Vec<SearchHit>,
     /// a sorted search's sort and its hits' sort values
     sorted: Option<crate::sort::WireSorted>,
+    /// the shard's aggregation results
+    aggs: Option<Vec<es_transport::aggregations::InternalAggregation>>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo
@@ -241,6 +247,20 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     } else {
         None
     };
+    // QueryPhaseResultConsumer.consumePartialMergeResultDataNode: the
+    // shards' aggregations partially reduced, in shard index order
+    let mut shard_aggs: Vec<(i32, Vec<es_transport::aggregations::InternalAggregation>)> = Vec::new();
+    for (local, outcome) in outcomes.iter_mut().enumerate() {
+        if let Ok(o) = outcome {
+            if let Some(a) = o.aggs.take() {
+                shard_aggs.push((r.shards[local].shard_index, a));
+            }
+        }
+    }
+    shard_aggs.sort_by_key(|(index, _)| *index);
+    // a failed reduction goes back in place of the merge result, the
+    // shards' contexts released
+    let reduced_aggs = crate::aggs::wire::partial_reduce(shard_aggs.into_iter().map(|(_, a)| a).collect());
     let relevant: Vec<bool> = (0..r.shards.len()).map(|local| docs.iter().any(|d| d.0 == local)).collect();
     // each shard's result: its context (kept when one of its documents
     // made the top; its id reported either way)
@@ -258,7 +278,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                     Some(w) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
                     None => None,
                 };
-                if relevant[local] {
+                if relevant[local] && reduced_aggs.is_ok() {
                     // FetchContext.fetchScores: a sorted search with
                     // track_scores scores its hits in the fetch phase
                     let fetch_scores = sort.is_some() && track_scores;
@@ -282,7 +302,11 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     }
     drop(map);
     let mut out = StreamOut::new();
-    write_node_query_response(&results, top_docs.as_ref(), 0, &stats, &mut out, version);
+    match &reduced_aggs {
+        Ok(aggs) => write_node_query_response(&results, top_docs.as_ref(), aggs.as_deref(), &stats, &mut out, version),
+        Err(e) => write_node_query_reduction_failure(&results, &from_es_exception(e), &mut out, version),
+    }
+    .map_err(|e| EsException::not_supported(e.to_string()))?;
     Ok(out.into_bytes())
 }
 
@@ -308,7 +332,12 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let (response, sorted) = crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
+    let crate::remote_search::ShardRun { response, sorted, aggs } =
+        crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
+    let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
+        (Some(tree), Some(aggs)) => Some(crate::aggs::wire::shard_results(tree, &aggs)?),
+        _ => None,
+    };
     if let Some(w) = &sorted {
         if w.hits.len() != response.hits.hits.len() {
             return Err(EsException::internal(format!("{} sorted hits for {} hits", w.hits.len(), response.hits.hits.len())));
@@ -323,6 +352,7 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
         terminated_early: response.terminated_early,
         hits: response.hits.hits,
         sorted,
+        aggs,
     })
 }
 

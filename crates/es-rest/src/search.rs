@@ -3997,6 +3997,12 @@ impl Node {
         };
         let aggs_json = if specs.is_empty() || results.is_empty() {
             None
+        } else if let Some(slot) = &outer_params.wire_aggs {
+            // a joined node's query phase: the shard's results go back
+            // unreduced, the node reducing them with its other shards'
+            let mut shard_aggs = results.into_iter().map(|r| r.aggs.expect("collected"));
+            *slot.lock().unwrap() = shard_aggs.next();
+            None
         } else {
             let shard_aggs: Vec<Vec<ShardAgg>> = results.into_iter().map(|r| r.aggs.expect("collected")).collect();
             match crate::aggs::reduce(specs, &agg_tree.pipes, &shard_aggs, typed_keys) {

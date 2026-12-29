@@ -41,8 +41,9 @@
 //
 // What is read or written here is a subset: score-ordered searches whose
 // queries are among match_all, match_none, match, term, terms, range,
-// bool, exists and ids, with field and score sorts (read; the search
-// action itself refuses them), without aggregations, highlighting,
+// bool, exists and ids, with field and score sorts and the aggregations
+// of crate::aggregations (read; the search action itself refuses them),
+// without highlighting,
 // suggesters, rescorers, script fields, collapse, search_after, slices,
 // points in time, knn, rank builders, ext sections or profiling. A request
 // with any other part fails as "not supported yet" (WireError::NotSupported)
@@ -80,9 +81,9 @@ impl std::fmt::Display for WireError {
     }
 }
 
-type Result<T> = std::result::Result<T, WireError>;
+pub(crate) type Result<T> = std::result::Result<T, WireError>;
 
-fn not_supported<T>(what: impl Into<String>) -> Result<T> {
+pub(crate) fn not_supported<T>(what: impl Into<String>) -> Result<T> {
     Err(WireError::NotSupported(what.into()))
 }
 
@@ -694,6 +695,8 @@ pub struct SearchSource {
     pub skip_inner_hits: bool,
     /// the sorts, in order (none: by score)
     pub sorts: Vec<SortBuilder>,
+    /// the aggregations (crate::aggregations)
+    pub aggregations: Option<crate::aggregations::AggregationTree>,
 }
 
 /// SortOrder, by its ordinal
@@ -821,6 +824,7 @@ impl Default for SearchSource {
             runtime_mappings: Vec::new(),
             skip_inner_hits: false,
             sorts: Vec::new(),
+            aggregations: None,
         }
     }
 }
@@ -836,9 +840,8 @@ fn embeddings_version() -> TransportVersion {
 impl SearchSource {
     /// SearchSourceBuilder(StreamInput), refusing the parts not handled
     pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchSource> {
-        if input.read_bool()? {
-            return source_part("aggregations");
-        }
+        let aggregations =
+            if input.read_bool()? { Some(crate::aggregations::AggregationTree::read(input)?) } else { None };
         let explain = input.read_optional_bool()?;
         let fetch_source = if input.read_bool()? { Some(FetchSource::read(input, version)?) } else { None };
         let docvalue_fields = FieldAndFormat::read_list(input)?;
@@ -938,13 +941,19 @@ impl SearchSource {
             runtime_mappings,
             skip_inner_hits,
             sorts,
+            aggregations,
         })
     }
 
     /// SearchSourceBuilder.writeTo
     pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
-        // no aggregations
-        out.write_bool(false);
+        match &self.aggregations {
+            Some(a) => {
+                out.write_bool(true);
+                a.write(out);
+            }
+            None => out.write_bool(false),
+        }
         out.write_optional_bool(self.explain);
         match &self.fetch_source {
             Some(f) => {

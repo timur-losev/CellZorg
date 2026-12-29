@@ -15,6 +15,13 @@
 //   index/query/AbstractQueryBuilder.java (boostAndQueryNameToXContent,
 //     maybeConvertToString)
 //   common/unit/Fuzziness.java (toXContent)
+//   search/sort/FieldSortBuilder.java, search/sort/ScoreSortBuilder.java (toXContent)
+//   search/aggregations/AggregatorFactories.java (Builder.toXContent),
+//     search/aggregations/AbstractAggregationBuilder.java (toXContent: meta,
+//     the sub-aggregations), search/aggregations/support/ValuesSourceAggregationBuilder.java
+//     (internalXContent), search/aggregations/bucket/terms/TermsAggregationBuilder.java
+//     (doXContentBody), search/aggregations/bucket/terms/IncludeExclude.java
+//     (toXContent), search/aggregations/InternalOrder.java (toXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //
@@ -89,26 +96,39 @@ pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::Search
     if request.source.as_ref().is_some_and(|s| !s.sorts.is_empty()) {
         return Err(not_supported("the [sort] section of a search source"));
     }
+    // nor the aggregations
+    if request.source.as_ref().is_some_and(|s| s.aggregations.is_some()) {
+        return Err(not_supported("the [aggregations] section of a search source"));
+    }
     let response = execute(node, request, Slots::default())?;
     response_of(node, &response.body, request.local_cluster_alias.as_deref(), false)
 }
 
 /// The search of one shard a node that joined this one asks for in its
-/// query phase, and a sorted search's sort and sort values (which the
-/// hits of the response then go without)
-pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<(search::SearchResponse, Option<crate::sort::WireSorted>), EsException> {
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let response = execute(node, request, Slots { sort: Some(slot.clone()), can_match: None })?;
+/// query phase: its response, a sorted search's sort and sort values
+/// (which the hits of the response then go without) and the shard's
+/// aggregation results, unreduced
+pub(crate) struct ShardRun {
+    pub response: search::SearchResponse,
+    pub sorted: Option<crate::sort::WireSorted>,
+    pub aggs: Option<Vec<crate::aggs::ShardAgg>>,
+}
+
+pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun, EsException> {
+    let sort = Arc::new(std::sync::Mutex::new(None));
+    let aggs = Arc::new(std::sync::Mutex::new(None));
+    let response = execute(node, request, Slots { sort: Some(sort.clone()), can_match: None, aggs: Some(aggs.clone()) })?;
     let response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
-    let sorted = slot.lock().unwrap().take();
-    Ok((response, sorted))
+    let sorted = sort.lock().unwrap().take();
+    let aggs = aggs.lock().unwrap().take();
+    Ok(ShardRun { response, sorted, aggs })
 }
 
 /// Whether the search can match on the one shard it names (the can-match
 /// phase of a node that joined this one)
 pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::sort::CanMatch, EsException> {
     let slot = Arc::new(std::sync::Mutex::new(None));
-    execute(node, request, Slots { sort: None, can_match: Some(slot.clone()) })?;
+    execute(node, request, Slots { sort: None, can_match: Some(slot.clone()), aggs: None })?;
     let can_match = slot.lock().unwrap().take();
     Ok(can_match.unwrap_or((true, None)))
 }
@@ -118,6 +138,7 @@ pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::s
 struct Slots {
     sort: Option<Arc<std::sync::Mutex<Option<crate::sort::WireSorted>>>>,
     can_match: Option<Arc<std::sync::Mutex<Option<crate::sort::CanMatch>>>>,
+    aggs: Option<Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>>,
 }
 
 /// The search of a request, run as this node runs a REST search
@@ -155,6 +176,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.named_queries_score = true;
     params.wire_sort = slots.sort;
     params.wire_can_match = slots.can_match;
+    params.wire_aggs = slots.aggs;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -476,7 +498,117 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     if !s.sorts.is_empty() {
         m.insert("sort".into(), Value::Array(s.sorts.iter().map(sort_json).collect::<Result<_, _>>()?));
     }
+    if let Some(aggs) = &s.aggregations {
+        m.insert("aggs".into(), aggs_json(aggs)?);
+    }
     Ok(Value::Object(m))
+}
+
+/// The aggregations as AggregatorFactories.Builder.toXContent prints them:
+/// each by name, its type's body, `meta` and its sub-aggregations
+fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value, EsException> {
+    use es_transport::aggregations::BuilderKind;
+    let mut m = Map::new();
+    for a in &tree.aggs {
+        let mut body = Map::new();
+        match &a.kind {
+            BuilderKind::Terms(t) => {
+                body.insert("terms".into(), terms_json(t)?);
+            }
+            BuilderKind::Metric { ty, source } => {
+                body.insert(ty.name().into(), Value::Object(values_source_json(source, ty.name())?));
+            }
+        }
+        if a.metadata != Generic::Null {
+            body.insert("meta".into(), generic_json(&a.metadata)?);
+        }
+        if !a.subs.aggs.is_empty() {
+            body.insert("aggs".into(), aggs_json(&a.subs)?);
+        }
+        m.insert(a.name.clone(), Value::Object(body));
+    }
+    Ok(Value::Object(m))
+}
+
+/// ValuesSourceAggregationBuilder's fields as its toXContent prints them
+fn values_source_json(s: &es_transport::aggregations::ValuesSource, agg: &str) -> Result<Map<String, Value>, EsException> {
+    let mut o = Map::new();
+    if let Some(f) = &s.field {
+        o.insert("field".into(), Value::String(f.clone()));
+    }
+    if let Some(id) = s.value_type {
+        let name = es_transport::aggregations::value_type_name(id).unwrap_or_default();
+        o.insert("value_type".into(), Value::String(name.into()));
+    }
+    if let Some(f) = &s.format {
+        o.insert("format".into(), Value::String(f.clone()));
+    }
+    if s.missing != Generic::Null {
+        o.insert("missing".into(), generic_json(&s.missing)?);
+    }
+    // the formats of the results are in UTC only
+    if s.time_zone.is_some() {
+        return Err(not_supported(&format!("the [time_zone] of a [{agg}] aggregation")));
+    }
+    Ok(o)
+}
+
+/// A bucket order as InternalOrder.toXContent prints it
+fn order_json(order: &es_transport::aggregations::BucketOrder) -> Value {
+    use es_transport::aggregations::BucketOrder as O;
+    let dir = |asc: bool| Value::String(if asc { "asc" } else { "desc" }.into());
+    match order {
+        O::CountDesc => wrap("_count", dir(false)),
+        O::CountAsc => wrap("_count", dir(true)),
+        O::KeyDesc => wrap("_key", dir(false)),
+        O::KeyAsc => wrap("_key", dir(true)),
+        O::Aggregation { path, asc } => wrap(path, dir(*asc)),
+        O::Compound(orders) => Value::Array(orders.iter().map(order_json).collect()),
+    }
+}
+
+/// TermsAggregationBuilder.doXContentBody
+fn terms_json(t: &es_transport::aggregations::TermsBuilder) -> Result<Value, EsException> {
+    let mut o = values_source_json(&t.source, "terms")?;
+    o.insert("size".into(), Value::from(t.required_size));
+    o.insert("min_doc_count".into(), Value::from(t.min_doc_count));
+    o.insert("shard_min_doc_count".into(), Value::from(t.shard_min_doc_count));
+    if t.shard_size != -1 {
+        o.insert("shard_size".into(), Value::from(t.shard_size));
+    }
+    o.insert("show_term_doc_count_error".into(), Value::Bool(t.show_term_doc_count_error));
+    o.insert("order".into(), order_json(&t.order));
+    if let Some(h) = &t.execution_hint {
+        o.insert("execution_hint".into(), Value::String(h.clone()));
+    }
+    if let Some(m) = t.collect_mode {
+        o.insert("collect_mode".into(), Value::String(m.into()));
+    }
+    if let Some(ie) = &t.include_exclude {
+        let terms = |values: &[Vec<u8>]| -> Result<Value, EsException> {
+            values
+                .iter()
+                .map(|v| String::from_utf8(v.clone()).map(Value::String).map_err(|_| not_supported("include or exclude terms that are not UTF-8")))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array)
+        };
+        if ie.num_partitions > 0 {
+            let mut p = Map::new();
+            p.insert("partition".into(), Value::from(ie.partition));
+            p.insert("num_partitions".into(), Value::from(ie.num_partitions));
+            o.insert("include".into(), Value::Object(p));
+        } else if let Some(values) = &ie.include_values {
+            o.insert("include".into(), terms(values)?);
+        } else if let Some((Some(include), _)) = &ie.regex {
+            o.insert("include".into(), Value::String(include.clone()));
+        }
+        if let Some(values) = &ie.exclude_values {
+            o.insert("exclude".into(), terms(values)?);
+        } else if let Some((_, Some(exclude))) = &ie.regex {
+            o.insert("exclude".into(), Value::String(exclude.clone()));
+        }
+    }
+    Ok(Value::Object(o))
 }
 
 /// A sort as FieldSortBuilder and ScoreSortBuilder.toXContent print it

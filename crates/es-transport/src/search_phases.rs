@@ -4,8 +4,9 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   action/search/SearchQueryThenFetchAsyncAction.java (NODE_SEARCH_ACTION_NAME,
-//     NodeQueryRequest, ShardToQuery, NodeQueryResponse, writeSuccessfulResponse)
-//   action/search/QueryPhaseResultConsumer.java (MergeResult.writeTo)
+//     NodeQueryRequest, ShardToQuery, NodeQueryResponse, writeSuccessfulResponse,
+//     writeReductionFailureResponse)
+//   action/search/QueryPhaseResultConsumer.java (MergeResult.writeTo, writeAggs)
 //   action/search/SearchPhaseController.java (TopDocsStats.writeTo)
 //   action/search/SearchTransportService.java (FETCH_ID_ACTION_NAME,
 //     FREE_CONTEXT_SCROLL_ACTION_NAME, FREE_CONTEXT_ACTION_NAME,
@@ -28,7 +29,7 @@
 //   common/lucene/Lucene.java (writeSortField, rewriteMergeSortField,
 //     writeMissingValue, writeSortValue, writeFieldDoc)
 //   search/DocValueFormat.java (the named writeables: raw, bool, ip,
-//     date_time, tsid)
+//     date_time, tsid, decimal)
 //
 // The search phases a coordinating node runs against the shards this node
 // holds: the query of all of a node's shards in one request (the batched
@@ -571,15 +572,21 @@ pub enum DocValueFormat {
     /// are formatted (a requested format)
     DateTime { pattern: String, locale: String, zone: String, nanos: bool, format_sort_values: bool },
     Tsid,
+    /// Decimal: a java.text.DecimalFormat pattern
+    Decimal(String),
 }
 
 impl DocValueFormat {
-    fn write(&self, out: &mut StreamOut) {
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         match self {
             DocValueFormat::Raw => out.write_string("raw"),
             DocValueFormat::Bool => out.write_string("bool"),
             DocValueFormat::Ip => out.write_string("ip"),
             DocValueFormat::Tsid => out.write_string("tsid"),
+            DocValueFormat::Decimal(pattern) => {
+                out.write_string("decimal");
+                out.write_string(pattern);
+            }
             DocValueFormat::DateTime { pattern, locale, zone, nanos, format_sort_values } => {
                 out.write_string("date_time");
                 out.write_string(pattern);
@@ -626,29 +633,18 @@ fn write_total_hits(out: &mut StreamOut, value: i64, lower_bound: bool) {
 
 /// NodeQueryResponse, written as the data node writes its successful one:
 /// each shard's result or failure in the request's order, no reduction
-/// failure, then the merge result (the reduced top documents, no
-/// aggregations, the estimated size) and the hit statistics
+/// failure, then the merge result (the reduced top documents, the
+/// partially reduced aggregations, the estimated size: their uncompressed
+/// size) and the hit statistics
 pub fn write_node_query_response(
     results: &[std::result::Result<ShardQueryResult, WireException>],
     top_docs: Option<&TopDocs>,
-    estimated_size: i64,
+    aggs: Option<&[crate::aggregations::InternalAggregation]>,
     stats: &TopDocsStats,
     out: &mut StreamOut,
     version: TransportVersion,
-) {
-    out.write_vint(results.len() as i32);
-    for result in results {
-        match result {
-            Ok(r) => {
-                out.write_bool(true);
-                r.write(out, version);
-            }
-            Err(e) => {
-                out.write_bool(false);
-                e.write(out);
-            }
-        }
-    }
+) -> crate::search::Result<()> {
+    write_shard_results(results, out, version);
     if version.supports(self::version("batched_response_might_include_reduction_failure")) {
         out.write_bool(false);
     }
@@ -679,10 +675,56 @@ pub fn write_node_query_response(
             }
         }
     }
-    // reduced aggregations
-    out.write_bool(false);
+    // the reduced aggregations
+    let estimated_size = match aggs {
+        Some(aggs) => {
+            out.write_bool(true);
+            crate::aggregations::write_delayable_aggregations(aggs, out, version)?
+        }
+        None => {
+            out.write_bool(false);
+            0
+        }
+    };
     out.write_vlong(estimated_size);
     stats.write(out);
+    Ok(())
+}
+
+/// Each shard's result or failure, in the request's order
+fn write_shard_results(results: &[std::result::Result<ShardQueryResult, WireException>], out: &mut StreamOut, version: TransportVersion) {
+    out.write_vint(results.len() as i32);
+    for result in results {
+        match result {
+            Ok(r) => {
+                out.write_bool(true);
+                r.write(out, version);
+            }
+            Err(e) => {
+                out.write_bool(false);
+                e.write(out);
+            }
+        }
+    }
+}
+
+/// NodeQueryResponse, written as the data node writes it when the partial
+/// reduction of its shards' results failed (writeReductionFailureResponse):
+/// each shard's result or failure, then the reduction's failure in place
+/// of the merge result
+pub fn write_node_query_reduction_failure(
+    results: &[std::result::Result<ShardQueryResult, WireException>],
+    failure: &WireException,
+    out: &mut StreamOut,
+    version: TransportVersion,
+) -> crate::search::Result<()> {
+    if !version.supports(self::version("batched_response_might_include_reduction_failure")) {
+        return crate::search::not_supported("a reduction failure for a node of an older transport version");
+    }
+    write_shard_results(results, out, version);
+    out.write_bool(true);
+    failure.write(out);
+    Ok(())
 }
 
 /// The parts of a ShardSearchRequest a fetch request carries along: the
@@ -904,6 +946,45 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_aggregations() {
+        use crate::aggregations::{BucketOrder, BuilderKind, MetricType};
+        let golden = include_bytes!("../testdata/node_query_request_aggs.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.as_ref().unwrap();
+        let tree = source.aggregations.as_ref().unwrap();
+        let shape = |t: &crate::aggregations::AggregationTree| -> Vec<(String, String, Option<String>)> {
+            t.aggs
+                .iter()
+                .map(|a| match &a.kind {
+                    BuilderKind::Terms(t) => (a.name.clone(), format!("terms {} {:?}", t.required_size, t.order), t.source.field.clone()),
+                    BuilderKind::Metric { ty, source } => (a.name.clone(), ty.name().to_string(), source.field.clone()),
+                })
+                .collect()
+        };
+        let count_then_key = BucketOrder::Compound(vec![BucketOrder::CountDesc, BucketOrder::KeyAsc]);
+        assert_eq!(shape(tree), [("a".to_string(), format!("terms 10 {count_then_key:?}"), Some("g".to_string()))]);
+        let a = &tree.aggs[0];
+        assert_eq!(
+            shape(&a.subs),
+            [
+                ("b".to_string(), format!("terms 2 {count_then_key:?}"), Some("k".to_string())),
+                ("av".to_string(), MetricType::Avg.name().to_string(), Some("d".to_string())),
+            ]
+        );
+        assert_eq!(
+            shape(&a.subs.aggs[0].subs),
+            [("s".to_string(), "sum".to_string(), Some("d".to_string())), ("m".to_string(), "max".to_string(), Some("n".to_string()))]
+        );
+        let BuilderKind::Terms(t) = &a.kind else { unreachable!() };
+        assert_eq!((t.shard_size, t.min_doc_count, t.shard_min_doc_count, t.collect_mode), (-1, 1, 0, None));
+        // the search source, written again, is the request's own bytes
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let written = out.into_bytes();
+        assert!(golden.windows(written.len()).any(|w| w == written.as_slice()));
+    }
+
+    #[test]
     fn a_node_query_response_is_written_as_the_data_node_writes_it() {
         let score = f32::from_bits(0x3e3ab281);
         let top_docs = TopDocs {
@@ -925,7 +1006,7 @@ mod tests {
             terminated_early: None,
         };
         let mut out = StreamOut::new();
-        write_node_query_response(&[result(1, 10, None, 0), result(2, 10, None, 3_105_260)], Some(&top_docs), 0, &stats, &mut out, es());
+        write_node_query_response(&[result(1, 10, None, 0), result(2, 10, None, 3_105_260)], Some(&top_docs), None, &stats, &mut out, es()).unwrap();
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response.bin").to_vec());
     }
 
@@ -942,7 +1023,7 @@ mod tests {
         };
         let results = [result(5, 0, Some((1, false, f32::NAN)), 4_170_439), result(6, 0, Some((2, false, f32::NAN)), 4_170_439)];
         let mut out = StreamOut::new();
-        write_node_query_response(&results, None, 0, &stats, &mut out, es());
+        write_node_query_response(&results, None, None, &stats, &mut out, es()).unwrap();
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_size0.bin").to_vec());
     }
 
@@ -971,7 +1052,7 @@ mod tests {
             terminated_early: None,
         };
         let mut out = StreamOut::new();
-        write_node_query_response(&[sorted(11, 2_506_586), sorted(12, 2_865_017)], Some(&top_docs), 0, &stats, &mut out, es());
+        write_node_query_response(&[sorted(11, 2_506_586), sorted(12, 2_865_017)], Some(&top_docs), None, &stats, &mut out, es()).unwrap();
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_sorted.bin").to_vec());
     }
 
