@@ -42,8 +42,9 @@
 //     SignificantTextAggregationBuilder,RareTermsAggregationBuilder}.java (doXContentBody),
 //     and from the repository root modules/aggregations/src/main/java/org/
 //     elasticsearch/aggregations/metric/{ArrayValuesSourceAggregationBuilder,
-//     MatrixStatsAggregationBuilder}.java (internalXContent, doXContentBody),
-//     bucket/terms/IncludeExclude.java (toXContent)
+//     MatrixStatsAggregationBuilder}.java (internalXContent, doXContentBody) and
+//     elasticsearch/aggregations/bucket/histogram/AutoDateHistogramAggregationBuilder.java
+//     (doXContentBody), search/aggregations/bucket/terms/IncludeExclude.java (toXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
@@ -973,6 +974,20 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             }
             BuilderKind::DateHistogram(d) => {
                 body.insert("date_histogram".into(), date_histogram_json(d)?);
+            }
+            // AutoDateHistogramAggregationBuilder.doXContentBody, with the
+            // time zone the values source carries
+            BuilderKind::AutoDateHistogram(ad) => {
+                let zoneless = es_transport::aggregations::ValuesSource { time_zone: None, ..ad.source.clone() };
+                let mut o = values_source_json(&zoneless, "auto_date_histogram")?;
+                if let Some(z) = &ad.source.time_zone {
+                    o.insert("time_zone".into(), Value::String(z.clone()));
+                }
+                o.insert("buckets".into(), Value::from(ad.num_buckets));
+                if let Some(m) = &ad.minimum_interval {
+                    o.insert("minimum_interval".into(), Value::String(m.clone()));
+                }
+                body.insert("auto_date_histogram".into(), Value::Object(o));
             }
             BuilderKind::Filter(q) => {
                 body.insert("filter".into(), query_json(q)?);

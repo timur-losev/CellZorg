@@ -72,6 +72,11 @@
 // and modules/aggregations/src/main/java/org/elasticsearch/aggregations/metric/
 //   MatrixStatsAggregator.java (buildAggregation, buildEmptyAggregation),
 //   InternalMatrixStats.java (getLeaderReducer, mustReduceOnSingleInternalAgg)
+// and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//   histogram/AutoDateHistogramAggregator.java (buildAggregations,
+//   buildEmptyAggregation), AutoDateHistogramAggregationBuilder.java
+//   (buildRoundings, createRounding), InternalAutoDateHistogram.java
+//   (getLeaderReducer: reduceBuckets and mergeBucketsIfNeeded, mergeBuckets)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -105,6 +110,7 @@ use es_transport::aggregations::{
     TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
     InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket, BucketCountThresholds, InternalSignificant, SignificanceHeuristic,
     SignificantBucket, SignificantKey, SignificantTerms, InternalRare, RareBucket, RareFilter, RareTerms as WireRare, RareTermsBuilder, MatrixResults,
+    AutoDateHistogramBuilder, AutoRoundingInfo, InternalAutoDateHistogram,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
@@ -149,6 +155,10 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
                 if let Some(e) = &mut h.empty {
                     set_targets(&mut e.aggs, target);
                 }
+            }
+            InternalBody::AutoDateHistogram(h) => {
+                h.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                set_targets(&mut h.empty_aggs, target);
             }
             InternalBody::Single { aggs, .. } => set_targets(aggs, target),
             InternalBody::Filters { buckets, .. } | InternalBody::Adjacency(buckets) => {
@@ -235,6 +245,9 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         }
         (BuilderKind::Histogram(h), ShardAgg::Histogram { format, buckets, empty: empty_aggs, .. }) => {
             InternalBody::Histogram(Box::new(shard_histogram(b, h, *format, buckets, empty_aggs.as_deref(), empty)?))
+        }
+        (BuilderKind::AutoDateHistogram(ad), ShardAgg::AutoDateHistogram { format, buckets, idx, empty: empty_aggs }) => {
+            InternalBody::AutoDateHistogram(Box::new(shard_auto_date_histogram(b, ad, *format, buckets, *idx, empty_aggs, empty)?))
         }
         (BuilderKind::DateHistogram(d), ShardAgg::Histogram { format, buckets, empty: empty_aggs, bounds }) => {
             InternalBody::DateHistogram(Box::new(shard_date_histogram(b, d, *format, buckets, empty_aggs.as_deref(), *bounds, empty)?))
@@ -872,6 +885,54 @@ fn shard_date_histogram(
     })
 }
 
+/// AutoDateHistogramAggregator.buildAggregations (and
+/// buildEmptyAggregation, `empty`: no bucket, the first rounding): the
+/// roundings buildRoundings gives from the minimum interval, each a
+/// TimeUnitRounding in the values source's time zone, the rounding the
+/// shard reached, the buckets by key ascending, the sub-aggregations'
+/// empty results and an inner interval of 1
+fn shard_auto_date_histogram(
+    b: &AggregationBuilder,
+    ad: &AutoDateHistogramBuilder,
+    format: HistFormat,
+    buckets: &[Bucket<i64>],
+    idx: usize,
+    empty_aggs: &[ShardAgg],
+    empty: bool,
+) -> Result<InternalAutoDateHistogram, EsException> {
+    use super::auto_date_histogram::ROUNDINGS;
+    // buildRoundings: sliced from the rounding the minimum interval names
+    let first = ad.minimum_interval.as_deref().and_then(|m| ROUNDINGS.iter().position(|i| i.name == m)).unwrap_or(0);
+    let zone = zone_id(&ad.source);
+    let roundings = ROUNDINGS[first..]
+        .iter()
+        .map(|i| AutoRoundingInfo {
+            rounding: Rounding::TimeUnit { unit: unit_id(i.unit), zone: zone.clone() },
+            rough_estimate_millis: i.rough,
+            inner_intervals: i.inner.to_vec(),
+            abbreviation: i.abbreviation.to_string(),
+            unit: i.name.to_string(),
+        })
+        .collect();
+    let buckets = if empty {
+        Vec::new()
+    } else {
+        buckets
+            .iter()
+            .map(|x| Ok(DateHistogramBucket { key: x.key, doc_count: x.count as i64, aggs: results_of(&b.subs, &x.subs, false)? }))
+            .collect::<Result<Vec<_>, EsException>>()?
+    };
+    Ok(InternalAutoDateHistogram {
+        roundings,
+        rounding_idx: if empty { 0 } else { idx as i32 },
+        empty_aggs: results_of(&b.subs, empty_aggs, true)?,
+        format: hist_format(format, &ad.source)?,
+        buckets,
+        target_buckets: ad.num_buckets,
+        inner_interval: 1,
+    })
+}
+
 /// The significant terms aggregators' buildAggregations (and
 /// buildEmptyAggregation, `empty`: no subset and no bucket): the shard's
 /// queue best first, each bucket scored with the shard's sizes; an
@@ -1378,6 +1439,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             InternalBody::Terms(_)
             | InternalBody::Histogram(_)
             | InternalBody::DateHistogram(_)
+            | InternalBody::AutoDateHistogram(_)
             | InternalBody::Single { .. }
             | InternalBody::Filters { .. }
             | InternalBody::Adjacency(_)
@@ -1851,6 +1913,7 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
         }
         InternalBody::Histogram(_) => return reduce_histogram(aggs),
         InternalBody::DateHistogram(_) => return reduce_date_histogram(aggs),
+        InternalBody::AutoDateHistogram(_) => return reduce_auto_date_histogram(aggs),
         // InternalCardinality's reducer: the sketches merged, in order, into
         // one of the first's precision (at bucket 0: a full size cell); its
         // clone keeps the cell's slot order
@@ -2110,6 +2173,89 @@ fn reduce_date_histogram(aggs: Vec<InternalAggregation>) -> Result<InternalAggre
         })
         .collect::<Result<Vec<_>, EsException>>()?;
     Ok(InternalAggregation { name, metadata, body: InternalBody::DateHistogram(Box::new(h)) })
+}
+
+/// The roundings of an auto date histogram's result: the last of
+/// buildRoundings, in the time zone of the first
+fn auto_roundings(infos: &[AutoRoundingInfo]) -> Result<super::auto_date_histogram::Roundings, EsException> {
+    let all = super::auto_date_histogram::ROUNDINGS.len();
+    let zone = match infos.first().map(|i| &i.rounding) {
+        Some(Rounding::TimeUnit { zone, .. }) if infos.len() <= all => es_data::java_time::TimeZone::of(zone),
+        _ => None,
+    };
+    let zone = zone.ok_or_else(|| EsException::internal("the roundings of an auto date histogram"))?;
+    Ok(super::auto_date_histogram::Roundings::at(all - infos.len(), zone))
+}
+
+/// reduceBucket: the doc counts summed, the sub-aggregations reduced (a
+/// BucketReducer), the key given
+fn reduce_date_buckets(key: i64, buckets: Vec<DateHistogramBucket>) -> Result<DateHistogramBucket, EsException> {
+    let n = buckets.len();
+    let doc_count = buckets.iter().map(|b| b.doc_count).sum();
+    let aggs = reduce_several(buckets.into_iter().map(|b| b.aggs).collect(), n)?;
+    Ok(DateHistogramBucket { key, doc_count, aggs })
+}
+
+/// InternalAutoDateHistogram's leader reducer, partially: reduceBuckets
+/// (the buckets merged by key through a priority queue, each run of keys
+/// that round alike at the coarsest rounding a result reached reduced
+/// into one bucket keyed by the run's first) and mergeBucketsIfNeeded
+/// (while there are more buckets than the target times the rounding's
+/// largest inner interval, the next rounding, mergeBuckets keying each
+/// run by its rounded key); the leader's roundings, empty results, format
+/// and target, an inner interval of 1
+fn reduce_auto_date_histogram(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    let mut leader: Option<(String, es_codec::stream::Generic, InternalAutoDateHistogram)> = None;
+    let mut idx = 0usize;
+    let mut lists = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        let InternalBody::AutoDateHistogram(mut h) = a.body else { continue };
+        idx = idx.max(h.rounding_idx.max(0) as usize);
+        let buckets = std::mem::take(&mut h.buckets);
+        if !buckets.is_empty() {
+            lists.push(buckets);
+        }
+        leader.get_or_insert((a.name, a.metadata, *h));
+    }
+    let (name, metadata, mut h) = leader.expect("a leading auto date histogram");
+    let roundings = auto_roundings(&h.roundings)?;
+    let dsl = crate::action::dsl_exception;
+    let mut rounded = Vec::with_capacity(lists.len());
+    for list in lists {
+        let keyed = list.into_iter().map(|b| Ok((roundings.round(idx, b.key).map_err(dsl)?, b))).collect::<Result<Vec<_>, EsException>>()?;
+        rounded.push(keyed);
+    }
+    let groups = merge_groups(rounded, |a: &(i64, DateHistogramBucket), b| a.1.key < b.1.key, |a, b| a.0 == b.0);
+    let mut buckets = Vec::with_capacity(groups.len());
+    for g in groups {
+        let key = g[0].1.key;
+        buckets.push(reduce_date_buckets(key, g.into_iter().map(|(_, b)| b).collect())?);
+    }
+    let target = i64::from(h.target_buckets);
+    while buckets.len() as i64 > target * roundings.infos[idx].max_inner() && idx < roundings.len() - 1 {
+        idx += 1;
+        // mergeBuckets: each run of equal rounded keys reduced
+        let mut merged = Vec::new();
+        let mut run: Vec<DateHistogramBucket> = Vec::new();
+        let mut current = None;
+        for mut b in buckets {
+            let key = roundings.round(idx, b.key).map_err(dsl)?;
+            if let Some(k) = current.filter(|&k| k != key) {
+                merged.push(reduce_date_buckets(k, std::mem::take(&mut run))?);
+            }
+            current = Some(key);
+            b.key = key;
+            run.push(b);
+        }
+        if let Some(k) = current {
+            merged.push(reduce_date_buckets(k, run)?);
+        }
+        buckets = merged;
+    }
+    h.buckets = buckets;
+    h.rounding_idx = idx as i32;
+    h.inner_interval = 1;
+    Ok(InternalAggregation { name, metadata, body: InternalBody::AutoDateHistogram(Box::new(h)) })
 }
 
 fn terms_of(a: &InternalAggregation) -> &InternalTerms {
@@ -2411,6 +2557,51 @@ mod tests {
         added.sort();
         added.push(es[3]);
         assert_eq!(java_long_set(added), es);
+    }
+
+    #[test]
+    fn a_partial_reduction_of_auto_date_histograms_moves_to_a_coarser_rounding() {
+        use super::super::auto_date_histogram::ROUNDINGS;
+        let roundings: Vec<AutoRoundingInfo> = ROUNDINGS
+            .iter()
+            .map(|i| AutoRoundingInfo {
+                rounding: Rounding::TimeUnit { unit: unit_id(i.unit), zone: "Z".into() },
+                rough_estimate_millis: i.rough,
+                inner_intervals: i.inner.to_vec(),
+                abbreviation: i.abbreviation.into(),
+                unit: i.name.into(),
+            })
+            .collect();
+        let day = 1_577_836_800_000i64;
+        let hour = 3_600_000i64;
+        let auto = |idx: i32, keys: Vec<i64>| InternalAggregation {
+            name: "a".into(),
+            metadata: Generic::Null,
+            body: InternalBody::AutoDateHistogram(Box::new(InternalAutoDateHistogram {
+                roundings: roundings.clone(),
+                rounding_idx: idx,
+                empty_aggs: Vec::new(),
+                format: DocValueFormat::Raw,
+                buckets: keys.into_iter().map(|key| DateHistogramBucket { key, doc_count: 1, aggs: Vec::new() }).collect(),
+                target_buckets: 1,
+                inner_interval: 1,
+            })),
+        };
+        // 13 hours: more than a target of 1 times the hour's largest inner
+        // interval (12), so the reduction goes on to days; an empty result
+        // at the first rounding does not lower the reduce rounding
+        let hours: Vec<i64> = (0..13).map(|h| day + h * hour).collect();
+        let reduced = reduce_auto_date_histogram(vec![auto(0, Vec::new()), auto(2, hours)]).unwrap();
+        let InternalBody::AutoDateHistogram(h) = reduced.body else { panic!() };
+        assert_eq!(h.rounding_idx, 3);
+        assert_eq!(h.buckets, vec![DateHistogramBucket { key: day, doc_count: 13, aggs: Vec::new() }]);
+        // runs of keys that round alike at the coarsest rounding (a day)
+        // reduced into one bucket keyed by the run's first
+        let reduced = reduce_auto_date_histogram(vec![auto(2, vec![day + hour, day + 25 * hour]), auto(3, vec![day])]).unwrap();
+        let InternalBody::AutoDateHistogram(h) = reduced.body else { panic!() };
+        assert_eq!(h.rounding_idx, 3);
+        let keys: Vec<(i64, i64)> = h.buckets.iter().map(|b| (b.key, b.doc_count)).collect();
+        assert_eq!(keys, vec![(day, 2), (day + 25 * hour, 1)]);
     }
 
     #[test]

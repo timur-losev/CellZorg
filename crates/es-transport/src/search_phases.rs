@@ -1502,6 +1502,29 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_auto_date_histogram_aggregations() {
+        use crate::aggregations::BuilderKind;
+        let auto = |golden: &[u8]| {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            let a = source.aggregations.unwrap().aggs.remove(0);
+            let BuilderKind::AutoDateHistogram(h) = a.kind else { panic!("{:?}", a.kind) };
+            *h
+        };
+        // "a":{"auto_date_histogram":{"field":"t","buckets":4,"time_zone":"+05:30"}}
+        let h = auto(include_bytes!("../testdata/node_query_request_aggs_auto_date_histogram.bin"));
+        assert_eq!((h.source.field.as_deref(), h.source.time_zone.as_deref()), (Some("t"), Some("+05:30")));
+        assert_eq!((h.num_buckets, h.minimum_interval), (4, None));
+        // "a":{"auto_date_histogram":{"field":"t","buckets":5,"minimum_interval":"hour"}}
+        let h = auto(include_bytes!("../testdata/node_query_request_aggs_auto_date_histogram_minimum.bin"));
+        assert_eq!((h.source.time_zone, h.num_buckets, h.minimum_interval.as_deref()), (None, 5, Some("hour")));
+    }
+
+    #[test]
     fn a_node_query_request_reads_its_matrix_stats_aggregations() {
         use crate::aggregations::BuilderKind;
         // "m":{"matrix_stats":{"fields":["d","n"],"missing":{"n":0},"mode":"max"}}

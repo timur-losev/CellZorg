@@ -56,20 +56,20 @@ pub struct AutoDateHistogramSpec {
 }
 
 /// AutoDateHistogramAggregationBuilder.RoundingInfo.
-struct Info {
-    unit: DateTimeUnit,
+pub(super) struct Info {
+    pub(super) unit: DateTimeUnit,
     /// roughEstimateDurationMillis
-    rough: i64,
+    pub(super) rough: i64,
     /// unitAbbreviation: the interval's unit as the response shows it
-    abbreviation: &'static str,
+    pub(super) abbreviation: &'static str,
     /// innerIntervals: the runs of buckets the final reduce may merge
-    inner: &'static [i32],
+    pub(super) inner: &'static [i32],
     /// ALLOWED_INTERVALS: the minimum_interval naming it
-    name: &'static str,
+    pub(super) name: &'static str,
 }
 
 impl Info {
-    fn max_inner(&self) -> i64 {
+    pub(super) fn max_inner(&self) -> i64 {
         i64::from(*self.inner.last().expect("inner intervals"))
     }
 
@@ -79,7 +79,7 @@ impl Info {
 }
 
 /// buildRoundings: second, minute, hour, day, month and year.
-const ROUNDINGS: [Info; 6] = [
+pub(super) const ROUNDINGS: [Info; 6] = [
     Info { unit: DateTimeUnit::SecondOfMinute, rough: 1000, abbreviation: "s", inner: &[1, 5, 10, 30], name: "second" },
     Info { unit: DateTimeUnit::MinuteOfHour, rough: 60 * 1000, abbreviation: "m", inner: &[1, 5, 10, 30], name: "minute" },
     Info { unit: DateTimeUnit::HourOfDay, rough: 60 * 60 * 1000, abbreviation: "h", inner: &[1, 3, 12], name: "hour" },
@@ -101,23 +101,27 @@ const ALLOWED: &str = "[minute, hour, day, second, year, month]";
 
 /// The roundings of a request (buildRoundings at its time zone, from its
 /// minimum interval).
-struct Roundings {
-    infos: &'static [Info],
+pub(super) struct Roundings {
+    pub(super) infos: &'static [Info],
     rounds: Vec<Rounding>,
 }
 
 impl Roundings {
     fn of(a: &AutoDateHistogramSpec) -> Roundings {
-        let infos = &ROUNDINGS[a.first..];
-        let zone = a.zone.unwrap_or(TimeZone::UTC);
+        Roundings::at(a.first, a.zone.unwrap_or(TimeZone::UTC))
+    }
+
+    /// The roundings from the `first`, in the time zone
+    pub(super) fn at(first: usize, zone: TimeZone) -> Roundings {
+        let infos = &ROUNDINGS[first..];
         Roundings { infos, rounds: infos.iter().map(|i| Rounding::of_unit(i.unit, zone, 0)).collect() }
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.infos.len()
     }
 
-    fn round(&self, idx: usize, v: i64) -> Result<i64, DslError> {
+    pub(super) fn round(&self, idx: usize, v: i64) -> Result<i64, DslError> {
         self.rounds[idx].round(v).map_err(iae)
     }
 

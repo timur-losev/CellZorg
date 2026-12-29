@@ -42,11 +42,8 @@
 //   bucket/terms/{RareTermsAggregationBuilder,InternalRareTerms,InternalMappedRareTerms,
 //     StringRareTerms,LongRareTerms,UnmappedRareTerms}.java,
 //     ../../common/util/SetBackedScalingCuckooFilter.java (writeTo in set mode)
-//   ../../search/MultiValueMode.java (its constants), and from the repository root
-//     modules/aggregations/src/main/java/org/elasticsearch/aggregations/metric/
-//     {MatrixStatsAggregationBuilder,ArrayValuesSourceAggregationBuilder,
-//     InternalMatrixStats,RunningStats,MatrixStatsResults}.java (their stream forms)
-//     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
+//   ../../search/MultiValueMode.java (its constants)
+//   bucket/filter/FiltersAggregator.java (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
 //     InternalReverseNested}.java, bucket/sampler/{SamplerAggregationBuilder,
@@ -55,6 +52,12 @@
 //     metrics/{WeightedAvgAggregationBuilder,InternalWeightedAvg}.java, and from the repository
 //     root modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/adjacency/
 //     {AdjacencyMatrixAggregationBuilder,InternalAdjacencyMatrix}.java
+//     and modules/aggregations/src/main/java/org/elasticsearch/aggregations/metric/
+//     {MatrixStatsAggregationBuilder,ArrayValuesSourceAggregationBuilder,
+//     InternalMatrixStats,RunningStats,MatrixStatsResults}.java (their stream forms)
+//     and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//     histogram/{AutoDateHistogramAggregationBuilder,InternalAutoDateHistogram}.java
+//     (their stream forms, RoundingInfo)
 //   bucket/composite/{CompositeAggregationBuilder,CompositeValuesSourceParserHelper,
 //     CompositeValuesSourceBuilder,TermsValuesSourceBuilder,HistogramValuesSourceBuilder,
 //     DateHistogramValuesSourceBuilder,MissingOrder,InternalComposite,CompositeKey}.java
@@ -261,6 +264,7 @@ pub enum BuilderKind {
     ExtendedStats { source: ValuesSource, sigma: f64 },
     Histogram(Box<HistogramBuilder>),
     DateHistogram(Box<DateHistogramBuilder>),
+    AutoDateHistogram(Box<AutoDateHistogramBuilder>),
     /// filter: its query
     Filter(Box<Query>),
     Filters(Box<FiltersBuilder>),
@@ -750,7 +754,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 33] = [
+const BUILDER_TYPES: [&str; 34] = [
+    "auto_date_histogram",
     "matrix_stats",
     "rare_terms",
     "significant_terms",
@@ -795,6 +800,7 @@ impl BuilderKind {
             BuilderKind::ExtendedStats { .. } => "extended_stats",
             BuilderKind::Histogram(_) => "histogram",
             BuilderKind::DateHistogram(_) => "date_histogram",
+            BuilderKind::AutoDateHistogram(_) => "auto_date_histogram",
             BuilderKind::Filter(_) => "filter",
             BuilderKind::Filters(_) => "filters",
             BuilderKind::Missing(_) => "missing",
@@ -957,6 +963,11 @@ impl AggregationBuilder {
             }
             (None, "histogram") => BuilderKind::Histogram(Box::new(HistogramBuilder::read(input)?)),
             (None, "date_histogram") => BuilderKind::DateHistogram(Box::new(DateHistogramBuilder::read(input)?)),
+            (None, "auto_date_histogram") => BuilderKind::AutoDateHistogram(Box::new(AutoDateHistogramBuilder {
+                source: ValuesSource::read(input, false, "auto_date_histogram")?,
+                num_buckets: input.read_vint()?,
+                minimum_interval: input.read_optional_string()?,
+            })),
             (None, "filter") => BuilderKind::Filter(Box::new(Query::read(input, version)?)),
             (None, "filters") => BuilderKind::Filters(Box::new(FiltersBuilder::read(input, version)?)),
             // MissingAggregationBuilder.serializeTargetValueType
@@ -1104,6 +1115,11 @@ impl AggregationBuilder {
             }
             BuilderKind::Histogram(h) => h.write(out),
             BuilderKind::DateHistogram(d) => d.write(out),
+            BuilderKind::AutoDateHistogram(a) => {
+                a.source.write(out, false);
+                out.write_vint(a.num_buckets);
+                out.write_optional_string(a.minimum_interval.as_deref());
+            }
             BuilderKind::Filter(q) => q.write(out),
             BuilderKind::Filters(f) => f.write(out),
             BuilderKind::Missing(source) => source.write(out, true),
@@ -1655,6 +1671,15 @@ pub enum IntervalType {
     Calendar,
 }
 
+/// AutoDateHistogramAggregationBuilder: the values source, the target
+/// number of buckets and the minimum interval's expression
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoDateHistogramBuilder {
+    pub source: ValuesSource,
+    pub num_buckets: i32,
+    pub minimum_interval: Option<String>,
+}
+
 /// DateHistogramAggregationBuilder's own state
 #[derive(Debug, Clone, PartialEq)]
 pub struct DateHistogramBuilder {
@@ -1992,6 +2017,8 @@ pub enum InternalBody {
     ExtendedStats { format: DocValueFormat, count: i64, min: f64, max: f64, sum: f64, sum_of_squares: f64, sigma: f64 },
     Histogram(Box<InternalHistogram>),
     DateHistogram(Box<InternalDateHistogram>),
+    /// InternalAutoDateHistogram
+    AutoDateHistogram(Box<InternalAutoDateHistogram>),
     /// InternalFilter, InternalMissing and InternalGlobal: the bucket's
     /// doc count and sub-aggregations
     Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
@@ -2444,6 +2471,33 @@ pub struct DateHistogramBucket {
     pub aggs: Vec<InternalAggregation>,
 }
 
+/// InternalAutoDateHistogram: its BucketInfo (the roundings, the one the
+/// buckets are at and the sub-aggregations' empty results), the format,
+/// the buckets by key, the target number of buckets and the interval
+/// within the rounding the buckets use
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalAutoDateHistogram {
+    pub roundings: Vec<AutoRoundingInfo>,
+    pub rounding_idx: i32,
+    pub empty_aggs: Vec<InternalAggregation>,
+    pub format: DocValueFormat,
+    pub buckets: Vec<DateHistogramBucket>,
+    pub target_buckets: i32,
+    pub inner_interval: i64,
+}
+
+/// AutoDateHistogramAggregationBuilder.RoundingInfo: the rounding, its
+/// rough duration, the inner intervals, the unit's abbreviation and its
+/// name (ALLOWED_INTERVALS)
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoRoundingInfo {
+    pub rounding: Rounding,
+    pub rough_estimate_millis: i64,
+    pub inner_intervals: Vec<i32>,
+    pub abbreviation: String,
+    pub unit: String,
+}
+
 /// A Rounding's stream form: its id, then its own fields
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rounding {
@@ -2557,6 +2611,7 @@ impl InternalAggregation {
             InternalBody::ExtendedStats { .. } => "extended_stats",
             InternalBody::Histogram(_) => "histogram",
             InternalBody::DateHistogram(_) => "date_histogram",
+            InternalBody::AutoDateHistogram(_) => "auto_date_histogram",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
             InternalBody::Adjacency(_) => "adjacency_matrix",
@@ -2668,6 +2723,30 @@ impl InternalAggregation {
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
                 }
+            }
+            InternalBody::AutoDateHistogram(h) => {
+                out.write_vint(h.roundings.len() as i32);
+                for r in &h.roundings {
+                    r.rounding.write(out);
+                    out.write_vlong(r.rough_estimate_millis);
+                    out.write_vint(r.inner_intervals.len() as i32);
+                    for &i in &r.inner_intervals {
+                        out.write_int(i);
+                    }
+                    out.write_string(&r.abbreviation);
+                    out.write_string(&r.unit);
+                }
+                out.write_vint(h.rounding_idx);
+                write_aggregations(&h.empty_aggs, out, version);
+                h.format.write(out);
+                out.write_vint(h.buckets.len() as i32);
+                for b in &h.buckets {
+                    out.write_long(b.key);
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
+                out.write_vint(h.target_buckets);
+                out.write_vlong(h.inner_interval);
             }
             InternalBody::Single { doc_count, aggs, .. } => {
                 out.write_vlong(*doc_count);
@@ -3704,6 +3783,60 @@ mod tests {
         assert_eq!(written(&[rare(Some(long), 1)]), include_bytes!("../testdata/aggregations_rare_terms_long.bin").to_vec());
         // an unmapped field's UnmappedRareTerms
         assert_eq!(written(&[rare(None, 0)]), include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin").to_vec());
+    }
+
+    #[test]
+    fn auto_date_histograms_are_written_as_a_data_node_writes_them() {
+        // buildRoundings from the first rounding `first`, in UTC
+        let roundings = |first: usize| {
+            let all: [(u8, i64, &[i32], &str, &str); 6] = [
+                (8, 1000, &[1, 5, 10, 30], "s", "second"),
+                (7, 60_000, &[1, 5, 10, 30], "m", "minute"),
+                (6, 3_600_000, &[1, 3, 12], "h", "hour"),
+                (5, 86_400_000, &[1, 7], "d", "day"),
+                (4, 2_592_000_000, &[1, 3], "M", "month"),
+                (2, 31_536_000_000, &[1, 5, 10, 20, 50, 100], "y", "year"),
+            ];
+            all[first..]
+                .iter()
+                .map(|&(unit, rough, inner, abbreviation, name)| AutoRoundingInfo {
+                    rounding: Rounding::TimeUnit { unit, zone: "Z".into() },
+                    rough_estimate_millis: rough,
+                    inner_intervals: inner.to_vec(),
+                    abbreviation: abbreviation.into(),
+                    unit: name.into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let format = DocValueFormat::DateTime {
+            pattern: "strict_date_optional_time||epoch_millis".into(),
+            locale: "en".into(),
+            zone: "Z".into(),
+            nanos: false,
+            format_sort_values: false,
+        };
+        let auto = |roundings, rounding_idx, buckets, target_buckets| InternalAggregation {
+            name: "a".into(),
+            metadata: Generic::Null,
+            body: InternalBody::AutoDateHistogram(Box::new(InternalAutoDateHistogram {
+                roundings,
+                rounding_idx,
+                empty_aggs: Vec::new(),
+                format: format.clone(),
+                buckets,
+                target_buckets,
+                inner_interval: 1,
+            })),
+        };
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): "auto_date_histogram":{"field":"t","buckets":5,
+        // "minimum_interval":"hour"}, the hours merged into days
+        let day = |d: i64| DateHistogramBucket { key: 1_577_836_800_000 + d * 86_400_000, doc_count: 12, aggs: Vec::new() };
+        let days = auto(roundings(2), 1, (0..4).map(day).collect(), 5);
+        assert_eq!(written(&[days]), include_bytes!("../testdata/aggregations_auto_date_histogram.bin").to_vec());
+        // an unmapped field: every rounding, no bucket
+        let unmapped = auto(roundings(0), 0, Vec::new(), 10);
+        assert_eq!(written(&[unmapped]), include_bytes!("../testdata/aggregations_auto_date_histogram_unmapped.bin").to_vec());
     }
 
     #[test]
