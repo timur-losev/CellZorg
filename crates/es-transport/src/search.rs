@@ -430,7 +430,7 @@ pub struct HighlightOptions {
 }
 
 impl HighlightOptions {
-    fn read(input: &mut StreamIn<'_>) -> Result<HighlightOptions> {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<HighlightOptions> {
         let pre_tags = read_optional_strings(input)?;
         let post_tags = read_optional_strings(input)?;
         let fragment_size = input.read_optional_vint()?;
@@ -438,7 +438,7 @@ impl HighlightOptions {
         let encoder = input.read_optional_string()?;
         let highlighter_type = input.read_optional_string()?;
         let fragmenter = input.read_optional_string()?;
-        let highlight_query = if input.read_bool()? { Some(Box::new(Query::read(input)?)) } else { None };
+        let highlight_query = if input.read_bool()? { Some(Box::new(Query::read(input, version)?)) } else { None };
         let order = if input.read_bool()? { Some(input.read_enum(2)?) } else { None };
         let highlight_filter = input.read_optional_bool()?;
         let boundary_scanner_type = if input.read_bool()? { Some(input.read_enum(3)?) } else { None };
@@ -532,13 +532,13 @@ pub struct Highlight {
 }
 
 impl Highlight {
-    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<Highlight> {
-        let options = HighlightOptions::read(input)?;
+    pub(crate) fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Highlight> {
+        let options = HighlightOptions::read(input, version)?;
         let use_explicit_field_order = input.read_bool()?;
         let n = input.read_vint()?;
         let mut fields = Vec::new();
         for _ in 0..n.max(0) {
-            let options = HighlightOptions::read(input)?;
+            let options = HighlightOptions::read(input, version)?;
             let name = input.read_string()?;
             let fragment_offset = input.read_vint()?;
             fields.push(HighlightFieldBuilder { options, name, fragment_offset, matched_fields: read_optional_strings(input)? });
@@ -579,7 +579,35 @@ pub enum QueryKind {
     Bool(Box<BoolQuery>),
     Exists { field: String },
     Ids { ids: Vec<String> },
+    /// a query builder this crate does not model, read by the node's reader
+    Foreign(Box<ForeignQuery>),
 }
+
+/// A query builder read by the reader the node registers for the builders
+/// this crate does not model: its whole named writeable as it was read
+/// (written back as it is) and its toXContent
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignQuery {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub json: serde_json::Value,
+}
+
+/// The query builders' readers of NamedWriteableRegistry that this crate
+/// does not hold: one reader, which reads a query's whole named writeable
+/// (its name first) and gives the builder's toXContent
+pub type ForeignQueryReader = fn(&mut StreamIn<'_>, TransportVersion) -> Result<serde_json::Value>;
+
+static FOREIGN_QUERIES: std::sync::OnceLock<ForeignQueryReader> = std::sync::OnceLock::new();
+
+/// Registers the reader of the query builders this crate does not model
+/// (the node does it once, as its plugins register their named writeables)
+pub fn register_foreign_queries(reader: ForeignQueryReader) {
+    let _ = FOREIGN_QUERIES.set(reader);
+}
+
+/// The query builders this crate models
+const MODELED_QUERIES: [&str; 9] = ["match_all", "match_none", "match", "term", "terms", "range", "bool", "exists", "ids"];
 
 /// MatchQueryBuilder's fields
 #[derive(Debug, Clone, PartialEq)]
@@ -629,8 +657,23 @@ pub struct BoolQuery {
 
 impl Query {
     /// StreamInput.readNamedWriteable(QueryBuilder.class)
-    pub fn read(input: &mut StreamIn<'_>) -> Result<Query> {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Query> {
+        let start = input.clone();
         let name = input.read_string()?;
+        if !MODELED_QUERIES.contains(&name.as_str()) {
+            let Some(reader) = FOREIGN_QUERIES.get() else {
+                return not_supported(format!("the [{name}] query"));
+            };
+            let mut probe = start.clone();
+            let json = reader(&mut probe, version)?;
+            let bytes = start.clone().read_bytes(probe.position() - start.position())?.to_vec();
+            *input = probe;
+            let mut head = StreamIn::new(&bytes);
+            head.read_string()?;
+            let boost = head.read_float()?;
+            let query_name = head.read_optional_string()?;
+            return Ok(Query { boost, name: query_name, kind: QueryKind::Foreign(Box::new(ForeignQuery { name, bytes, json })) });
+        }
         let boost = input.read_float()?;
         let query_name = input.read_optional_string()?;
         let kind = match name.as_str() {
@@ -710,10 +753,10 @@ impl Query {
                 QueryKind::Range(Box::new(RangeQuery { field, from, to, include_lower, include_upper, time_zone, format, relation }))
             }
             "bool" => {
-                let must = read_queries(input)?;
-                let must_not = read_queries(input)?;
-                let should = read_queries(input)?;
-                let filter = read_queries(input)?;
+                let must = read_queries(input, version)?;
+                let must_not = read_queries(input, version)?;
+                let should = read_queries(input, version)?;
+                let filter = read_queries(input, version)?;
                 let adjust_pure_negative = input.read_bool()?;
                 let minimum_should_match = input.read_optional_string()?;
                 QueryKind::Bool(Box::new(BoolQuery { must, must_not, should, filter, adjust_pure_negative, minimum_should_match }))
@@ -727,6 +770,10 @@ impl Query {
 
     /// StreamOutput.writeNamedWriteable of the query builder
     pub fn write(&self, out: &mut StreamOut) {
+        if let QueryKind::Foreign(f) = &self.kind {
+            out.write_bytes(&f.bytes);
+            return;
+        }
         out.write_string(self.kind.name());
         out.write_float(self.boost);
         out.write_optional_string(self.name.as_deref());
@@ -809,13 +856,14 @@ impl Query {
             }
             QueryKind::Exists { field } => out.write_string(field),
             QueryKind::Ids { ids } => out.write_string_collection(ids),
+            QueryKind::Foreign(_) => unreachable!("written whole above"),
         }
     }
 }
 
 impl QueryKind {
     /// the query builder's NAME
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             QueryKind::MatchAll => "match_all",
             QueryKind::MatchNone { .. } => "match_none",
@@ -826,14 +874,15 @@ impl QueryKind {
             QueryKind::Bool(_) => "bool",
             QueryKind::Exists { .. } => "exists",
             QueryKind::Ids { .. } => "ids",
+            QueryKind::Foreign(f) => &f.name,
         }
     }
 }
 
 /// StreamInput.readNamedWriteableCollectionAsList of queries
-fn read_queries(input: &mut StreamIn<'_>) -> Result<Vec<Query>> {
+fn read_queries(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Vec<Query>> {
     let n = input.read_vint()?;
-    (0..n.max(0)).map(|_| Query::read(input)).collect()
+    (0..n.max(0)).map(|_| Query::read(input, version)).collect()
 }
 
 /// The parts of a search source (SearchSourceBuilder) this node reads
@@ -1019,7 +1068,7 @@ impl SearchSource {
         let docvalue_fields = FieldAndFormat::read_list(input)?;
         let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
         let from = input.read_vint()?;
-        let highlight = if input.read_bool()? { Some(Highlight::read(input)?) } else { None };
+        let highlight = if input.read_bool()? { Some(Highlight::read(input, version)?) } else { None };
         let n = input.read_vint()?;
         let mut index_boosts = Vec::new();
         for _ in 0..n.max(0) {
@@ -1027,8 +1076,8 @@ impl SearchSource {
             index_boosts.push((index, input.read_float()?));
         }
         let min_score = input.read_optional_float()?;
-        let post_filter = if input.read_bool()? { Some(Query::read(input)?) } else { None };
-        let mut queries = read_queries(input)?;
+        let post_filter = if input.read_bool()? { Some(Query::read(input, version)?) } else { None };
+        let mut queries = read_queries(input, version)?;
         if queries.len() > 1 {
             return source_part("sub_searches");
         }

@@ -167,6 +167,8 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         es_transport::coordination::handle_peers_request(body, &peers_local, term)
             .map_err(|e| es_transport::exception::WireException::illegal_state(e.0))
     });
+    // NamedWriteableRegistry: the query builders es-transport does not model
+    es_transport::search::register_foreign_queries(crate::query_wire::read_foreign);
     es_transport::server::ServerContext {
         served_state: std::sync::Arc::new(move |request: &es_transport::cluster_state::RemoteClusterStateRequest| {
             served_state(&state_node, &state_local, request, state_coordinator.nodes_part())

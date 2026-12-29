@@ -166,7 +166,7 @@ impl TopHitsBuilder {
         let docvalue_fields = FieldAndFormat::read_list(input)?;
         let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
         let from = input.read_vint()?;
-        let highlight = if input.read_bool()? { Some(Highlight::read(input)?) } else { None };
+        let highlight = if input.read_bool()? { Some(Highlight::read(input, version)?) } else { None };
         if input.read_bool()? {
             return not_supported("the script fields of a top_hits aggregation");
         }
@@ -415,8 +415,8 @@ impl AggregationBuilder {
             }
             (None, "histogram") => BuilderKind::Histogram(Box::new(HistogramBuilder::read(input)?)),
             (None, "date_histogram") => BuilderKind::DateHistogram(Box::new(DateHistogramBuilder::read(input)?)),
-            (None, "filter") => BuilderKind::Filter(Box::new(Query::read(input)?)),
-            (None, "filters") => BuilderKind::Filters(Box::new(FiltersBuilder::read(input)?)),
+            (None, "filter") => BuilderKind::Filter(Box::new(Query::read(input, version)?)),
+            (None, "filters") => BuilderKind::Filters(Box::new(FiltersBuilder::read(input, version)?)),
             // MissingAggregationBuilder.serializeTargetValueType
             (None, "missing") => BuilderKind::Missing(ValuesSource::read(input, true, "missing")?),
             (None, "range") => BuilderKind::Range(Box::new(RangeBuilder::read(input, false)?)),
@@ -865,13 +865,13 @@ pub struct FiltersBuilder {
 }
 
 impl FiltersBuilder {
-    fn read(input: &mut StreamIn<'_>) -> Result<FiltersBuilder> {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<FiltersBuilder> {
         let keyed = input.read_bool()?;
         let n = input.read_vint()?;
         let mut filters = Vec::new();
         for i in 0..n.max(0) {
             let key = if keyed { input.read_string()? } else { i.to_string() };
-            filters.push((key, Query::read(input)?));
+            filters.push((key, Query::read(input, version)?));
         }
         Ok(FiltersBuilder {
             keyed,

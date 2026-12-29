@@ -4363,6 +4363,27 @@ impl From<StreamError> for ReadError {
     }
 }
 
+/// The reader of the query builders es-transport does not model, as the
+/// node registers it (es_transport::search::register_foreign_queries): the
+/// builder read whole, given as its toXContent. The builders here read the
+/// stream forms of this node's transport version (a wildcard query's
+/// forceStringMatch among them), so a peer of another version is refused.
+pub fn read_foreign(
+    input: &mut StreamIn<'_>,
+    version: es_transport::version::TransportVersion,
+) -> Result<Value, es_transport::search::WireError> {
+    use es_transport::search::WireError;
+    if version != es_transport::version::TransportVersion::current() {
+        let name = input.clone().read_string()?;
+        return Err(WireError::NotSupported(format!("the [{name}] query from a node of transport version [{}]", version.id())));
+    }
+    match Builder::read(input) {
+        Ok(b) => Ok(b.to_json()),
+        Err(ReadError::Stream(e)) => Err(WireError::Stream(e)),
+        Err(ReadError::Unsupported(name)) => Err(WireError::NotSupported(format!("the [{name}] query"))),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rewriteable.rewrite with a QueryRewriteContext that has no shard
 
@@ -4862,5 +4883,40 @@ mod tests {
         assert_eq!(m.like_items[1].doc.as_deref(), Some(&br#"{"t":"a b","n":1.5}"#[..]));
         assert_eq!(m.unlike_items[0].fields.as_deref(), Some(&["t".to_string(), "u".to_string()][..]));
         assert!(b.reads_documents());
+    }
+
+    #[test]
+    fn the_transport_layer_reads_the_builders_it_does_not_model_through_this_reader() {
+        use es_transport::search::{Query, QueryKind};
+        use es_transport::version::TransportVersion;
+        es_transport::search::register_foreign_queries(read_foreign);
+        // a bool query (modeled there) with a match_phrase clause (read here)
+        let phrase = from_json(&json!({"match_phrase": {"body": {"query": "quick fox", "slop": 1}}})).unwrap();
+        let mut out = StreamOut::new();
+        out.write_string("bool");
+        out.write_float(1.0);
+        out.write_optional_string(None);
+        out.write_vint(1);
+        phrase.write(&mut out);
+        for _ in 0..3 {
+            out.write_vint(0);
+        }
+        out.write_bool(true);
+        out.write_optional_string(None);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        let q = Query::read(&mut input, TransportVersion::current()).unwrap();
+        assert_eq!(input.remaining(), 0);
+        let QueryKind::Bool(b) = &q.kind else { panic!("{q:?}") };
+        let QueryKind::Foreign(f) = &b.must[0].kind else { panic!("{q:?}") };
+        assert_eq!((f.name.as_str(), &f.json), ("match_phrase", &phrase.to_json()));
+        assert_eq!(f.bytes, phrase.bytes());
+        let mut again = StreamOut::new();
+        q.write(&mut again);
+        assert_eq!(again.into_bytes(), bytes);
+        // a peer of another transport version
+        let older = TransportVersion::from_id(TransportVersion::current().id() - 1000);
+        let e = Query::read(&mut StreamIn::new(&phrase.bytes()), older).unwrap_err();
+        assert!(format!("{e:?}").contains("the [match_phrase] query from a node of transport version"), "{e:?}");
     }
 }

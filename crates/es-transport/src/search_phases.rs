@@ -113,9 +113,9 @@ pub struct AliasFilter {
 }
 
 impl AliasFilter {
-    pub fn read(input: &mut StreamIn<'_>) -> Result<AliasFilter> {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<AliasFilter> {
         let aliases = read_strings(input)?;
-        let filter = if input.read_bool()? { Some(Query::read(input)?) } else { None };
+        let filter = if input.read_bool()? { Some(Query::read(input, version)?) } else { None };
         Ok(AliasFilter { aliases, filter })
     }
 }
@@ -188,7 +188,7 @@ impl NodeQueryRequest {
         let mut alias_filters = Vec::new();
         for _ in 0..n.max(0) {
             let uuid = input.read_string()?;
-            alias_filters.push((uuid, AliasFilter::read(&mut input)?));
+            alias_filters.push((uuid, AliasFilter::read(&mut input, version)?));
         }
         let total_shards = input.read_vint()?;
         let absolute_start_millis = input.read_long()?;
@@ -270,7 +270,7 @@ impl CanMatchNodeRequest {
             let indices = read_strings(&mut input)?;
             let shard_id = ShardId::read(&mut input)?;
             let shard_index = input.read_vint()?;
-            let alias_filter = AliasFilter::read(&mut input)?;
+            let alias_filter = AliasFilter::read(&mut input, version)?;
             let boost = input.read_float()?;
             let reader_id = read_optional_context(&mut input)?;
             let keep_alive = TimeValue::read_optional(&mut input)?;
@@ -789,7 +789,7 @@ impl ShardSearchRequest {
             return not_supported("a scroll search");
         }
         let source = if input.read_bool()? { Some(SearchSource::read(input, version)?) } else { None };
-        AliasFilter::read(input)?;
+        AliasFilter::read(input, version)?;
         // indexBoost, nowInMillis, requestCache, clusterAlias,
         // allowPartialSearchResults, canReturnNullResponseIfMatchNoDocs
         input.read_float()?;
@@ -999,7 +999,7 @@ mod tests {
             let bytes = out.into_bytes();
             assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
             let mut input = StreamIn::new(&bytes);
-            let again = Highlight::read(&mut input).unwrap();
+            let again = Highlight::read(&mut input, es()).unwrap();
             let mut out = StreamOut::new();
             again.write(&mut out);
             assert_eq!(out.into_bytes(), bytes);

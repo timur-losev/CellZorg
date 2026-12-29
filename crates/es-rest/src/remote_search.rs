@@ -302,6 +302,7 @@ fn wrap(name: &str, inner: Value) -> Value {
 fn query_json(q: &Query) -> Result<Value, EsException> {
     let mut m = Map::new();
     let inner = match &q.kind {
+        QueryKind::Foreign(f) => return Ok(f.json.clone()),
         QueryKind::MatchAll => {
             boost_and_name(q, &mut m, true);
             Value::Object(m)
