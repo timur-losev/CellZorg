@@ -15,6 +15,7 @@ pub mod bulk;
 pub mod client;
 pub mod cluster_health;
 pub mod cluster_state;
+pub mod cluster_stats;
 pub mod compression;
 pub mod coordination;
 pub mod create_index;

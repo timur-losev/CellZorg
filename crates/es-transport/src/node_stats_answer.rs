@@ -852,7 +852,13 @@ pub struct NodeStatsAnswer {
 fn read_index_shard_stats(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<IndexShardStats> {
     let index = Index::read(input)?;
     let shard = input.read_vint()?;
-    let copies = read_list(input, |i| {
+    let copies = read_list(input, |i| read_shard_stats(i, version))?;
+    Ok(IndexShardStats { index, shard, copies })
+}
+
+/// ShardStats(StreamInput)
+pub fn read_shard_stats(i: &mut StreamIn<'_>, version: TransportVersion) -> Result<WireShardStats> {
+    {
         // new ShardRouting(in): its ShardId, then the routing
         let routing_shard = (Index::read(i)?, i.read_vint()?);
         let routing = ShardRouting::read(i, version)?;
@@ -899,8 +905,19 @@ fn read_index_shard_stats(input: &mut StreamIn<'_>, version: TransportVersion) -
             search_idle: i.read_bool()?,
             search_idle_time: i.read_vlong()?,
         })
-    })?;
-    Ok(IndexShardStats { index, shard, copies })
+    }
+}
+
+/// ShardStats.writeTo: the routing (ShardRouting.writeTo, which may
+/// refuse the version), then the statistics
+pub fn write_shard_stats_with_routing(out: &mut StreamOut, c: &WireShardStats, version: TransportVersion) -> Result<()> {
+    let mut routing = StreamOut::new();
+    c.routing_shard.0.write(&mut routing);
+    routing.write_vint(c.routing_shard.1);
+    c.routing.write(&mut routing, version)?;
+    out.write_bytes(&routing.into_bytes());
+    write_shard_stats(out, c, version);
+    Ok(())
 }
 
 /// ShardStats.writeTo after the routing
@@ -970,7 +987,15 @@ impl NodeStatsAnswer {
     /// of the given version
     pub fn read(body: &[u8], version: TransportVersion) -> Result<NodeStatsAnswer> {
         let mut input = StreamIn::new(body);
-        let input = &mut input;
+        let answer = Self::read_from(&mut input, version)?;
+        if input.remaining() > 0 {
+            return err(format!("the node statistics of [{}] have {} bytes left after their end", answer.node.name, input.remaining()));
+        }
+        Ok(answer)
+    }
+
+    /// NodeStats(StreamInput) within a message
+    pub fn read_from(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<NodeStatsAnswer> {
         let node = DiscoveryNode::read(input)?;
         let timestamp = input.read_vlong()?;
         let indices = read_optional(input, |i| {
@@ -1360,9 +1385,6 @@ impl NodeStatsAnswer {
                 current_disk_usage: i.read_vlong()?,
             })
         })?;
-        if input.remaining() > 0 {
-            return err(format!("the node statistics of [{}] have {} bytes left after their end", node.name, input.remaining()));
-        }
         Ok(NodeStatsAnswer {
             node,
             timestamp,

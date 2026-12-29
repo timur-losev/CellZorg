@@ -340,6 +340,61 @@ fn counts(b: &mut XContentBuilder, name: &str, map: &JavaHashMap<i64>) {
 }
 
 impl SearchUsageStats {
+    /// add of a node's SearchUsageStats read off the wire: its maps the
+    /// HashMaps readMap sizes for their entries, iterated in their order;
+    /// ExtendedSearchUsageStats.merge takes a new category's map as read
+    /// and merges a known one into a copy, each name's counter into a copy
+    /// of the values (ExtendedSearchUsageLongCounter.merge)
+    pub fn add_node(&mut self, w: &es_transport::cluster_stats::SearchUsage) {
+        let read = |m: &[(String, i64)]| {
+            let mut out = JavaHashMap::with_expected_size(m.len());
+            for (k, v) in m {
+                out.put(k, *v);
+            }
+            out
+        };
+        let add = |into: &mut JavaHashMap<i64>, from: &JavaHashMap<i64>| {
+            for (k, v) in from.iter() {
+                into.merge(k, *v, |a, b| a + b);
+            }
+        };
+        add(&mut self.queries, &read(&w.queries));
+        add(&mut self.rescorers, &read(&w.rescorers));
+        add(&mut self.sections, &read(&w.sections));
+        add(&mut self.retrievers, &read(&w.retrievers));
+        let mut categories: JavaHashMap<JavaHashMap<JavaHashMap<i64>>> = JavaHashMap::with_expected_size(w.extended.len());
+        for (category, names) in &w.extended {
+            let mut by_name = JavaHashMap::with_expected_size(names.len());
+            for (name, values) in names {
+                by_name.put(name, read(values));
+            }
+            categories.put(category, by_name);
+        }
+        for (category, names) in categories.iter() {
+            match self.extended.get(category) {
+                None => self.extended.merge(category, names.clone(), |old, _| old),
+                Some(existing) => {
+                    let mut merged = existing.copy();
+                    for (name, values) in names.iter() {
+                        let counter = match merged.get(name) {
+                            None => values.clone(),
+                            Some(mine) => {
+                                let mut sum = mine.copy();
+                                for (k, v) in values.iter() {
+                                    sum.merge(k, *v, |a, b| a + b);
+                                }
+                                sum
+                            }
+                        };
+                        merged.merge(name, counter, |_, new| new);
+                    }
+                    self.extended.merge(category, merged, |_, new| new);
+                }
+            }
+        }
+        self.total += w.total_search_count;
+    }
+
     /// SearchUsageStats.toXContent
     pub fn to_xcontent(&self, b: &mut XContentBuilder) {
         b.start_object(Some("search"));

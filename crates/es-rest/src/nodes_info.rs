@@ -511,6 +511,18 @@ fn plugin_fields(b: &mut XContentBuilder, d: &es_transport::node_info::PluginDes
     b.field_bool("licensed", d.licensed);
 }
 
+/// PluginRuntimeInfo.toXContent
+pub(crate) fn plugin_runtime_xcontent(b: &mut XContentBuilder, p: &es_transport::node_info::PluginRuntimeInfo) {
+    b.start_object(None);
+    plugin_fields(b, &p.descriptor);
+    b.field_bool("is_official", p.official);
+    if let Some(api) = &p.api {
+        string_array(b, "legacy_interfaces", &api.legacy_interfaces);
+        string_array(b, "legacy_methods", &api.legacy_methods);
+    }
+    b.end_object();
+}
+
 /// NodesInfoResponse.toXContent of a node that joined this one, from
 /// its answer
 fn joined_node_xcontent(info: &es_transport::node_info::NodeInfo, human: bool, flat: bool) -> String {
@@ -643,14 +655,7 @@ fn joined_node_xcontent(info: &es_transport::node_info::NodeInfo, human: bool, f
     if let Some(pm) = &info.plugins {
         b.start_array("plugins");
         for p in &pm.plugins {
-            b.start_object(None);
-            plugin_fields(&mut b, &p.descriptor);
-            b.field_bool("is_official", p.official);
-            if let Some(api) = &p.api {
-                string_array(&mut b, "legacy_interfaces", &api.legacy_interfaces);
-                string_array(&mut b, "legacy_methods", &api.legacy_methods);
-            }
-            b.end_object();
+            plugin_runtime_xcontent(&mut b, p);
         }
         b.end_array();
         // PluginsAndModules.getModuleInfos: sorted by name
@@ -859,7 +864,7 @@ pub fn transport_handler(node: std::sync::Arc<Node>, local: es_transport::discov
     })
 }
 
-fn wire_node_info(
+pub(crate) fn wire_node_info(
     node: &Node,
     local_node: &es_transport::discovery::DiscoveryNode,
     metrics: &[String],
@@ -1006,12 +1011,6 @@ fn java_arch() -> String {
         (_, "x86") => "x86".into(),
         (_, a) => a.into(),
     }
-}
-
-/// The OS name, pretty name and architecture the node reports.
-pub(crate) fn os_names() -> (String, String, String) {
-    let os = os_info();
-    (os.name, os.pretty_name, os.arch)
 }
 
 #[cfg(windows)]

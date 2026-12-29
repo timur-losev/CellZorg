@@ -120,16 +120,15 @@ fn transport_info(settings: &crate::action::NodeSettings) -> Option<(Vec<String>
     settings.transport_addresses.as_ref().map(|t| (t.bound.clone(), t.publish.clone()))
 }
 
-/// What the transport layer serves about the node: its DiscoveryNode (for
-/// TransportService's handshake), cluster name, version and build hash.
-pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_transport::server::ServerContext {
+/// The node's DiscoveryNode, as the transport layer publishes it
+pub(crate) fn wire_discovery_node(node: &crate::action::Node) -> es_transport::discovery::DiscoveryNode {
     let local = &node.local;
     let address = match local.host_address.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(v4)) => v4.octets().to_vec(),
         Ok(std::net::IpAddr::V6(v6)) => v6.octets().to_vec(),
         Err(_) => vec![127, 0, 0, 1],
     };
-    let discovery = es_transport::discovery::DiscoveryNode {
+    es_transport::discovery::DiscoveryNode {
         name: local.name.clone(),
         id: local.id.clone(),
         ephemeral_id: local.ephemeral_id.clone(),
@@ -147,7 +146,13 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         min_read_only_index_version: MIN_READ_ONLY_INDEX_VERSION,
         max_index_version: MAX_INDEX_VERSION,
         external_id: local.external_id.clone(),
-    };
+    }
+}
+
+/// What the transport layer serves about the node: its DiscoveryNode (for
+/// TransportService's handshake), cluster name, version and build hash.
+pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_transport::server::ServerContext {
+    let discovery = wire_discovery_node(node);
     let coordinator = crate::coordinator::Coordinator::start(node, discovery.clone());
     let _ = node.coordinator.set(coordinator.clone());
     let state_node = node.clone();
@@ -200,7 +205,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             served_state(&state_node, &state_local, request, state_coordinator.nodes_part())
                 .map_err(|e| es_transport::exception::from_es_exception(&e))
         }),
-        node_name: local.name.clone(),
+        node_name: node.local.name.clone(),
         local_node: discovery.clone(),
         cluster_name: node.settings.cluster_name.clone(),
         version_id: VERSION_ID,

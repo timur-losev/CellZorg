@@ -469,6 +469,19 @@ fn wire_node_stats(
     r: &es_transport::node_stats::NodeStatsRequest,
     version: es_transport::version::TransportVersion,
 ) -> Result<Vec<u8>, EsException> {
+    let stats = wire_node_stats_answer(node, local, r)?;
+    let mut out = es_codec::stream::StreamOut::new();
+    stats.write(&mut out, version).map_err(|e| EsException::java("illegal_state_exception", e.0))?;
+    Ok(out.into_bytes())
+}
+
+/// NodeService.stats: the node's statistics the request names, in their
+/// wire form
+pub(crate) fn wire_node_stats_answer(
+    node: &Node,
+    local: &es_transport::discovery::DiscoveryNode,
+    r: &es_transport::node_stats::NodeStatsRequest,
+) -> Result<NodeStatsAnswer, EsException> {
     use es_transport::node_stats_answer as answer;
     let wants = |m: &str| r.metrics.contains(&m);
     let timestamp = now_millis();
@@ -513,9 +526,7 @@ fn wire_node_stats(
         repositories: if wants("repositories") { Some(wire_repositories(node)?) } else { None },
         allocations: None,
     };
-    let mut out = es_codec::stream::StreamOut::new();
-    stats.write(&mut out, version).map_err(|e| EsException::java("illegal_state_exception", e.0))?;
-    Ok(out.into_bytes())
+    Ok(stats)
 }
 
 /// statsByShard of this node in its wire form: per index, an
@@ -1503,15 +1514,25 @@ pub(crate) fn fs_total(fs: &FsSection) -> FsPath {
     total
 }
 
-/// ClusterStatsNodes: the total of the node's data paths (FsInfo.Path
-/// add of each answering node's total; nothing answering, none).
-pub(crate) fn render_cluster_fs_total(b: &mut XContentBuilder, data_path: Option<&Path>, answers: bool) {
-    let total = if answers {
-        fs_total(&fs_stats(data_path))
-    } else {
-        FsPath { path: None, mount: None, fs_type: None, total: -1, free: -1, available: -1 }
-    };
-    render_fs_path(b, &total, None);
+/// FsInfo.Path.add: a path's figures added into a total (FsProbe
+/// adjusting an overflow to Long.MAX_VALUE)
+pub(crate) fn add_fs_path(total: &FsPath, p: &FsPath) -> FsPath {
+    let adjust = |bytes: i64| if bytes < 0 { i64::MAX } else { bytes };
+    FsPath {
+        path: total.path.clone(),
+        mount: total.mount.clone(),
+        fs_type: total.fs_type.clone(),
+        total: adjust(add_long(total.total, p.total)),
+        free: adjust(add_long(total.free, p.free)),
+        available: adjust(add_long(total.available, p.available)),
+    }
+}
+
+/// ClusterFsStatsDeduplicator.getTotal: the total added into a new path
+/// (figures nothing added to are zero), then FsInfo.Path.toXContent
+pub(crate) fn render_fs_total(b: &mut XContentBuilder, total: &FsPath) {
+    let empty = FsPath { path: None, mount: None, fs_type: None, total: -1, free: -1, available: -1 };
+    render_fs_path(b, &add_fs_path(&empty, total), None);
 }
 
 fn render_fs(b: &mut XContentBuilder, fs: &FsSection, watermarks: &DiskWatermarks) {

@@ -22,24 +22,33 @@
 //   index/stats/IndexingPressureStats.java (toXContent)
 //   monitor/os/OsStats.java (Mem.toXContent)
 //
-// `GET /_cluster/stats[/nodes/{nodeId}]` on this one-node cluster: the
-// node answers its part (its shards' statistics, what its node info and
-// stats report, its search usage) unless the node filter leaves it out,
+// `GET /_cluster/stats[/nodes/{nodeId}]`: this node answers its part (its
+// shards' statistics, what its node info and stats report, its search
+// usage) unless the node filter leaves it out, each selected node that
+// joined it answers the node level request (cluster:monitor/stats[n]),
 // and the response adds what the cluster state gives (the mapping,
-// analysis and version statistics, the snapshots in progress).
+// analysis and version statistics, the snapshots in progress). A joined
+// node's failure is listed in the `_nodes` header. A joined node holds no
+// shard of this cluster; one reporting shards is refused explicitly.
 //
-// What this node reports of itself follows the node info and stats APIs
-// (DIVERGENCES D-0054, as D-0034): no JVM (no jvm versions, zero heap, threads and
-// uptime), no plugins, no network module types (no transport layer; the
-// HTTP server is not a pluggable type), no ingest pipelines (none can be
-// stored), no indexing pressure accounting (zero, as for a node without
-// it). Snapshot operations run to their end within their request: each
-// registered repository is reported with no operation in progress (its
-// oldest start time the current time), and by its type's usage (read_only
-// or read_write, and count). The cross-cluster search telemetry is the
-// node's (ccs_telemetry.rs); `include_remotes` asks each registered remote
-// cluster for its statistics (cluster:monitor/stats/remote), which this
-// node also answers for a cluster that has it as a remote cluster.
+// The nodes section adds every answer as ClusterStatsNodes does (counts,
+// versions, OS, process, JVM, file systems deduplicated by address and
+// mount, plugins, network, discovery and packaging types, ingest). What
+// this node reports of itself follows the node info and stats APIs
+// (DIVERGENCES D-0054, as D-0034): no JVM (it adds no JVM version, heap,
+// threads or uptime), no network module types (no transport type
+// setting; the HTTP server is not a pluggable type). Indexing pressure is
+// zero, as the node level request gathers none. Snapshot operations run
+// to their end within their request: each registered repository is
+// reported with no operation in progress (its oldest start time the
+// current time), and by its type's usage (read_only or read_write, and
+// count); a joined node's repository usage stands in only when this
+// node has none. The cross-cluster search telemetry is each answering
+// node's (ccs_telemetry.rs) added into one snapshot, the ES|QL one shown
+// once a node counted a query; `include_remotes` asks each registered
+// remote cluster for its statistics (cluster:monitor/stats/remote),
+// which this node also answers for a cluster that has it as a remote
+// cluster.
 //
 // The analysis statistics visit the indices in name order; Elasticsearch
 // visits them in the order of the cluster state's index map, which only
@@ -62,8 +71,10 @@ use serde_json::Value;
 use crate::action::Node;
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
-use crate::nodes_info::resolve_nodes;
-use crate::os_probe::{calculate_percentage, os_stats, process_stats, used};
+use crate::os_probe::{calculate_percentage, used};
+use es_transport::cluster_stats::ClusterStatsNodeResponse;
+use es_transport::node_info::NodeInfo;
+use es_transport::node_stats_answer::NodeStatsAnswer;
 use crate::rest::RestRequest;
 
 /// DiscoveryNodeRole.roles(): every role the server defines.
@@ -96,7 +107,56 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
             "cluster statistics of indices served read-only from their directory are not supported yet",
         ));
     }
-    let answers = resolve_nodes(&node.local, &node_ids)?;
+    // TransportNodesAction: this node's part, and each joined node's
+    // answer to the node level request
+    let followers = crate::node_fanout::followers(node);
+    let others: Vec<_> = followers.iter().map(|(n, _)| n.clone()).collect();
+    let (answers, others_selected) = crate::nodes_info::resolve_cluster_nodes(&node.local, &others, &node_ids)?;
+    let targets: Vec<_> = followers.into_iter().zip(others_selected).filter(|(_, s)| *s).map(|(f, _)| f).collect();
+    let mut joined: Vec<ClusterStatsNodeResponse> = Vec::new();
+    let mut failures = Vec::new();
+    if !targets.is_empty() {
+        let mut out = es_codec::stream::StreamOut::new();
+        es_transport::cluster_stats::write_request(&mut out);
+        let body = out.into_bytes();
+        let timeout = crate::node_fanout::timeout_of(_timeout.filter(|t| *t >= 0).map(|t| std::time::Duration::from_millis(t as u64)));
+        let replies = crate::node_fanout::send_to_nodes(&targets, es_transport::cluster_stats::NODE_ACTION_NAME, &body, timeout);
+        for ((n, connection), reply) in targets.iter().zip(replies) {
+            match reply.and_then(|bytes| {
+                ClusterStatsNodeResponse::read(&bytes, connection.version())
+                    .map_err(|e| crate::node_fanout::unreadable(&n.id, "cluster statistics", e))
+            }) {
+                Ok(r) => joined.push(r),
+                Err(e) => failures.push(e),
+            }
+        }
+    }
+    if let Some(r) = joined.iter().find(|r| !r.shards_stats.is_empty()) {
+        // this node allocates no shard to the nodes that join it
+        return Err(EsException::not_supported(format!(
+            "cluster statistics of the shards node [{}] holds are not supported yet",
+            r.node.name
+        )));
+    }
+    // ClusterStatsNodes: each answering node's information and statistics,
+    // as TransportClusterStatsAction.nodeOperation asks NodeService for them
+    let mut parts: Vec<(NodeInfo, NodeStatsAnswer)> = Vec::new();
+    if answers {
+        let local = crate::local_node::wire_discovery_node(node);
+        let metrics: Vec<String> = ["settings", "os", "jvm", "transport", "plugins"].iter().map(|m| m.to_string()).collect();
+        let request = es_transport::node_stats::NodeStatsRequest {
+            flags: CommonStatsFlags::none(),
+            metrics: vec!["os", "process", "jvm", "fs", "ingest"],
+            include_shards_stats: false,
+        };
+        parts.push((
+            crate::nodes_info::wire_node_info(node, &local, &metrics)?,
+            crate::nodes_stats::wire_node_stats_answer(node, &local, &request)?,
+        ));
+    }
+    for r in &joined {
+        parts.push((r.node_info.clone(), r.node_stats.clone()));
+    }
     let services = indices.all();
     let mut metadata: Vec<IndexMetadata> = services.iter().map(|s| s.metadata()).collect();
     metadata.sort_by(|a, b| a.name.cmp(&b.name));
@@ -105,12 +165,10 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     let params = StatsParams { human, include_off_heap: false, include_per_field_stats: false, include_auto_calibration: false };
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
-    let n = i64::from(answers);
-    b.start_object(Some("_nodes"));
-    b.field_i64("total", n);
-    b.field_i64("successful", n);
-    b.field_i64("failed", 0);
-    b.end_object();
+    let total = usize::from(answers) + targets.len();
+    let successful = usize::from(answers) + joined.len();
+    let header = crate::node_fanout::nodes_header(total, successful, &failures);
+    b.field_raw("_nodes", header.strip_prefix(r#""_nodes":"#).unwrap_or(&header));
     b.field_str("cluster_name", &node.settings.cluster_name);
     b.field_str("cluster_uuid", &indices.cluster_uuid());
     b.field_i64("timestamp", now_millis());
@@ -146,10 +204,10 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     }
 
     b.start_object(Some("indices"));
-    indices_section(&mut b, &params, &shards, &metadata, node, answers);
+    indices_section(&mut b, &params, &shards, &metadata, node, answers, &joined);
     b.end_object();
     b.start_object(Some("nodes"));
-    nodes_section(&mut b, node, answers);
+    nodes_section(&mut b, &parts);
     b.end_object();
     // ClusterSnapshotStats: no snapshot, deletion or cleanup in progress;
     // each registered repository in the metadata's order
@@ -188,8 +246,21 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     b.end_object();
     // RepositoryUsageStats: per type (a HashMap), the count and the
     // read_only or read_write features (Map.copyOf: an order that varies
-    // per JVM; written here as the features, then the count)
+    // per JVM; written here as the features, then the count). Any
+    // answering node's that is not empty (only master and data nodes
+    // fill it): this node's when it answers, else a joined node's.
     b.start_object(Some("repositories"));
+    let repositories = if answers { repositories } else { Vec::new() };
+    let joined_usage = joined.iter().map(|r| &r.repository_usage).find(|u| !u.is_empty());
+    if let Some(usage) = joined_usage.filter(|_| repositories.is_empty()) {
+        for (repo_type, figures) in usage {
+            b.start_object(Some(repo_type));
+            for (name, n) in figures {
+                b.field_i64(name, *n);
+            }
+            b.end_object();
+        }
+    }
     let mut types: Vec<&str> = Vec::new();
     for r in &repositories {
         if !types.contains(&r.repo_type.as_str()) {
@@ -215,15 +286,36 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     if include_remotes {
         remote_clusters_stats(&mut b, node);
     }
-    // the answering node's telemetry added into an empty snapshot
-    b.start_object(Some("_search"));
+    // each answering node's telemetry added into an empty snapshot; the
+    // ES|QL telemetry only once it counted a query (this node runs none)
+    let mut search = crate::ccs_telemetry::Snapshot::new(true);
+    let mut esql = crate::ccs_telemetry::Snapshot::new(false);
     if answers {
-        node.ccs_usage.to_xcontent(&mut b);
-    } else {
-        crate::ccs_telemetry::CcsUsageTelemetry::default().to_xcontent(&mut b);
+        search.add(&node.ccs_usage.node_snapshot());
+    }
+    let mut project_routing = [0i64; 15];
+    for r in &joined {
+        let unreadable = |e: es_codec::stream::StreamError| crate::node_fanout::unreadable(&r.node.id, "cluster statistics", e);
+        search.add(&crate::ccs_telemetry::NodeSnapshot::from_wire(&r.search_ccs).map_err(unreadable)?);
+        esql.add(&crate::ccs_telemetry::NodeSnapshot::from_wire(&r.esql_ccs).map_err(unreadable)?);
+        for (sum, v) in project_routing.iter_mut().zip(r.project_routing_usage) {
+            *sum += v;
+        }
+    }
+    b.start_object(Some("_search"));
+    search.to_xcontent(&mut b);
+    b.end_object();
+    if esql.total() > 0 {
+        b.start_object(Some("_esql"));
+        esql.to_xcontent(&mut b);
+        b.end_object();
     }
     b.end_object();
-    b.end_object();
+    if project_routing.iter().any(|v| *v != 0) {
+        // ProjectRoutingUsageSnapshot counts only in a project with linked
+        // projects, which this cluster is not
+        return Err(EsException::not_supported("project routing usage statistics are not supported yet"));
+    }
     b.end_object();
     Ok(Response::json(200, b.into_string()))
 }
@@ -348,7 +440,7 @@ fn remote_stats(node: &Node) -> Result<es_transport::remote_cluster_stats::Remot
         indices_count: index_count,
         indices_bytes: store.size_in_bytes,
         heap_bytes: 0,
-        mem_bytes: os_stats().mem_total.max(0),
+        mem_bytes: crate::os_probe::os_stats().mem_total.max(0),
     })
 }
 
@@ -442,6 +534,7 @@ fn indices_section(
     metadata: &[IndexMetadata],
     node: &Node,
     answers: bool,
+    joined: &[ClusterStatsNodeResponse],
 ) {
     let mut docs = DocsStats::default();
     let mut store = StoreStats::default();
@@ -498,11 +591,16 @@ fn indices_section(
     mapping_stats(b, metadata);
     analysis_stats(b, metadata);
     version_stats(b, metadata, shards);
-    if answers {
-        node.search_usage.cluster_stats().to_xcontent(b);
+    // SearchUsageStats.add of each answering node's
+    let mut usage = if answers {
+        node.search_usage.cluster_stats()
     } else {
-        crate::search_usage::SearchUsageHolder::new().cluster_stats().to_xcontent(b);
+        crate::search_usage::SearchUsageHolder::new().cluster_stats()
+    };
+    for r in joined {
+        usage.add_node(&r.search_usage);
     }
+    usage.to_xcontent(b);
     dense.to_xcontent(b, params);
     sparse.to_xcontent(b, params);
 }
@@ -1097,20 +1195,53 @@ fn version_stats(b: &mut XContentBuilder, metadata: &[IndexMetadata], shards: &[
 // ------------------------------------------------------------------- nodes
 
 /// ClusterStatsNodes.toXContent for this node's answer (or none).
-fn nodes_section(b: &mut XContentBuilder, node: &Node, answers: bool) {
+/// A setting of a node's information as a string (Settings.get)
+fn setting<'a>(info: &'a NodeInfo, key: &str) -> Option<&'a str> {
+    match info.settings.as_ref()?.get(key)? {
+        SettingValue::Str(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// PluginRuntimeInfo.hashCode, a record's: each component's hash in turn,
+/// times 31 (PluginDescriptor's the name's; Boolean's; PluginApiInfo's
+/// again a record's of its two lists)
+fn plugin_runtime_hash(p: &es_transport::node_info::PluginRuntimeInfo) -> i32 {
+    use core_codec_lucene::java_hash::string_hash_code;
+    let list_hash = |l: &[String]| l.iter().fold(1i32, |h, s| h.wrapping_mul(31).wrapping_add(string_hash_code(s)));
+    let api = p.api.as_ref().map_or(0, |a| {
+        list_hash(&a.legacy_interfaces).wrapping_mul(31).wrapping_add(list_hash(&a.legacy_methods))
+    });
+    let official = if p.official { 1231 } else { 1237 };
+    string_hash_code(&p.descriptor.name).wrapping_mul(31).wrapping_add(official).wrapping_mul(31).wrapping_add(api)
+}
+
+/// Counts of names as a HashMap merges them (computeIfAbsent and merge
+/// put a new key at the head of its bucket)
+fn count_names<'a>(names: impl IntoIterator<Item = &'a str>) -> JavaHashMap<i64> {
+    let mut map = JavaHashMap::new();
+    for name in names {
+        map.merge(name, 1, |a, b| a + b);
+    }
+    map
+}
+
+/// ClusterStatsNodes.toXContent of the answering nodes' information and
+/// statistics (this node's first)
+fn nodes_section(b: &mut XContentBuilder, parts: &[(NodeInfo, NodeStatsAnswer)]) {
     // Counts: coordinating_only and every role, zero or not, by name
     b.start_object(Some("count"));
-    b.field_i64("total", i64::from(answers));
+    b.field_i64("total", parts.len() as i64);
     let mut roles: BTreeMap<&str, i64> = BTreeMap::new();
     roles.insert("coordinating_only", 0);
     for r in ALL_ROLES {
         roles.insert(r, 0);
     }
-    if answers {
-        if node.local.roles.is_empty() {
+    for (info, _) in parts {
+        if info.node.roles.is_empty() {
             *roles.get_mut("coordinating_only").unwrap() += 1;
         }
-        for r in &node.local.roles {
+        for r in &info.node.roles {
             *roles.entry(r).or_default() += 1;
         }
     }
@@ -1118,40 +1249,41 @@ fn nodes_section(b: &mut XContentBuilder, node: &Node, answers: bool) {
         b.field_i64(r, n);
     }
     b.end_object();
+    // the nodes' versions, a HashSet
+    let versions = JavaHashSet::from_collection(parts.iter().map(|(info, _)| info.version.as_str()));
     b.start_array("versions");
-    if answers {
-        b.value_str(crate::root::VERSION_NUMBER);
+    for v in versions.iter() {
+        b.value_str(v);
     }
     b.end_array();
 
-    let os = answers.then(os_stats);
-    let process = answers.then(process_stats);
-    // OsStats: the processors and the names of the node's OS
+    // OsStats: the processors and the OS names of the nodes' information
+    // (HashMaps), the positive memory figures of their statistics summed
+    let os: Vec<&es_transport::node_info::OsInfo> = parts.iter().filter_map(|(info, _)| info.os.as_ref()).collect();
     b.start_object(Some("os"));
-    let (available, allocated) = if answers {
-        (i64::from(crate::thread_pool::available_processors()), i64::from(crate::thread_pool::allocated_processors()))
-    } else {
-        (0, 0)
-    };
-    b.field_i64("available_processors", available);
-    b.field_i64("allocated_processors", allocated);
-    let names = answers.then(crate::nodes_info::os_names);
-    for (array, key, value) in [
-        ("names", "name", names.as_ref().map(|n| n.0.as_str())),
-        ("pretty_names", "pretty_name", names.as_ref().map(|n| n.1.as_str())),
-        ("architectures", "arch", names.as_ref().map(|n| n.2.as_str())),
+    b.field_i64("available_processors", os.iter().map(|o| i64::from(o.available_processors)).sum());
+    // Processors.roundUp
+    b.field_i64("allocated_processors", os.iter().map(|o| o.allocated_processors.ceil() as i64).sum());
+    for (array, key, names) in [
+        ("names", "name", count_names(os.iter().filter_map(|o| o.name.as_deref()))),
+        ("pretty_names", "pretty_name", count_names(os.iter().filter_map(|o| o.pretty_name.as_deref()))),
+        ("architectures", "arch", count_names(os.iter().filter_map(|o| o.arch.as_deref()))),
     ] {
         b.start_array(array);
-        if let Some(v) = value {
+        for (name, n) in names.iter() {
             b.start_object(None);
-            b.field_str(key, v);
-            b.field_i64("count", 1);
+            b.field_str(key, name);
+            b.field_i64("count", *n);
             b.end_object();
         }
         b.end_array();
     }
-    // Mem: the positive figures summed
-    let (total, adjusted, free) = os.as_ref().map_or((0, 0, 0), |o| (o.mem_total.max(0), o.mem_adjusted_total.max(0), o.mem_free.max(0)));
+    let (mut total, mut adjusted, mut free) = (0i64, 0i64, 0i64);
+    for o in parts.iter().filter_map(|(_, stats)| stats.os.as_ref()) {
+        total += o.mem_total.max(0);
+        adjusted += o.mem_adjusted_total.max(0);
+        free += o.mem_free.max(0);
+    }
     let mem_used = used(total, free);
     b.start_object(Some("mem"));
     b.human_readable_bytes("total_in_bytes", "total", total);
@@ -1166,69 +1298,174 @@ fn nodes_section(b: &mut XContentBuilder, node: &Node, answers: bool) {
     // ProcessStats: the cpu percents summed; the descriptors' min, max and
     // average over the nodes (-1 where the platform has none; only
     // positive counts are averaged)
+    let processes: Vec<_> = parts.iter().filter_map(|(_, stats)| stats.process.as_ref()).collect();
     b.start_object(Some("process"));
     b.start_object(Some("cpu"));
-    b.field_i64("percent", process.as_ref().map_or(0, |p| i64::from(p.cpu_percent)));
+    b.field_i64("percent", processes.iter().filter_map(|p| p.cpu.map(|(percent, _)| i64::from(percent))).sum());
     b.end_object();
-    if let Some(p) = &process {
-        let fd = p.open_file_descriptors;
+    if !processes.is_empty() {
+        let fds: Vec<i64> = processes.iter().map(|p| p.open_file_descriptors).collect();
         b.start_object(Some("open_file_descriptors"));
-        b.field_i64("min", fd);
-        b.field_i64("max", fd);
-        b.field_i64("avg", fd.max(0));
+        b.field_i64("min", *fds.iter().min().expect("a node"));
+        b.field_i64("max", *fds.iter().max().expect("a node"));
+        b.field_i64("avg", fds.iter().filter(|fd| **fd > 0).sum::<i64>() / fds.len() as i64);
         b.end_object();
     }
     b.end_object();
 
-    // JvmStats: no JVM
+    // JvmStats: the JVM versions of the nodes running in one (a HashMap
+    // keyed by the VM version and vendor, hashed by the VM version), their
+    // threads, longest uptime and heaps
+    let mut jvm_versions: Vec<(&es_transport::node_info::JvmInfo, i64)> = Vec::new();
+    for jvm in parts.iter().filter_map(|(info, _)| info.jvm.as_ref()) {
+        match jvm_versions.iter_mut().find(|(v, _)| v.vm_version == jvm.vm_version && v.vm_vendor == jvm.vm_vendor) {
+            Some(e) => e.1 += 1,
+            None => jvm_versions.push((jvm, 1)),
+        }
+    }
+    let hashes: Vec<i32> =
+        jvm_versions.iter().map(|(v, _)| core_codec_lucene::java_hash::string_hash_code(&v.vm_version)).collect();
+    let (mut threads, mut max_uptime, mut heap_used, mut heap_max) = (0i64, 0i64, 0i64, 0i64);
+    for j in parts.iter().filter_map(|(_, stats)| stats.jvm.as_ref()) {
+        threads += i64::from(j.threads);
+        max_uptime = max_uptime.max(j.uptime_millis);
+        heap_used += j.heap_used;
+        heap_max += j.heap_max;
+    }
     b.start_object(Some("jvm"));
-    b.human_readable_time_millis("max_uptime_in_millis", "max_uptime", 0);
+    b.human_readable_time_millis("max_uptime_in_millis", "max_uptime", max_uptime);
     b.start_array("versions");
-    b.end_array();
-    b.start_object(Some("mem"));
-    b.human_readable_bytes("heap_used_in_bytes", "heap_used", 0);
-    b.human_readable_bytes("heap_max_in_bytes", "heap_max", 0);
-    b.end_object();
-    b.field_i64("threads", 0);
-    b.end_object();
-
-    b.field_name("fs");
-    crate::nodes_stats::render_cluster_fs_total(b, node.indices.as_ref().map(|i| i.data_path()), answers);
-
-    // ClusterStatsNodes.plugins: the nodes' plugin infos (one node here)
-    b.start_array("plugins");
-    for p in crate::plugins::loaded() {
-        b.value_raw(&p.to_json());
+    // HashMap.merge: a new key at the head of its bucket
+    for i in core_codec_lucene::java_hash::compute_if_absent_hash_order(&hashes) {
+        let (v, n) = jvm_versions[i];
+        b.start_object(None);
+        b.field_str("version", &v.version);
+        b.field_str("vm_name", &v.vm_name);
+        b.field_str("vm_version", &v.vm_version);
+        b.field_str("vm_vendor", &v.vm_vendor);
+        b.field_bool("bundled_jdk", true);
+        match v.using_bundled_jdk {
+            Some(using) => b.field_bool("using_bundled_jdk", using),
+            None => b.field_null("using_bundled_jdk"),
+        };
+        b.field_i64("count", n);
+        b.end_object();
     }
     b.end_array();
+    b.start_object(Some("mem"));
+    b.human_readable_bytes("heap_used_in_bytes", "heap_used", heap_used);
+    b.human_readable_bytes("heap_max_in_bytes", "heap_max", heap_max);
+    b.end_object();
+    b.field_i64("threads", threads);
+    b.end_object();
+
+    // ClusterFsStatsDeduplicator: each node's data paths, a path counted
+    // unless its publish address and mount were seen with another path
+    let mut seen: Vec<(Vec<u8>, Option<&str>, Option<&str>)> = Vec::new();
+    let mut fs_total = es_transport::node_stats::FsPath { path: None, mount: None, fs_type: None, total: -1, free: -1, available: -1 };
+    for (info, stats) in parts {
+        let address = info.transport.as_ref().map(|t| t.address.publish.address.clone()).unwrap_or_default();
+        for p in stats.fs.iter().flat_map(|f| f.paths.iter()) {
+            let mount = p.mount.as_deref();
+            let address_mount = (address.clone(), mount, None);
+            let seen_address_mount = seen.contains(&address_mount);
+            if !seen_address_mount {
+                seen.push(address_mount);
+            }
+            let address_mount_path = (address.clone(), mount, Some(p.path.as_deref().unwrap_or("")));
+            let seen_address_mount_path = seen.contains(&address_mount_path);
+            if !seen_address_mount_path {
+                seen.push(address_mount_path);
+            }
+            if !seen_address_mount || seen_address_mount_path {
+                fs_total = crate::nodes_stats::add_fs_path(&fs_total, p);
+            }
+        }
+    }
+    b.field_name("fs");
+    crate::nodes_stats::render_fs_total(b, &fs_total);
+
+    // ClusterStatsNodes.plugins: the nodes' plugin infos in a HashSet (a
+    // record equal by the descriptor's name, the official flag and the API
+    // info; the first added is kept)
+    let mut plugins: Vec<&es_transport::node_info::PluginRuntimeInfo> = Vec::new();
+    for p in parts.iter().flat_map(|(info, _)| info.plugins.iter().flat_map(|pm| pm.plugins.iter())) {
+        if !plugins.iter().any(|q| q.descriptor.name == p.descriptor.name && q.official == p.official && q.api == p.api) {
+            plugins.push(p);
+        }
+    }
+    let hashes: Vec<i32> = plugins.iter().map(|p| plugin_runtime_hash(p)).collect();
+    b.start_array("plugins");
+    for i in core_codec_lucene::java_hash::hash_code_order(&hashes) {
+        crate::nodes_info::plugin_runtime_xcontent(b, plugins[i]);
+    }
+    b.end_array();
+    // NetworkTypes: the transport and HTTP types of the nodes' settings
+    // (NetworkModule's type settings, else their defaults)
+    let types = |key: &str, default_key: &str| {
+        count_names(parts.iter().filter_map(|(info, _)| setting(info, key).or_else(|| setting(info, default_key))).filter(|t| t.chars().any(|c| !c.is_whitespace())))
+    };
     b.start_object(Some("network_types"));
-    b.start_object(Some("transport_types"));
-    b.end_object();
-    b.start_object(Some("http_types"));
-    b.end_object();
+    for (name, map) in [
+        ("transport_types", types("transport.type", "transport.type.default")),
+        ("http_types", types("http.type", "http.type.default")),
+    ] {
+        b.start_object(Some(name));
+        for (t, n) in map.iter() {
+            b.field_i64(t, *n);
+        }
+        b.end_object();
+    }
     b.end_object();
     // DiscoveryModule.DISCOVERY_TYPE_SETTING
     b.start_object(Some("discovery_types"));
-    if answers {
-        let ty = match node.settings.given.get("discovery.type") {
-            Some(SettingValue::Str(s)) => s.clone(),
-            _ => "multi-node".to_string(),
-        };
-        b.field_i64(&ty, 1);
+    for (t, n) in count_names(parts.iter().map(|(info, _)| setting(info, "discovery.type").unwrap_or("multi-node"))).iter() {
+        b.field_i64(t, *n);
     }
     b.end_object();
     b.start_array("packaging_types");
-    if answers {
+    // Build.Type.fromDisplayName, lenient: an unknown type is "unknown"
+    let build_type = |t: &str| if ["deb", "docker", "rpm", "tar", "zip"].contains(&t) { t.to_string() } else { "unknown".to_string() };
+    let packaging: Vec<String> = parts.iter().map(|(info, _)| build_type(&info.build.build_type)).collect();
+    for (t, n) in count_names(packaging.iter().map(String::as_str)).iter() {
         b.start_object(None);
         b.field_str("flavor", "default");
-        b.field_str("type", crate::root::BUILD_TYPE);
-        b.field_i64("count", 1);
+        b.field_str("type", t);
+        b.field_i64("count", *n);
         b.end_object();
     }
     b.end_array();
+    // IngestStats: the pipelines of each project, and each processor
+    // type's count, failures, current count and time summed (a TreeMap)
+    let mut pipelines: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut processors: BTreeMap<String, [i64; 4]> = BTreeMap::new();
+    for ingest in parts.iter().filter_map(|(_, stats)| stats.ingest.as_ref()) {
+        for p in &ingest.pipelines {
+            pipelines.insert((p.project.as_str(), p.id.as_str()));
+            for (_, kind, c) in &p.processors {
+                let v = processors.entry(kind.clone()).or_insert([0; 4]);
+                // IngestStats.Stats: count, time, current, failed
+                v[0] += c[0];
+                v[1] += c[3];
+                v[2] += c[2];
+                v[3] += c[1];
+            }
+        }
+    }
     b.start_object(Some("ingest"));
-    b.field_i64("number_of_pipelines", 0);
+    b.field_i64("number_of_pipelines", pipelines.len() as i64);
     b.start_object(Some("processor_stats"));
+    let mut kinds: Vec<(&String, &[i64; 4])> = processors.iter().collect();
+    // TreeMap: String.compareTo
+    kinds.sort_by(|x, y| x.0.encode_utf16().cmp(y.0.encode_utf16()));
+    for (kind, v) in kinds {
+        b.start_object(Some(kind));
+        b.field_i64("count", v[0]);
+        b.field_i64("failed", v[1]);
+        b.field_i64("current", v[2]);
+        b.human_readable_time_millis("time_in_millis", "time", v[3]);
+        b.end_object();
+    }
     b.end_object();
     b.end_object();
     // IndexingPressureStats of zeros: TransportClusterStatsAction gathers

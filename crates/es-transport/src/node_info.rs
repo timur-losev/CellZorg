@@ -474,7 +474,15 @@ impl NodeInfo {
     /// NodeInfo(StreamInput): a node's answer to the node level request
     pub fn read(body: &[u8]) -> Result<NodeInfo> {
         let mut input = StreamIn::new(body);
-        let input = &mut input;
+        let info = Self::read_from(&mut input)?;
+        if input.remaining() > 0 {
+            return Err(StreamError(format!("the node info of [{}] has {} bytes left after its end", info.node.name, input.remaining())));
+        }
+        Ok(info)
+    }
+
+    /// NodeInfo(StreamInput) within a message
+    pub fn read_from(input: &mut StreamIn<'_>) -> Result<NodeInfo> {
         let node = DiscoveryNode::read(input)?;
         let version = input.read_string()?;
         let compatibility_versions = CompatibilityVersions::read(input)?;
@@ -580,9 +588,6 @@ impl NodeInfo {
             Ok(aggs)
         })?;
         let remote_cluster_server = read_optional(input, BoundAddress::read)?;
-        if input.remaining() > 0 {
-            return Err(StreamError(format!("the node info of [{}] has {} bytes left after its end", node.name, input.remaining())));
-        }
         Ok(NodeInfo {
             node,
             version,

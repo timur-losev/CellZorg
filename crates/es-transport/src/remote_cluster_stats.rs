@@ -73,7 +73,7 @@ impl HealthStatus {
         }
     }
 
-    fn read(input: &mut StreamIn<'_>) -> Result<HealthStatus> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<HealthStatus> {
         match input.read_byte()? {
             0 => Ok(HealthStatus::Green),
             1 => Ok(HealthStatus::Yellow),
@@ -82,7 +82,7 @@ impl HealthStatus {
         }
     }
 
-    fn write(self, out: &mut StreamOut) {
+    pub(crate) fn write(self, out: &mut StreamOut) {
         out.write_byte(match self {
             HealthStatus::Green => 0,
             HealthStatus::Yellow => 1,

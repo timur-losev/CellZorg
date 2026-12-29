@@ -266,42 +266,206 @@ impl CcsUsageTelemetry {
         }
     }
 
-    /// The snapshot the cluster statistics add into an empty one
-    /// (CCSTelemetrySnapshot.add), written as toXContent writes it: the
-    /// maps in HashMap order, the remotes per search on average as
-    /// LongMetricValue.avg rounds it.
-    pub fn to_xcontent(&self, b: &mut XContentBuilder) {
+    /// getCCSTelemetrySnapshot: the node's counters as a snapshot
+    pub fn node_snapshot(&self) -> NodeSnapshot {
         let c = self.counters.lock().unwrap_or_else(|p| p.into_inner());
-        // add() of a snapshot that counted nothing leaves the empty one
-        let counted = c.total > 0;
-        let empty = metric();
-        let pick = |h: &Histogram| if counted { h.clone() } else { empty.clone() };
-        b.field_i64("total", c.total);
-        b.field_i64("success", c.success);
-        b.field_i64("skipped", c.skipped_remotes);
-        latency(b, "took", &pick(&c.took));
-        latency(b, "took_mrt_true", &pick(&c.took_mrt_true));
-        latency(b, "took_mrt_false", &pick(&c.took_mrt_false));
-        let remotes = &c.remotes_per_search;
-        b.field_i64("remotes_per_search_max", if counted { remotes.max_value() } else { 0 });
-        b.field_f64("remotes_per_search_avg", if counted { avg(remotes) as f64 } else { 0.0 });
-        let reasons: Vec<(String, i64)> =
-            if counted { c.failure_reasons.iter().map(|(o, n)| (o.name().to_string(), *n)).collect() } else { Vec::new() };
-        counts(b, "failure_reasons", &reasons);
-        counts(b, "features", if counted { &c.features } else { &[] });
-        counts(b, "clients", if counted { &c.clients } else { &[] });
-        b.start_object(Some("clusters"));
-        if counted {
-            let names: Vec<&str> = c.by_cluster.iter().map(|(a, _)| a.as_str()).collect();
-            for i in hash_map_order(&names) {
-                let (alias, p) = &c.by_cluster[i];
-                // RemoteClusterAware.LOCAL_CLUSTER_GROUP_KEY
-                b.start_object(Some(if alias.is_empty() { LOCAL_CLUSTER_NAME } else { alias }));
-                b.field_i64("total", p.count);
-                b.field_i64("skipped", p.skipped);
-                latency(b, "took", &p.took);
-                b.end_object();
+        NodeSnapshot {
+            total: c.total,
+            success: c.success,
+            failure_reasons: c.failure_reasons.iter().map(|(o, n)| (o.name().to_string(), *n)).collect(),
+            took: c.took.clone(),
+            took_mrt_true: c.took_mrt_true.clone(),
+            took_mrt_false: c.took_mrt_false.clone(),
+            remotes_per_search_max: c.remotes_per_search.max_value(),
+            remotes_per_search_avg: avg(&c.remotes_per_search) as f64,
+            skipped_remotes: c.skipped_remotes,
+            features: c.features.clone(),
+            clients: c.clients.clone(),
+            by_cluster: c.by_cluster.clone(),
+        }
+    }
+
+    /// The snapshot the cluster statistics add this node's into
+    /// (ClusterStatsResponse), written as toXContent writes it.
+    pub fn to_xcontent(&self, b: &mut XContentBuilder) {
+        let mut s = Snapshot::new(true);
+        s.add(&self.node_snapshot());
+        s.to_xcontent(b);
+    }
+}
+
+/// CCSTelemetrySnapshot of one node, as getCCSTelemetrySnapshot makes it
+/// or as it is read from the node's answer
+#[derive(Debug, Clone)]
+pub struct NodeSnapshot {
+    total: i64,
+    success: i64,
+    failure_reasons: Vec<(String, i64)>,
+    took: Histogram,
+    took_mrt_true: Histogram,
+    took_mrt_false: Histogram,
+    remotes_per_search_max: i64,
+    remotes_per_search_avg: f64,
+    skipped_remotes: i64,
+    features: Vec<(String, i64)>,
+    clients: Vec<(String, i64)>,
+    by_cluster: Vec<(String, PerCluster)>,
+}
+
+impl NodeSnapshot {
+    /// CCSTelemetrySnapshot(StreamInput): the histograms decoded; the maps
+    /// in the order of the HashMaps they are read into
+    pub fn from_wire(w: &es_transport::cluster_stats::CcsTelemetry) -> es_codec::stream::Result<NodeSnapshot> {
+        let ordered = |m: &[(String, i64)]| -> Vec<(String, i64)> {
+            let names: Vec<&str> = m.iter().map(|(k, _)| k.as_str()).collect();
+            crate::ccs::sized_map_order(&names).into_iter().map(|i| m[i].clone()).collect()
+        };
+        let names: Vec<&str> = w.by_remote_cluster.iter().map(|(k, _)| k.as_str()).collect();
+        let mut by_cluster = Vec::new();
+        for i in crate::ccs::sized_map_order(&names) {
+            let (alias, c) = &w.by_remote_cluster[i];
+            by_cluster.push((alias.clone(), PerCluster { count: c.count, skipped: c.skipped_count, took: c.took.histogram()? }));
+        }
+        Ok(NodeSnapshot {
+            total: w.total_count,
+            success: w.success_count,
+            failure_reasons: ordered(&w.failure_reasons),
+            took: w.took.histogram()?,
+            took_mrt_true: w.took_mrt_true.histogram()?,
+            took_mrt_false: w.took_mrt_false.histogram()?,
+            remotes_per_search_max: w.remotes_per_search_max,
+            remotes_per_search_avg: w.remotes_per_search_avg,
+            skipped_remotes: w.skipped_remotes,
+            features: ordered(&w.feature_counts),
+            clients: ordered(&w.client_counts),
+            by_cluster,
+        })
+    }
+}
+
+/// Map.merge(k, v, Long::sum) over a map kept as its keys in insertion
+/// order
+fn merge_count(map: &mut Vec<(String, i64)>, key: &str, n: i64) {
+    match map.iter_mut().find(|(k, _)| k == key) {
+        Some(e) => e.1 += n,
+        None => map.push((key.to_string(), n)),
+    }
+}
+
+/// CCSTelemetrySnapshot as ClusterStatsResponse makes it: an empty one
+/// (its maps HashMaps) each node's snapshot is added into
+#[derive(Debug)]
+pub struct Snapshot {
+    use_mrt: bool,
+    total: i64,
+    success: i64,
+    skipped_remotes: i64,
+    failure_reasons: Vec<(String, i64)>,
+    features: Vec<(String, i64)>,
+    clients: Vec<(String, i64)>,
+    took: Histogram,
+    took_mrt_true: Histogram,
+    took_mrt_false: Histogram,
+    remotes_per_search_max: i64,
+    remotes_per_search_avg: f64,
+    by_cluster: Vec<(String, PerCluster)>,
+}
+
+impl Snapshot {
+    /// CCSTelemetrySnapshot(useMRT)
+    pub fn new(use_mrt: bool) -> Snapshot {
+        Snapshot {
+            use_mrt,
+            total: 0,
+            success: 0,
+            skipped_remotes: 0,
+            failure_reasons: Vec::new(),
+            features: Vec::new(),
+            clients: Vec::new(),
+            took: metric(),
+            took_mrt_true: metric(),
+            took_mrt_false: metric(),
+            remotes_per_search_max: 0,
+            remotes_per_search_avg: 0.0,
+            by_cluster: Vec::new(),
+        }
+    }
+
+    pub fn total(&self) -> i64 {
+        self.total
+    }
+
+    /// add: a snapshot that counted nothing is ignored; the counts summed,
+    /// the histograms added, the remotes per search averaged by weight
+    pub fn add(&mut self, s: &NodeSnapshot) {
+        if s.total == 0 {
+            return;
+        }
+        let old_count = self.total;
+        self.total += s.total;
+        self.success += s.success;
+        self.skipped_remotes += s.skipped_remotes;
+        for (k, v) in &s.failure_reasons {
+            merge_count(&mut self.failure_reasons, k, *v);
+        }
+        for (k, v) in &s.features {
+            if self.use_mrt || k != MRT_FEATURE {
+                merge_count(&mut self.features, k, *v);
             }
+        }
+        for (k, v) in &s.clients {
+            merge_count(&mut self.clients, k, *v);
+        }
+        let _ = self.took.add(&s.took);
+        if self.use_mrt {
+            let _ = self.took_mrt_true.add(&s.took_mrt_true);
+            let _ = self.took_mrt_false.add(&s.took_mrt_false);
+        }
+        self.remotes_per_search_max = self.remotes_per_search_max.max(s.remotes_per_search_max);
+        if self.total > 0 && old_count > 0 {
+            self.remotes_per_search_avg =
+                (self.remotes_per_search_avg * old_count as f64 + s.remotes_per_search_avg * s.total as f64) / self.total as f64;
+        } else {
+            self.remotes_per_search_avg = s.remotes_per_search_avg;
+        }
+        for (alias, c) in &s.by_cluster {
+            match self.by_cluster.iter_mut().find(|(a, _)| a == alias) {
+                Some((_, mine)) => {
+                    mine.count += c.count;
+                    mine.skipped += c.skipped;
+                    let _ = mine.took.add(&c.took);
+                }
+                None => self.by_cluster.push((alias.clone(), c.clone())),
+            }
+        }
+    }
+
+    /// toXContent: the maps in HashMap order, the remotes per search on
+    /// average as the snapshots averaged it
+    pub fn to_xcontent(&self, b: &mut XContentBuilder) {
+        b.field_i64("total", self.total);
+        b.field_i64("success", self.success);
+        b.field_i64("skipped", self.skipped_remotes);
+        latency(b, "took", &self.took);
+        if self.use_mrt {
+            latency(b, "took_mrt_true", &self.took_mrt_true);
+            latency(b, "took_mrt_false", &self.took_mrt_false);
+        }
+        b.field_i64("remotes_per_search_max", self.remotes_per_search_max);
+        b.field_f64("remotes_per_search_avg", self.remotes_per_search_avg);
+        counts(b, "failure_reasons", &self.failure_reasons);
+        counts(b, "features", &self.features);
+        counts(b, "clients", &self.clients);
+        b.start_object(Some("clusters"));
+        let names: Vec<&str> = self.by_cluster.iter().map(|(a, _)| a.as_str()).collect();
+        for i in hash_map_order(&names) {
+            let (alias, p) = &self.by_cluster[i];
+            // RemoteClusterAware.LOCAL_CLUSTER_GROUP_KEY
+            b.start_object(Some(if alias.is_empty() { LOCAL_CLUSTER_NAME } else { alias }));
+            b.field_i64("total", p.count);
+            b.field_i64("skipped", p.skipped);
+            latency(b, "took", &p.took);
+            b.end_object();
         }
         b.end_object();
     }
@@ -447,6 +611,48 @@ pub fn failure_type_of_remote(e: &FullException) -> Outcome {
 mod tests {
     // Method: original.
     use super::*;
+
+    // An Elasticsearch 9.6.0 node's telemetry after two cross-cluster
+    // searches (es-transport's testdata), added into an empty snapshot,
+    // renders as that node's GET /_cluster/stats rendered it; added twice,
+    // its counts double and its figures stay.
+    #[test]
+    fn a_joined_node_s_telemetry_adds_into_the_snapshot() {
+        let bytes = include_bytes!("../../es-transport/testdata/cluster_stats_node_response.bin");
+        let r = es_transport::cluster_stats::ClusterStatsNodeResponse::read(bytes, es_transport::version::TransportVersion::current())
+            .unwrap();
+        let node = NodeSnapshot::from_wire(&r.search_ccs).unwrap();
+        let render = |s: &Snapshot| {
+            let mut b = XContentBuilder::new(false);
+            b.start_object(None);
+            s.to_xcontent(&mut b);
+            b.end_object();
+            b.into_string()
+        };
+        let mut snapshot = Snapshot::new(true);
+        snapshot.add(&node);
+        assert_eq!(
+            render(&snapshot),
+            concat!(
+                r#"{"total":2,"success":2,"skipped":1,"took":{"max":47,"avg":28,"p90":47},"#,
+                r#""took_mrt_true":{"max":9,"avg":9,"p90":9},"took_mrt_false":{"max":47,"avg":47,"p90":47},"#,
+                r#""remotes_per_search_max":1,"remotes_per_search_avg":1.0,"failure_reasons":{},"#,
+                r#""features":{"mrt_on":1},"clients":{},"clusters":{"(local)":{"total":1,"skipped":0,"#,
+                r#""took":{"max":46,"avg":46,"p90":46}},"cz":{"total":1,"skipped":1,"took":{"max":46,"avg":46,"p90":46}}}}"#
+            )
+        );
+        snapshot.add(&node);
+        let v: serde_json::Value = serde_json::from_str(&render(&snapshot)).unwrap();
+        assert_eq!((v["total"].as_i64(), v["skipped"].as_i64()), (Some(4), Some(2)));
+        assert_eq!(v["took"]["max"].as_i64(), Some(47));
+        assert_eq!(v["remotes_per_search_avg"].as_f64(), Some(1.0));
+        assert_eq!(v["features"]["mrt_on"].as_i64(), Some(2));
+        assert_eq!(v["clusters"]["cz"]["total"].as_i64(), Some(2));
+        // the ES|QL telemetry counted nothing: an empty snapshot
+        let mut esql = Snapshot::new(false);
+        esql.add(&NodeSnapshot::from_wire(&r.esql_ccs).unwrap());
+        assert_eq!(esql.total(), 0);
+    }
 
     #[test]
     fn searches_count_into_the_snapshot() {

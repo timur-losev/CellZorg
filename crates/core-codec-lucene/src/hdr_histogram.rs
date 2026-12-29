@@ -12,12 +12,16 @@
 // doubles over an integer histogram of long counts (Histogram), recorded
 // one value at a time, added one histogram to another, and read by
 // percentile and by the percentile at or below a value. The coordinated
-// omission corrections, the iterators, the decodings and the statistics
-// Elasticsearch does not read are not ported; the V2 encodings are, for
-// the hdr results a data node sends (AbstractHistogram.encodeIntoByteBuffer,
-// fillBufferFromCountsArray, ZigZagEncoding.putLong). The integer histogram also
-// serves the cross-cluster search telemetry (LongMetric): auto-resizing,
-// read by its maximum, mean and percentiles.
+// omission corrections, the iterators and the statistics Elasticsearch
+// does not read are not ported, nor the decoding of encodings older than
+// V2; the V2 encodings are, for the hdr results a data node sends
+// (AbstractHistogram.encodeIntoByteBuffer, fillBufferFromCountsArray,
+// ZigZagEncoding.putLong). The integer histogram also serves the
+// cross-cluster search telemetry (LongMetric): auto-resizing, read by its
+// maximum, mean and percentiles, sent and read in the compressed V2
+// encoding (encodeIntoCompressedByteBuffer, decodeFromCompressedByteBuffer,
+// decodeFromByteBuffer, establishInternalTackingValues,
+// ZigZagEncoding.getLong) and added one to another (AbstractHistogram.add).
 //
 // Contract kept: the bucket layout, the auto-range shifts and resizes (with
 // 2.1.9's double scaling of the covered range when a left shift moves
@@ -635,6 +639,209 @@ impl Histogram {
     }
 }
 
+/// ZigZagEncoding.getLong: LEB128 of at most 9 bytes (the ninth holding
+/// the 8 bits left), then ZigZag
+fn get_zigzag_long(input: &[u8], at: &mut usize) -> Result<i64, HdrError> {
+    let mut value: u64 = 0;
+    for i in 0..9 {
+        let v = *input.get(*at).ok_or_else(|| HdrError::IllegalArgument("buffer underflow".into()))?;
+        *at += 1;
+        if i == 8 {
+            value |= u64::from(v) << 56;
+            break;
+        }
+        value |= u64::from(v & 0x7f) << (7 * i);
+        if v & 0x80 == 0 {
+            break;
+        }
+    }
+    Ok(((value >> 1) as i64) ^ -((value & 1) as i64))
+}
+
+/// AbstractHistogram.getCookieBase
+fn cookie_base(cookie: i32) -> i32 {
+    cookie & !0xf0
+}
+
+/// AbstractHistogram.V2EncodingCookieBase, V2CompressedEncodingCookieBase
+const V2_ENCODING_COOKIE_BASE: i32 = 0x1c84_9303;
+const V2_COMPRESSED_ENCODING_COOKIE_BASE: i32 = 0x1c84_9304;
+/// AbstractHistogram.ENCODING_HEADER_SIZE
+const ENCODING_HEADER_SIZE: usize = 40;
+
+impl Histogram {
+    /// Histogram.encodeIntoCompressedByteBuffer: the compressed cookie, the
+    /// compressed length, then the encoding (its conversion ratio 1) through
+    /// `deflate` (java.util.zip.Deflater at its default level, a zlib
+    /// stream)
+    pub fn encode_into_compressed_byte_buffer(&self, deflate: impl FnOnce(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, HdrError> {
+        let compressed = deflate(&self.encode_into_byte_buffer(1.0)?);
+        let mut b = Vec::with_capacity(compressed.len() + 8);
+        b.extend_from_slice(&COMPRESSED_ENCODING_COOKIE.to_be_bytes());
+        b.extend_from_slice(&(compressed.len() as i32).to_be_bytes());
+        b.extend(compressed);
+        Ok(b)
+    }
+
+    /// Histogram.decodeFromCompressedByteBuffer: the compressed contents
+    /// inflated by `inflate` (a zlib stream), then decodeFromByteBuffer:
+    /// the header, a histogram of its shape (its highest trackable value at
+    /// least `min_bar_for_highest_trackable_value`), the counts filled from
+    /// the payload and the internal tracking values established. The
+    /// encoding HdrHistogram 2.1.9 writes (V2) is read; the older V0 and V1
+    /// encodings, which no Elasticsearch 9.6.0 node writes, are refused.
+    /// The conversion ratio of the header is not kept: an integer
+    /// histogram encodes 1.
+    pub fn decode_from_compressed_byte_buffer(
+        buffer: &[u8],
+        min_bar_for_highest_trackable_value: i64,
+        inflate: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<Histogram, HdrError> {
+        let int_at = |b: &[u8], at: usize| -> Result<i32, HdrError> {
+            b.get(at..at + 4)
+                .map(|x| i32::from_be_bytes(x.try_into().expect("four bytes")))
+                .ok_or_else(|| HdrError::IllegalArgument("buffer underflow".into()))
+        };
+        let long_at = |b: &[u8], at: usize| -> Result<i64, HdrError> {
+            b.get(at..at + 8)
+                .map(|x| i64::from_be_bytes(x.try_into().expect("eight bytes")))
+                .ok_or_else(|| HdrError::IllegalArgument("buffer underflow".into()))
+        };
+        let cookie = int_at(buffer, 0)?;
+        if cookie_base(cookie) != V2_COMPRESSED_ENCODING_COOKIE_BASE {
+            return Err(HdrError::IllegalArgument(if cookie_base(cookie) == 0x1c84_9302 || cookie_base(cookie) == 0x1c84_9309 {
+                "a compressed Histogram of an encoding older than V2 is not supported yet".into()
+            } else {
+                "The buffer does not contain a compressed Histogram".into()
+            }));
+        }
+        let length = int_at(buffer, 4)?;
+        let contents = usize::try_from(length)
+            .ok()
+            .and_then(|n| buffer.get(8..8 + n))
+            .ok_or_else(|| HdrError::IllegalArgument("buffer underflow".into()))?;
+        let inflated = inflate(contents).map_err(|e| HdrError::IllegalArgument(format!("DataFormatException: {e}")))?;
+        let cookie = int_at(&inflated, 0)?;
+        // V2: its word size is the 9 bytes of a ZigZag LEB128 long
+        if cookie_base(cookie) != V2_ENCODING_COOKIE_BASE || (cookie & 0xf0) >> 4 != 1 {
+            return Err(HdrError::IllegalArgument("The buffer does not contain a Histogram (no valid cookie found)".into()));
+        }
+        let payload_length = int_at(&inflated, 4)?;
+        let normalizing_index_offset = int_at(&inflated, 8)?;
+        let digits = int_at(&inflated, 12)?;
+        let lowest = long_at(&inflated, 16)?;
+        let highest = long_at(&inflated, 24)?.max(min_bar_for_highest_trackable_value);
+        let mut h = Histogram::new(lowest, highest, digits)?;
+        h.normalizing_index_offset = normalizing_index_offset;
+        // getNeededV0PayloadByteBufferCapacity: the counts at 8 bytes each
+        let expected = (h.counts_array_length as usize * 8).min(usize::try_from(payload_length).unwrap_or(0));
+        if inflated.len() - ENCODING_HEADER_SIZE.min(inflated.len()) < expected {
+            return Err(HdrError::IllegalArgument("The buffer does not contain the indicated payload amount".into()));
+        }
+        let payload = &inflated[ENCODING_HEADER_SIZE..ENCODING_HEADER_SIZE + expected];
+        // fillCountsArrayFromSourceBuffer
+        let mut at = 0;
+        let mut dst: i32 = 0;
+        while at < payload.len() {
+            let count = get_zigzag_long(payload, &mut at)?;
+            if count < 0 {
+                let zeros = -count;
+                if zeros > i64::from(i32::MAX) {
+                    return Err(HdrError::IllegalArgument(
+                        "An encoded zero count of > Integer.MAX_VALUE was encountered in the source".into(),
+                    ));
+                }
+                dst += zeros as i32;
+            } else {
+                h.set_count_at_index(dst, count)?;
+                dst += 1;
+            }
+        }
+        h.establish_internal_tracking_values(dst)?;
+        Ok(h)
+    }
+
+    /// AbstractHistogram.establishInternalTackingValues(lengthToCover)
+    fn establish_internal_tracking_values(&mut self, length_to_cover: i32) -> Result<(), HdrError> {
+        // resetMaxValue(0), resetMinNonZeroValue(Long.MAX_VALUE)
+        self.max_value = self.unit_magnitude_mask;
+        self.min_non_zero_value = i64::MAX;
+        let (mut max_index, mut min_non_zero_index) = (-1, -1);
+        let mut observed_total_count = 0i64;
+        for index in 0..length_to_cover {
+            let count = self.count_at_index(index)?;
+            if count > 0 {
+                observed_total_count += count;
+                max_index = index;
+                if min_non_zero_index == -1 && index != 0 {
+                    min_non_zero_index = index;
+                }
+            }
+        }
+        if max_index >= 0 {
+            let v = self.highest_equivalent_value(self.value_from_index(max_index));
+            self.updated_max_value(v);
+        }
+        if min_non_zero_index >= 0 {
+            let v = self.value_from_index(min_non_zero_index);
+            self.update_min_non_zero_value(v);
+        }
+        self.total_count = observed_total_count;
+        Ok(())
+    }
+
+    /// AbstractHistogram.add: the other histogram's counts added, this one
+    /// resized first when it auto-resizes and the other holds larger
+    /// values; counts arrays of the same shape added index by index, others
+    /// value by value (the other's maximum first)
+    pub fn add(&mut self, other: &Histogram) -> Result<(), HdrError> {
+        let highest_recordable_value = self.highest_equivalent_value(self.value_from_index(self.counts_array_length - 1));
+        if highest_recordable_value < other.max_value() {
+            if !self.auto_resize {
+                return Err(aioobe("The other histogram includes values that do not fit in this histogram's range."));
+            }
+            self.resize(other.max_value())?;
+        }
+        if self.bucket_count == other.bucket_count
+            && self.sub_bucket_count == other.sub_bucket_count
+            && self.unit_magnitude == other.unit_magnitude
+            && self.normalizing_index_offset == other.normalizing_index_offset
+        {
+            let mut observed_other_total_count = 0i64;
+            for i in 0..other.counts_array_length {
+                let other_count = other.count_at_index(i)?;
+                if other_count > 0 {
+                    self.add_to_count_at_index(i, other_count)?;
+                    observed_other_total_count = observed_other_total_count.wrapping_add(other_count);
+                }
+            }
+            self.total_count = self.total_count.wrapping_add(observed_other_total_count);
+            let max = self.max_value().max(other.max_value());
+            self.updated_max_value(max);
+            let min = self.min_non_zero_value().min(other.min_non_zero_value());
+            self.update_min_non_zero_value(min);
+        } else {
+            let other_max_index = other.counts_array_index(other.max_value())?;
+            let other_count = other.count_at_index(other_max_index)?;
+            self.record_value_with_count(other.value_from_index(other_max_index), other_count)?;
+            for i in 0..other_max_index {
+                let other_count = other.count_at_index(i)?;
+                if other_count > 0 {
+                    self.record_value_with_count(other.value_from_index(i), other_count)?;
+                }
+            }
+        }
+        self.start_time_stamp_msec = self.start_time_stamp_msec.min(other.start_time_stamp_msec);
+        self.end_time_stamp_msec = self.end_time_stamp_msec.max(other.end_time_stamp_msec);
+        Ok(())
+    }
+
+    /// LongMetric's histograms: setAutoResize(true) after decoding
+    pub fn set_auto_resize(&mut self, auto_resize: bool) {
+        self.auto_resize = auto_resize;
+    }
+}
+
 /// AbstractHistogram.normalizeIndex
 fn normalize_index(index: i32, normalizing_index_offset: i32, array_length: i32) -> Result<i32, HdrError> {
     if normalizing_index_offset == 0 {
@@ -982,6 +1189,32 @@ fn derive_integer_value_range(external_highest_to_lowest_value_ratio: i64, numbe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_histograms_decode_what_they_encode_and_add() {
+        // LongMetric: an auto-resizing histogram of 2 significant digits
+        let mut h = Histogram::auto_resizing(2).unwrap();
+        for v in [0, 1, 5, 5, 130, 7000, 123_456] {
+            h.record_value(v).unwrap();
+        }
+        let plain = |b: &[u8]| b.to_vec();
+        let bytes = h.encode_into_compressed_byte_buffer(plain).unwrap();
+        let mut d = Histogram::decode_from_compressed_byte_buffer(&bytes, 1, |b| Ok(b.to_vec())).unwrap();
+        d.set_auto_resize(true);
+        assert_eq!(d.total_count(), 7);
+        assert_eq!(d.max_value(), h.max_value());
+        assert_eq!(d.min_non_zero_value(), h.min_non_zero_value());
+        assert_eq!(d.value_at_percentile(90.0).unwrap(), h.value_at_percentile(90.0).unwrap());
+        assert_eq!(d.encode_into_compressed_byte_buffer(plain).unwrap(), bytes);
+        // added into an empty auto-resizing histogram: the same figures
+        let mut sum = Histogram::auto_resizing(2).unwrap();
+        sum.add(&d).unwrap();
+        sum.add(&d).unwrap();
+        assert_eq!(sum.total_count(), 14);
+        assert_eq!(sum.max_value(), h.max_value());
+        assert_eq!(sum.mean().unwrap(), h.mean().unwrap());
+        assert!(Histogram::decode_from_compressed_byte_buffer(&[0, 0, 0, 1, 0, 0, 0, 0], 1, |b| Ok(b.to_vec())).is_err());
+    }
 
     #[test]
     fn ulp_matches_java() {
