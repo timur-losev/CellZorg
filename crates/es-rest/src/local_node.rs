@@ -148,8 +148,17 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         max_index_version: MAX_INDEX_VERSION,
         external_id: local.external_id.clone(),
     };
+    let coordinator = crate::coordinator::Coordinator::start(node, discovery.clone());
+    let _ = node.coordinator.set(coordinator.clone());
     let state_node = node.clone();
     let state_local = discovery.clone();
+    let state_coordinator = coordinator.clone();
+    let join_coordinator = coordinator.clone();
+    let join_handler: es_transport::server::RequestHandler =
+        std::sync::Arc::new(move |body: &[u8], _version| join_coordinator.handle_join(body));
+    let check_coordinator = coordinator.clone();
+    let leader_check_handler: es_transport::server::RequestHandler =
+        std::sync::Arc::new(move |body: &[u8], _version| check_coordinator.handle_leader_check(body));
     let peers_node = node.clone();
     let peers_local = discovery.clone();
     // PeerFinder on the elected master: this node, no peers, its term
@@ -160,7 +169,8 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
     });
     es_transport::server::ServerContext {
         served_state: std::sync::Arc::new(move |request: &es_transport::cluster_state::RemoteClusterStateRequest| {
-            served_state(&state_node, &state_local, request).map_err(|e| es_transport::exception::from_es_exception(&e))
+            served_state(&state_node, &state_local, request, state_coordinator.nodes_part())
+                .map_err(|e| es_transport::exception::from_es_exception(&e))
         }),
         node_name: local.name.clone(),
         local_node: discovery,
@@ -171,6 +181,8 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::search::ACTION_NAME, crate::remote_search::handler(node.clone())),
             (es_transport::remote_cluster_stats::ACTION_NAME, crate::cluster_stats::remote_stats_handler(node.clone())),
             (es_transport::coordination::REQUEST_PEERS_ACTION_NAME, peers_handler),
+            (es_transport::coordination::JOIN_ACTION_NAME, join_handler),
+            (es_transport::coordination::LEADER_CHECK_ACTION_NAME, leader_check_handler),
         ],
     }
 }
@@ -178,10 +190,11 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
 /// The cluster state a transport request asks for: its version, UUIDs and
 /// coordination metadata as stored, this node as the master and only
 /// node, and the metadata, routing table and blocks the request asks for.
-fn served_state(
+pub(crate) fn served_state(
     node: &crate::action::Node,
     local: &es_transport::discovery::DiscoveryNode,
     request: &es_transport::cluster_state::RemoteClusterStateRequest,
+    nodes: crate::coordinator::NodesPart,
 ) -> Result<es_transport::cluster_state::ServedState, es_index::errors::EsException> {
     let svc = node.indices_service()?;
     let view = svc.state_view();
@@ -217,10 +230,10 @@ fn served_state(
         state_uuid: view.state_uuid.clone(),
         metadata: parts.metadata,
         master_node_id: Some(local.id.clone()),
-        nodes: vec![local.clone()],
-        node_transport_versions: vec![(local.id.clone(), es_transport::version::TransportVersion::current().id())],
-        // the node's features: none (DIVERGENCES D-0034)
-        node_features: vec![(local.id.clone(), Vec::new())],
+        node_left_generation: nodes.node_left_generation,
+        nodes: nodes.nodes,
+        node_versions: nodes.versions,
+        node_features: nodes.features,
         routing: parts.routing,
         blocks: parts.blocks,
     })

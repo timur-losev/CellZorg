@@ -39,6 +39,7 @@ pub(crate) mod compound_retriever;
 pub mod cluster_reroute;
 pub mod cluster_settings;
 pub mod cluster_state;
+pub mod coordinator;
 pub mod desired_balance;
 pub mod desired_nodes;
 pub mod modify_data_stream;

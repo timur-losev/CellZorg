@@ -1980,13 +1980,25 @@ impl IndicesService {
         self.gateway.lock().unwrap().cluster_uuid().to_string()
     }
 
-    /// The data streams of the cluster state (this node creates none; an
-    /// adopted state may hold some, over indices served read-only).
     /// The node's current term (CoordinationState.getCurrentTerm)
     pub fn current_term(&self) -> i64 {
         self.gateway.lock().unwrap().current_term()
     }
 
+    /// Tell `listener` of every cluster state published from now on.
+    pub fn set_publication_listener(&self, listener: crate::master_service::PublicationListener) {
+        self.gateway.set_publication_listener(listener);
+    }
+
+    /// The cluster state update of a node joining or leaving: the next
+    /// cluster state version, with the post-join (or node-left) reroute
+    /// (the routing rebuilt; no shard moves to a node that holds none).
+    pub fn publish_nodes_changed(&self) -> Result<(), EsException> {
+        self.publish_reroute()
+    }
+
+    /// The data streams of the cluster state (this node creates none; an
+    /// adopted state may hold some, over indices served read-only).
     pub fn data_streams(&self) -> Result<crate::gateway::DataStreams, EsException> {
         self.gateway.lock().unwrap().data_streams().map_err(|e| EsException::internal(e.to_string()))
     }

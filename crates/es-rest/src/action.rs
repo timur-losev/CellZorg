@@ -89,6 +89,8 @@ pub struct Node {
     pub this: crate::node_client::NodeSelf,
     /// the node's connections to remote clusters (RemoteClusterService)
     pub remote_clusters: Arc<es_transport::remote::RemoteClusters>,
+    /// the cluster coordination, once the transport layer starts
+    pub coordinator: std::sync::OnceLock<Arc<crate::coordinator::Coordinator>>,
 }
 
 /// The node's request cache: 1% of the heap a node of this machine would
@@ -443,7 +445,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), ccs_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default(), remote_clusters: crate::remote_clusters::service() })
+        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), ccs_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default(), remote_clusters: crate::remote_clusters::service(), coordinator: Default::default() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {

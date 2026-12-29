@@ -112,6 +112,22 @@ impl WireException {
         WireException { kind: Kind::Jdk(JdkKind::IllegalArgument), message: Some(message.into()), cause: None }
     }
 
+    /// An Elasticsearch exception of a class that writes no fields of its
+    /// own (CoordinationStateRejectedException and its like), by its simple
+    /// name
+    pub fn plain(class: &str, message: impl Into<String>) -> WireException {
+        let id = crate::exception_ids::ES_EXCEPTIONS
+            .iter()
+            .find(|r| r.1 == class && r.2.is_empty())
+            .map(|r| r.0)
+            .unwrap_or_else(|| panic!("[{class}] is not an exception class without fields of its own"));
+        WireException {
+            kind: Kind::Es(EsKind::Named { id, headers: Vec::new(), metadata: Vec::new(), fields: ClassFields::None }),
+            message: Some(message.into()),
+            cause: None,
+        }
+    }
+
     /// new ActionNotFoundTransportException(action)
     pub fn action_not_found(action: &str) -> WireException {
         WireException {

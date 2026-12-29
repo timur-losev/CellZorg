@@ -171,6 +171,16 @@ impl DiscoveryNode {
 
     /// DiscoveryNode.toString
     pub fn describe(&self) -> String {
+        let mut s = self.describe_without_attributes();
+        if !self.attributes.is_empty() {
+            let pairs: Vec<String> = self.attributes.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            s.push_str(&format!("{{{}}}", pairs.join(", ")));
+        }
+        s
+    }
+
+    /// DiscoveryNode.descriptionWithoutAttributes
+    pub fn describe_without_attributes(&self) -> String {
         let mut s = String::new();
         if !self.name.is_empty() {
             s.push_str(&format!("{{{}}}", self.name));
@@ -191,10 +201,6 @@ impl DiscoveryNode {
             self.min_index_version,
             self.max_index_version
         ));
-        if !self.attributes.is_empty() {
-            let pairs: Vec<String> = self.attributes.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            s.push_str(&format!("{{{}}}", pairs.join(", ")));
-        }
         s
     }
 

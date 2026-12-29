@@ -101,7 +101,13 @@ struct Counters {
 pub struct MasterQueue {
     state: Mutex<GatewayState>,
     counters: Mutex<Counters>,
+    /// told of each state published, once the task that published it ends
+    /// (the publication to the other nodes of the cluster)
+    listener: Mutex<Option<PublicationListener>>,
 }
+
+/// What is told of a published state (ClusterStatePublisher.publish).
+pub type PublicationListener = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// rawRelativeTimeInMillis differences: whole milliseconds
 fn millis(d: Duration) -> i64 {
@@ -114,7 +120,7 @@ impl MasterQueue {
     /// task counted.
     pub fn new(mut state: GatewayState) -> MasterQueue {
         let publication = state.take_publication();
-        let queue = MasterQueue { state: Mutex::new(state), counters: Mutex::new(Counters::default()) };
+        let queue = MasterQueue { state: Mutex::new(state), counters: Mutex::new(Counters::default()), listener: Mutex::new(None) };
         if let Some(p) = publication {
             queue.finish(true, p.start, Some(p));
         }
@@ -135,6 +141,11 @@ impl MasterQueue {
     /// A cluster-state update task: unchanged unless it publishes.
     pub fn task(&self) -> MasterGuard<'_> {
         self.guard(true)
+    }
+
+    /// Tell `listener` of every state published from now on.
+    pub fn set_publication_listener(&self, listener: PublicationListener) {
+        *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(listener);
     }
 
     /// ClusterStateUpdateStatsTracker.getStatistics
@@ -308,7 +319,14 @@ impl Drop for MasterGuard<'_> {
         let publication = state.take_publication();
         // the queue's next task may start once this one is counted
         drop(state);
+        let published = publication.is_some();
         self.queue.finish(self.task, self.start, publication);
+        if published {
+            let listener = self.queue.listener.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(listener) = listener {
+                listener();
+            }
+        }
     }
 }
 

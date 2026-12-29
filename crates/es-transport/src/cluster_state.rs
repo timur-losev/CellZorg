@@ -168,16 +168,55 @@ pub struct ServedState {
     /// and an empty default project
     pub metadata: Metadata,
     pub master_node_id: Option<String>,
+    /// DiscoveryNodes.nodeLeftGeneration: how many times a node left
+    pub node_left_generation: i64,
     pub nodes: Vec<DiscoveryNode>,
-    /// each node's transport version (its system index mapping versions:
-    /// none)
-    pub node_transport_versions: Vec<(String, i32)>,
+    /// each node's CompatibilityVersions
+    pub node_versions: Vec<(String, CompatibilityVersions)>,
     /// each node's features
     pub node_features: Vec<(String, Vec<String>)>,
     /// the default project's routing table (empty unless asked for)
     pub routing: Vec<IndexRoutingTable>,
     /// the blocks (empty unless asked for)
     pub blocks: ClusterBlocks,
+}
+
+/// CompatibilityVersions: a node's transport version and the mappings
+/// versions (version, hash) of its system indices, by index name
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompatibilityVersions {
+    pub transport_version: i32,
+    pub system_index_mappings: Vec<(String, i32, i32)>,
+}
+
+impl CompatibilityVersions {
+    /// a node's versions with no system index mappings versions
+    pub fn of(transport_version: i32) -> CompatibilityVersions {
+        CompatibilityVersions { transport_version, system_index_mappings: Vec::new() }
+    }
+
+    /// CompatibilityVersions.readVersion
+    pub fn read(input: &mut StreamIn<'_>) -> es_codec::stream::Result<CompatibilityVersions> {
+        let transport_version = input.read_vint()?;
+        let n = input.read_count()?;
+        let mut system_index_mappings = Vec::with_capacity(n);
+        for _ in 0..n {
+            // SystemIndexDescriptor.MappingsVersion: vint version, int hash
+            system_index_mappings.push((input.read_string()?, input.read_vint()?, input.read_int()?));
+        }
+        Ok(CompatibilityVersions { transport_version, system_index_mappings })
+    }
+
+    /// CompatibilityVersions.writeTo (the mappings in the order read)
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_vint(self.transport_version);
+        out.write_vint(self.system_index_mappings.len() as i32);
+        for (name, version, hash) in &self.system_index_mappings {
+            out.write_string(name);
+            out.write_vint(*version);
+            out.write_int(*hash);
+        }
+    }
 }
 
 /// The metadata of a response that does not ask for it: the cluster UUID,
@@ -275,13 +314,7 @@ pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::
     let n = input.read_vint()?;
     for _ in 0..n.max(0) {
         input.read_string()?;
-        input.read_vint()?;
-        let mappings = input.read_vint()?;
-        for _ in 0..mappings.max(0) {
-            input.read_string()?;
-            input.read_vint()?;
-            input.read_int()?;
-        }
+        CompatibilityVersions::read(input)?;
     }
     // ClusterFeatures.readCanonicalSets
     let sets = input.read_vint()?;
@@ -333,44 +366,55 @@ pub fn respond(request: &RemoteClusterStateRequest, state: &ServedState, version
     // ClusterStateResponse: the cluster name, the optional state
     out.write_string(&state.cluster_name);
     out.write_bool(true);
+    write_cluster_state(&mut out, state, request.nodes, version).map_err(to_wire)?;
+    // waitForTimedOut
+    out.write_bool(false);
+    Ok(out.into_bytes())
+}
+
+/// ClusterState.writeTo of the state the node shaped, with its nodes or
+/// (`with_nodes` false, a response that does not ask for them) none.
+pub fn write_cluster_state(
+    out: &mut StreamOut,
+    state: &ServedState,
+    with_nodes: bool,
+    version: TransportVersion,
+) -> es_codec::stream::Result<()> {
     // ClusterState.writeTo
     out.write_string(&state.cluster_name);
     out.write_long(state.version);
     out.write_string(&state.state_uuid);
-    state.metadata.write(&mut out, version).map_err(to_wire)?;
+    state.metadata.write(out, version)?;
     // GlobalRoutingTable: the default project's routing table
     out.write_vint(1);
     out.write_string(DEFAULT_PROJECT);
-    write_routing_table(&state.routing, &mut out, version).map_err(to_wire)?;
-    if request.nodes {
+    write_routing_table(&state.routing, out, version)?;
+    if with_nodes {
         // DiscoveryNodes.writeTo
         out.write_optional_string(state.master_node_id.as_deref());
-        out.write_vlong(0);
+        out.write_vlong(state.node_left_generation);
         out.write_vint(state.nodes.len() as i32);
         for n in &state.nodes {
-            n.write_to(&mut out);
+            n.write_to(out);
         }
         // the nodes' CompatibilityVersions
-        out.write_vint(state.node_transport_versions.len() as i32);
-        for (id, tv) in &state.node_transport_versions {
+        out.write_vint(state.node_versions.len() as i32);
+        for (id, versions) in &state.node_versions {
             out.write_string(id);
-            out.write_vint(*tv);
-            out.write_vint(0);
+            versions.write(out);
         }
-        write_features(&mut out, &state.node_features);
+        write_features(out, &state.node_features);
     } else {
         out.write_optional_string(None);
         out.write_vlong(0);
         out.write_vint(0);
         out.write_vint(0);
-        write_features(&mut out, &[]);
+        write_features(out, &[]);
     }
-    state.blocks.write(&mut out, version).map_err(to_wire)?;
+    state.blocks.write(out, version)?;
     // the state's customs
     out.write_vint(0);
-    // waitForTimedOut
-    out.write_bool(false);
-    Ok(out.into_bytes())
+    Ok(())
 }
 
 /// ClusterFeatures.writeCanonicalSets: each distinct feature set once,
@@ -445,7 +489,8 @@ mod tests {
             ),
             master_node_id: Some("id1".into()),
             nodes: vec![node.clone()],
-            node_transport_versions: vec![("id1".into(), 9_610_006)],
+            node_left_generation: 0,
+            node_versions: vec![("id1".into(), CompatibilityVersions::of(9_610_006))],
             node_features: vec![("id1".into(), vec!["f".into()])],
             routing: vec![],
             blocks: ClusterBlocks::default(),
@@ -526,7 +571,8 @@ mod tests {
             metadata: state.metadata.clone(),
             master_node_id: None,
             nodes: vec![],
-            node_transport_versions: vec![],
+            node_left_generation: 0,
+            node_versions: vec![],
             node_features: vec![],
             routing: state.routing.clone(),
             blocks: state.blocks.clone(),
@@ -590,7 +636,8 @@ mod tests {
             metadata: state.metadata.clone(),
             master_node_id: None,
             nodes: vec![],
-            node_transport_versions: vec![],
+            node_left_generation: 0,
+            node_versions: vec![],
             node_features: vec![],
             routing: state.routing.clone(),
             blocks: state.blocks.clone(),
@@ -610,7 +657,8 @@ mod tests {
             metadata: bare_metadata("cu", Coordination::default()),
             master_node_id: None,
             nodes: vec![],
-            node_transport_versions: vec![],
+            node_left_generation: 0,
+            node_versions: vec![],
             node_features: vec![],
             routing: vec![],
             blocks: ClusterBlocks::default(),
