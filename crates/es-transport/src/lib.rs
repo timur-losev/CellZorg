@@ -40,6 +40,7 @@ pub mod search;
 pub mod server;
 pub mod stats;
 pub mod template_metadata;
+pub mod update;
 pub mod update_settings;
 pub mod version;
 mod version_data;

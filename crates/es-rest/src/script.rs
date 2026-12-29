@@ -75,6 +75,26 @@ fn lookup_stored(id: &str) -> Option<std::sync::Arc<es_index::stored_scripts::St
     STORED_SCRIPTS.with(|s| s.borrow().as_ref().and_then(|i| i.stored_script(id)).map(std::sync::Arc::new))
 }
 
+/// A script read off the wire (Script(StreamInput)): an inline one with
+/// its language and options, a stored one with the source the cluster
+/// state holds under its id (looked up as the request's parse looks it
+/// up).
+pub(crate) fn script_from_wire(
+    stored_type: bool,
+    lang: Option<String>,
+    id_or_code: String,
+    options: Vec<(String, String)>,
+    params: serde_json::Map<String, serde_json::Value>,
+) -> Script {
+    match stored_type {
+        false => Script { script_type: ScriptType::Inline, lang, id_or_code, params, options: Some(options), stored: None },
+        true => {
+            let stored = lookup_stored(&id_or_code);
+            Script { script_type: ScriptType::Stored, lang: None, id_or_code, params, options: None, stored }
+        }
+    }
+}
+
 /// What ScriptService.compile compiles: the language and source of an
 /// inline script, or those of the stored script its id names
 /// (getScriptFromClusterState: a ResourceNotFoundException without one)

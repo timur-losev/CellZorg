@@ -144,7 +144,7 @@ pub(crate) fn version_type(v: WireVersionType) -> VersionType {
 /// FetchSourceContext off the wire; excludeInferenceFields leaves out the
 /// inference fields of semantic_text fields, which no mapping of this
 /// node has, so it changes nothing here
-fn fetch_source(f: Option<&FetchSource>) -> Option<FetchSourceContext> {
+pub(crate) fn fetch_source(f: Option<&FetchSource>) -> Option<FetchSourceContext> {
     f.map(|f| FetchSourceContext {
         fetch: f.fetch_source,
         includes: f.includes.clone(),

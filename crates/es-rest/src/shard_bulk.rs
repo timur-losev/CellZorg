@@ -17,16 +17,22 @@
 //     an item's response with an empty shard info, its failure naming the
 //     index as requested)
 //   action/index/IndexRequest.java (getExecutedPipelines)
+//   action/update/TransportUpdateAction.java (handleShardRequest,
+//     shardOperation: the update run as a single-item bulk from this
+//     node, retried on a version conflict; a noop's response has an empty
+//     shard info)
+//   action/update/UpdateHelper.java (extractGetResult: the get result's
+//     index the concrete one, no fields)
 //   action/admin/indices/refresh/TransportShardRefreshAction.java
 //
-// The replication actions a node that joined this one sends to the node
-// holding a shard's primary: a shard bulk request (its index and delete
-// items) and a shard refresh, each run as the shard part of this node's
-// own bulk and refresh.
+// The actions a node that joined this one sends to the node holding a
+// shard's primary: a shard bulk request, a shard refresh and a single
+// update, each run as the shard part of this node's own bulk, refresh
+// and update.
 
 use std::sync::Arc;
 
-use es_codec::stream::StreamOut;
+use es_codec::stream::{Generic, StreamOut};
 use es_codec::translog_ops::UNASSIGNED_SEQ_NO;
 use es_data::document::RequestTemplates;
 use es_index::blocks::{index_blocked_exception, BlockLevel};
@@ -34,14 +40,15 @@ use es_index::engine::DocResult;
 use es_index::errors::EsException;
 use es_index::indices::IndexService;
 use es_transport::bulk::{
-    write_bulk_shard_response, BulkItemFailure, BulkItemResponse, BulkShardRequest, DocWriteRequest, DocWriteResponse, OP_CREATE,
-    OP_DELETE, OP_INDEX, RESULT_CREATED, RESULT_DELETED, RESULT_NOOP, RESULT_NOT_FOUND, RESULT_UPDATED,
+    write_bulk_shard_response, BulkItemFailure, BulkItemResponse, BulkShardRequest, DocWriteRequest, DocWriteResponse, ResponseKind,
+    OP_CREATE, OP_DELETE, OP_INDEX, OP_UPDATE, RESULT_CREATED, RESULT_DELETED, RESULT_NOOP, RESULT_NOT_FOUND, RESULT_UPDATED,
 };
 use es_transport::exception::{from_es_exception, WireException};
-use es_transport::get::ShardId;
+use es_transport::get::{GetResult, ShardId};
 use es_transport::replication::{BasicReplicationRequest, ReplicationHeader, ShardInfo, WireRefreshPolicy};
 use es_transport::search::WireError;
 use es_transport::server::RequestHandler;
+use es_transport::update::{Script as WireScript, UpdateRequest as WireUpdate, SCRIPT_STORED};
 use es_transport::version::TransportVersion;
 
 use crate::action::Node;
@@ -49,7 +56,10 @@ use crate::documents::{
     active_shard_count_failure, shard_bulk, unavailable_shards, ActiveShardWait, RefreshPolicy, ShardBulk, WriteItem,
     UNASSIGNED_PRIMARY_TERM,
 };
-use crate::shard_get::{index_service_safe, shard_of, version_type};
+use crate::remote_search::generic_json;
+use crate::script::{script_from_wire, Script, StoredScriptsScope};
+use crate::shard_get::{fetch_source, index_service_safe, shard_of, version_type};
+use crate::update::{get_result_source, update_on_shard, UpdateDone, UpdateRequest};
 
 /// A request that could not be read: one that holds what this node does
 /// not handle yet fails as not supported, a malformed one as an illegal
@@ -116,6 +126,8 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
     let svc = index_service_safe(node, shard)?;
     let id = shard.shard as u32;
     let refresh = refresh_policy(r.refresh_policy);
+    // the stored scripts an update item's script names
+    let _scripts = StoredScriptsScope::enter(node.indices.clone());
     // the items as this node's bulk writes them; an item that holds what
     // this node does not handle yet fails on its own
     let mut items: Vec<(i32, u8, String, Result<WriteItem, EsException>, i64)> = Vec::new();
@@ -134,6 +146,17 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
                 w.if_seq_no = d.if_seq_no;
                 w.if_primary_term = d.if_primary_term;
                 (item.id, OP_DELETE, d.header.index.clone(), Ok(w), -1)
+            }
+            DocWriteRequest::Update(u) => {
+                let mut w = WriteItem::new(svc.name().to_string());
+                w.id = Some(u.id.clone());
+                w.routing = u.routing.clone();
+                w.require_alias = u.require_alias;
+                let item_request = update_request(svc.name(), u).map(|update| {
+                    w.update = Some(Box::new(update));
+                    w
+                });
+                (item.id, OP_UPDATE, u.index.clone(), item_request, -1)
             }
         });
     }
@@ -172,30 +195,33 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
                     (_, r) => r,
                 };
                 let id = w.id.clone().or(parsed);
-                (result.map(|(r, _)| (r, w)), id)
+                (result.map(|(r, get)| (r, get, w)), id)
             }
         };
         responses.push(BulkItemResponse {
             id: location,
             op_type,
             outcome: match outcome {
-                Ok((r, w)) => Ok(DocWriteResponse {
+                Ok((r, get, w)) => Ok(DocWriteResponse {
                     // the coordinating node gives each item the shard
                     // response's shard info
                     shard_info: ShardInfo { total: 0, successful: 0 },
+                    kind: match (&w.update, w.delete) {
+                        (Some(_), _) => ResponseKind::Update {
+                            get: wire_get(get_index(&r, svc.name(), &requested), &r.id, r.version, r.seq_no, r.primary_term, get),
+                        },
+                        (None, true) => ResponseKind::Delete,
+                        (None, false) => ResponseKind::Index {
+                            executed_pipelines: w.list_executed_pipelines.then(|| w.executed_pipelines.clone()),
+                            failure_store_status: 0,
+                        },
+                    },
                     id: r.id,
                     version: r.version,
                     seq_no: r.seq_no,
                     primary_term: r.primary_term,
                     forced_refresh: forced,
-                    result: match r.result {
-                        DocResult::Created => RESULT_CREATED,
-                        DocResult::Updated => RESULT_UPDATED,
-                        DocResult::Deleted => RESULT_DELETED,
-                        DocResult::NotFound => RESULT_NOT_FOUND,
-                        DocResult::Noop => RESULT_NOOP,
-                    },
-                    index: (!w.delete).then(|| (w.list_executed_pipelines.then(|| w.executed_pipelines.clone()), 0)),
+                    result: wire_result(r.result),
                 }),
                 Err(e) => Err(BulkItemFailure {
                     index: requested,
@@ -212,6 +238,138 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
     let shard_info = ShardInfo { total: 1 + svc.number_of_replicas() as i32, successful: 1 };
     let mut out = StreamOut::new();
     write_bulk_shard_response(shard_info, shard, &responses, &mut out, version);
+    Ok(out.into_bytes())
+}
+
+fn wire_result(r: DocResult) -> u8 {
+    match r {
+        DocResult::Created => RESULT_CREATED,
+        DocResult::Updated => RESULT_UPDATED,
+        DocResult::Deleted => RESULT_DELETED,
+        DocResult::NotFound => RESULT_NOT_FOUND,
+        DocResult::Noop => RESULT_NOOP,
+    }
+}
+
+/// The index an update item's get result names: a noop's the request's
+/// (UpdateHelper), a write's the concrete one (TransportShardBulkAction)
+fn get_index<'a>(r: &es_index::engine::WriteResult, concrete: &'a str, requested: &'a str) -> &'a str {
+    if r.result == DocResult::Noop {
+        requested
+    } else {
+        concrete
+    }
+}
+
+/// UpdateHelper.extractGetResult on the wire: the given index, the
+/// update's id, the written (or, for a noop, the current) sequence
+/// number, primary term and version, the source fetched and no fields
+fn wire_get(index: &str, id: &str, version: i64, seq_no: i64, primary_term: i64, get: Option<String>) -> Option<GetResult> {
+    get.map(|get| GetResult {
+        index: index.to_string(),
+        id: id.to_string(),
+        seq_no,
+        primary_term,
+        version,
+        exists: true,
+        source: get_result_source(&get).map(|s| s.as_bytes().to_vec()),
+        document_fields: Vec::new(),
+        meta_fields: Vec::new(),
+    })
+}
+
+/// A script off the wire: its params a map (null as none), its options a
+/// map of strings
+fn script(s: &WireScript) -> Result<Script, EsException> {
+    let params = match generic_json(&s.params)? {
+        serde_json::Value::Object(m) => m,
+        serde_json::Value::Null => serde_json::Map::new(),
+        other => return Err(EsException::java("illegal_state_exception", format!("script params that are not a map: {other}"))),
+    };
+    let options = match &s.options {
+        Generic::Null => Vec::new(),
+        Generic::Map { entries, .. } => entries
+            .iter()
+            .map(|(k, v)| match (k, v) {
+                (Generic::String(k), Generic::String(v)) => Ok((k.clone(), v.clone())),
+                _ => Err(EsException::java("illegal_state_exception", "script options that are not strings".to_string())),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(EsException::java("illegal_state_exception", "script options that are not a map".to_string())),
+    };
+    Ok(script_from_wire(s.script_type == SCRIPT_STORED, s.lang.clone(), s.id_or_code.clone(), options, params))
+}
+
+/// An update request off the wire as this node's update runs it against
+/// the concrete index (the partial document and the upsert as JSON)
+fn update_request(index: &str, u: &WireUpdate) -> Result<UpdateRequest, EsException> {
+    for source in [&u.doc, &u.upsert].into_iter().flatten() {
+        if source.content_type.is_some_and(|t| t != 0 && t != 4) {
+            return Err(EsException::not_supported("a source that is not JSON over the transport protocol is not supported yet"));
+        }
+    }
+    let script = u.script.as_ref().map(script).transpose()?;
+    UpdateRequest::from_wire(
+        index.to_string(),
+        u.id.clone(),
+        u.routing.clone(),
+        script,
+        u.scripted_upsert,
+        u.upsert.as_ref().map(|i| (i.source.as_slice(), i.version)),
+        u.doc.as_ref().map(|i| (i.source.as_slice(), i.version, i.routing.clone())),
+        u.doc_as_upsert,
+        u.detect_noop,
+        fetch_source(u.fetch_source.as_ref()),
+        u.retry_on_conflict,
+        u.if_seq_no,
+        u.if_primary_term,
+        u.require_alias,
+    )
+}
+
+/// TransportUpdateAction's shard handler: the update on this node's
+/// primary, answered with the UpdateResponse
+pub fn update_shard_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = WireUpdate::read_request(body, version).map_err(unreadable)?;
+        update_shard(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn update_shard(node: &Node, u: &WireUpdate) -> Result<Vec<u8>, EsException> {
+    let shard = shard_of(&u.shard_id)?;
+    let svc = index_service_safe(node, shard)?;
+    let _scripts = StoredScriptsScope::enter(node.indices.clone());
+    let r = update_request(svc.name(), u)?;
+    let wait = ActiveShardWait { count: wait_count(u.wait_for_active_shards), timeout_ms: u.timeout.millis(), timeout: u.timeout.string_rep() };
+    let response = match update_on_shard(node, &r, &svc, refresh_policy(u.refresh_policy), &wait)? {
+        UpdateDone::Noop { version, seq_no, primary_term, get } => DocWriteResponse {
+            shard_info: ShardInfo { total: 0, successful: 0 },
+            id: r.id.clone(),
+            version,
+            seq_no,
+            primary_term,
+            forced_refresh: false,
+            result: RESULT_NOOP,
+            // UpdateHelper's noop names the request's index
+            kind: ResponseKind::Update { get: wire_get(&u.index, &r.id, version, seq_no, primary_term, get) },
+        },
+        UpdateDone::Written { outcome, get } => {
+            let Ok((w, total)) = &outcome.result else { unreachable!("a write that failed fails the update") };
+            DocWriteResponse {
+                shard_info: ShardInfo { total: *total as i32, successful: 1 },
+                id: w.id.clone(),
+                version: w.version,
+                seq_no: w.seq_no,
+                primary_term: w.primary_term,
+                forced_refresh: outcome.forced_refresh,
+                result: wire_result(w.result),
+                kind: ResponseKind::Update { get: wire_get(svc.name(), &w.id, w.version, w.seq_no, w.primary_term, get) },
+            }
+        }
+    };
+    let mut out = StreamOut::new();
+    es_transport::update::write_update_response(&response, shard, &mut out);
     Ok(out.into_bytes())
 }
 

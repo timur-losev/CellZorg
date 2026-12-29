@@ -168,7 +168,7 @@ fn qualify(e: &mut EsException, alias: Option<&str>) {
 
 /// A generic value as JSON (XContentBuilder.value of the Java object;
 /// a BytesRef as its string, maybeConvertToString).
-fn generic_json(v: &Generic) -> Result<Value, EsException> {
+pub(crate) fn generic_json(v: &Generic) -> Result<Value, EsException> {
     Ok(match v {
         Generic::Null => Value::Null,
         Generic::String(s) | Generic::Text(s) => Value::String(s.clone()),

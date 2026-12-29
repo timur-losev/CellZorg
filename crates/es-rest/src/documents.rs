@@ -339,9 +339,9 @@ pub struct ItemOutcome {
     /// Location header reads it back)
     pub(crate) routing: Option<String>,
     pub(crate) result: Result<(WriteResult, u32), EsException>,
-    forced_refresh: bool,
+    pub(crate) forced_refresh: bool,
     /// an update item's get result (UpdateResponse.getGetResult)
-    get: Option<String>,
+    pub(crate) get: Option<String>,
     /// IndexResponse.executedPipelines (IndexRequest.getExecutedPipelines:
     /// none unless list_executed_pipelines asked for them)
     executed_pipelines: Option<Vec<String>>,

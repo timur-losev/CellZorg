@@ -25,9 +25,10 @@
 use es_codec::stream::{StreamError, StreamIn, StreamOut};
 
 use crate::exception::WireException;
-use crate::get::{ShardId, WireVersionType};
+use crate::get::{GetResult, ShardId, WireVersionType};
 use crate::replication::{read_split_summary, write_split_summary, ReplicationHeader, ShardInfo, WireRefreshPolicy};
 use crate::search::WireError;
+use crate::update::UpdateRequest;
 use crate::version::TransportVersion;
 
 type Result<T> = std::result::Result<T, WireError>;
@@ -127,8 +128,13 @@ pub struct IndexRequest {
 }
 
 impl IndexRequest {
-    fn read(input: &mut StreamIn<'_>, shard: &ShardId, version: TransportVersion) -> Result<IndexRequest> {
-        let header = ReplicationHeader::read_thin(input, shard)?;
+    /// IndexRequest(shardId, in): thin as an item of a shard request
+    /// (`shard` given), else in full
+    pub(crate) fn read(input: &mut StreamIn<'_>, shard: Option<&ShardId>, version: TransportVersion) -> Result<IndexRequest> {
+        let header = match shard {
+            Some(shard) => ReplicationHeader::read_thin(input, shard)?,
+            None => ReplicationHeader::read(input, version)?,
+        };
         let refresh_policy = WireRefreshPolicy::read(input)?;
         let id = input.read_optional_string()?;
         let routing = input.read_optional_string()?;
@@ -200,8 +206,12 @@ impl IndexRequest {
         })
     }
 
-    fn write_thin(&self, out: &mut StreamOut, version: TransportVersion) {
-        self.header.write_thin(out);
+    /// writeThin, or writeTo when not `thin`
+    pub(crate) fn write(&self, out: &mut StreamOut, version: TransportVersion, thin: bool) {
+        match thin {
+            true => self.header.write_thin(out),
+            false => self.header.write(out, version),
+        }
         self.refresh_policy.write(out);
         out.write_optional_string(self.id.as_deref());
         out.write_optional_string(self.routing.as_deref());
@@ -295,6 +305,7 @@ impl DeleteRequest {
 pub enum DocWriteRequest {
     Index(IndexRequest),
     Delete(DeleteRequest),
+    Update(Box<UpdateRequest>),
 }
 
 /// BulkItemRequest: the item's position in the bulk request and its
@@ -332,9 +343,9 @@ impl BulkShardRequest {
             }
             let id = input.read_vint()?;
             let request = match input.read_byte()? {
-                0 => DocWriteRequest::Index(IndexRequest::read(input, &shard, version)?),
+                0 => DocWriteRequest::Index(IndexRequest::read(input, Some(&shard), version)?),
                 1 => DocWriteRequest::Delete(DeleteRequest::read(input, &shard)?),
-                2 => return Err(WireError::NotSupported("an update item of a shard bulk request".to_string())),
+                2 => DocWriteRequest::Update(Box::new(UpdateRequest::read(input, Some(&shard), version)?)),
                 t => return Err(StreamError(format!("invalid request type [{t} ]")).into()),
             };
             if input.read_bool()? {
@@ -367,11 +378,15 @@ impl BulkShardRequest {
             match &item.request {
                 DocWriteRequest::Index(r) => {
                     out.write_byte(0);
-                    r.write_thin(out, version);
+                    r.write(out, version, true);
                 }
                 DocWriteRequest::Delete(r) => {
                     out.write_byte(1);
                     r.write_thin(out);
+                }
+                DocWriteRequest::Update(r) => {
+                    out.write_byte(2);
+                    r.write(out, version, true);
                 }
             }
             out.write_bool(false);
@@ -384,10 +399,19 @@ impl BulkShardRequest {
     }
 }
 
-/// A DocWriteResponse written thin (an item of a shard response): the
-/// shard info, the id, version, sequence number and primary term, whether
-/// a refresh was forced, and the result; an index response adds the
-/// pipelines it ran (when listed) and its failure store status.
+/// What a DocWriteResponse adds to the fields every one has: an
+/// IndexResponse the pipelines it ran (when listed) and its failure store
+/// status, an UpdateResponse the get result it fetched.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResponseKind {
+    Index { executed_pipelines: Option<Vec<String>>, failure_store_status: u8 },
+    Delete,
+    Update { get: Option<GetResult> },
+}
+
+/// A DocWriteResponse: the shard info, the id, version, sequence number
+/// and primary term, whether a refresh was forced, the result, and what
+/// its kind adds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocWriteResponse {
     pub shard_info: ShardInfo,
@@ -397,9 +421,46 @@ pub struct DocWriteResponse {
     pub primary_term: i64,
     pub forced_refresh: bool,
     pub result: u8,
-    /// IndexResponse's executedPipelines and failureStoreStatus; None for a
-    /// DeleteResponse
-    pub index: Option<(Option<Vec<String>>, u8)>,
+    pub kind: ResponseKind,
+}
+
+impl DocWriteResponse {
+    /// BulkItemResponse's response type byte (2 is no response)
+    fn type_byte(&self) -> u8 {
+        match self.kind {
+            ResponseKind::Index { .. } => 0,
+            ResponseKind::Delete => 1,
+            ResponseKind::Update { .. } => 3,
+        }
+    }
+
+    /// writeThin, or writeTo (with the shard) when `shard` is given
+    pub fn write(&self, shard: Option<&ShardId>, out: &mut StreamOut) {
+        self.shard_info.write(out);
+        if let Some(shard) = shard {
+            shard.write(out);
+        }
+        out.write_string(&self.id);
+        out.write_zlong(self.version);
+        out.write_zlong(self.seq_no);
+        out.write_vlong(self.primary_term);
+        out.write_bool(self.forced_refresh);
+        out.write_byte(self.result);
+        match &self.kind {
+            ResponseKind::Index { executed_pipelines, failure_store_status } => {
+                write_optional_strings(executed_pipelines.as_deref(), out);
+                out.write_byte(*failure_store_status);
+            }
+            ResponseKind::Delete => {}
+            ResponseKind::Update { get } => match get {
+                Some(g) => {
+                    out.write_bool(true);
+                    g.write(out);
+                }
+                None => out.write_bool(false),
+            },
+        }
+    }
 }
 
 /// BulkItemResponse.Failure
@@ -440,18 +501,8 @@ pub fn write_bulk_shard_response(
         out.write_byte(item.op_type);
         match &item.outcome {
             Ok(r) => {
-                out.write_byte(if r.index.is_some() { 0 } else { 1 });
-                r.shard_info.write(out);
-                out.write_string(&r.id);
-                out.write_zlong(r.version);
-                out.write_zlong(r.seq_no);
-                out.write_vlong(r.primary_term);
-                out.write_bool(r.forced_refresh);
-                out.write_byte(r.result);
-                if let Some((pipelines, status)) = &r.index {
-                    write_optional_strings(pipelines.as_deref(), out);
-                    out.write_byte(*status);
-                }
+                out.write_byte(r.type_byte());
+                r.write(None, out);
                 out.write_bool(false);
             }
             Err(f) => {
@@ -562,19 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn an_update_item_is_refused() {
-        let v = TransportVersion::current();
-        let mut out = StreamOut::new();
-        header("i").write(&mut out, v);
-        WireRefreshPolicy::None.write(&mut out);
-        out.write_vint(1);
-        out.write_bool(true);
-        out.write_vint(0);
-        out.write_byte(OP_UPDATE);
-        assert!(matches!(BulkShardRequest::read(&out.into_bytes(), v), Err(WireError::NotSupported(_))));
-    }
-
-    #[test]
     fn a_shard_bulk_response_writes_each_item() {
         let ok = BulkItemResponse {
             id: 0,
@@ -587,7 +625,7 @@ mod tests {
                 primary_term: 1,
                 forced_refresh: false,
                 result: RESULT_CREATED,
-                index: Some((None, 0)),
+                kind: ResponseKind::Index { executed_pipelines: None, failure_store_status: 0 },
             }),
         };
         let mut out = StreamOut::new();

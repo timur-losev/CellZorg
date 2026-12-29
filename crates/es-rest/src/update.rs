@@ -144,6 +144,55 @@ impl UpdateRequest {
         }
     }
 
+    /// An update request read off the wire (UpdateRequest(StreamInput)):
+    /// the partial document and the upsert as their requests carry them
+    /// (each source with its request's version, the doc's with its
+    /// routing), parsed as the request body's fields are.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_wire(
+        index: String,
+        id: String,
+        routing: Option<String>,
+        script: Option<Script>,
+        scripted_upsert: bool,
+        upsert: Option<(&[u8], i64)>,
+        doc: Option<(&[u8], i64, Option<String>)>,
+        doc_as_upsert: bool,
+        detect_noop: bool,
+        fetch: Option<FetchSourceContext>,
+        retry_on_conflict: i32,
+        if_seq_no: i64,
+        if_primary_term: i64,
+        require_alias: bool,
+    ) -> Result<UpdateRequest, EsException> {
+        let mut r = UpdateRequest::new(index, id);
+        r.routing = routing;
+        r.script = script;
+        r.scripted_upsert = scripted_upsert;
+        if let Some((bytes, version)) = upsert {
+            let (root, _) = parse_prefix(bytes).map_err(body_parse_error)?;
+            r.upsert = Some(copy_structure(&root));
+            r.upsert_version = version;
+        }
+        if let Some((bytes, version, routing)) = doc {
+            let (root, _) = parse_prefix(bytes).map_err(body_parse_error)?;
+            let Value::Map(map) = from_node(&root, true) else {
+                return Err(EsException::illegal_argument("an update's partial document that is not an object"));
+            };
+            r.doc = Some((copy_structure(&root), map));
+            r.doc_version = version;
+            r.doc_routing = routing;
+        }
+        r.doc_as_upsert = doc_as_upsert;
+        r.detect_noop = detect_noop;
+        r.fetch = fetch;
+        r.retry_on_conflict = retry_on_conflict;
+        r.if_seq_no = if_seq_no;
+        r.if_primary_term = if_primary_term;
+        r.require_alias = require_alias;
+        Ok(r)
+    }
+
     /// The upsert document, if any.
     /// UpdateRequest.toString, as a shard request a refusal names prints
     /// it (None with a script: Script.toString prints options and params,
@@ -406,14 +455,27 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait: &Act
     // a required _routing must be given)
     svc.check_update_routing()?;
     svc.check_routing_required(&r.id, r.routing.as_deref())?;
+    let done = update_on_shard(node, &r, &svc, refresh, wait)?;
+    Ok(render(&r, svc.name(), done))
+}
+
+/// TransportUpdateAction.shardOperation, retried on a version conflict of
+/// its write as often as the request allows
+pub(crate) fn update_on_shard(
+    node: &Node,
+    r: &UpdateRequest,
+    svc: &Arc<IndexService>,
+    refresh: RefreshPolicy,
+    wait: &ActiveShardWait,
+) -> Result<UpdateDone, EsException> {
     let mut retry_count = 0;
     loop {
-        match shard_operation(node, &r, &svc, refresh, wait) {
+        match shard_update(node, r, svc, refresh, wait) {
             Err(Failure::Write(e)) if e.error_type == "version_conflict_engine_exception" && retry_count < r.retry_on_conflict => {
                 retry_count += 1;
             }
             Err(Failure::Get(e) | Failure::Write(e)) => return Err(e),
-            Ok(resp) => return Ok(resp),
+            Ok(done) => return Ok(done),
         }
     }
 }
@@ -696,41 +758,68 @@ impl UpdateRequest {
 
 /// TransportUpdateAction.shardOperation: UpdateHelper.prepare, then the
 /// single-item bulk.
-fn shard_operation(
+/// What an update did: nothing (a noop, with the version, sequence
+/// number and primary term of the document as it is), or a write (its
+/// outcome); each with the get result the request fetches.
+pub(crate) enum UpdateDone {
+    Noop { version: i64, seq_no: i64, primary_term: i64, get: Option<String> },
+    Written { outcome: ItemOutcome, get: Option<String> },
+}
+
+fn shard_update(
     node: &Node,
     r: &UpdateRequest,
     svc: &Arc<IndexService>,
     refresh: RefreshPolicy,
     wait: &ActiveShardWait,
-) -> Result<Response, Failure> {
+) -> Result<UpdateDone, Failure> {
     match prepare(r, svc).map_err(Failure::Get)? {
         Prepared::Noop { version, seq_no, primary_term, get } => {
             let shard = svc.id_shard(&r.id, r.routing.as_deref()).map_err(Failure::Get)?;
             svc.shard_metrics(shard).map_err(Failure::Get)?.noop_update();
-            // a noop's UpdateResponse has an empty ShardInfo (and the
-            // unassigned sequence number of a document that was not there)
+            Ok(UpdateDone::Noop { version, seq_no, primary_term, get })
+        }
+        Prepared::Index(item) => {
+            // the get result reads the source written back as an ordered map
+            let source = item.source.clone();
+            let outcome = write(node, item, refresh, wait)?;
+            let get = written_get(r, &outcome, Some(&source), &source)?;
+            Ok(UpdateDone::Written { outcome, get })
+        }
+        Prepared::Delete { item, source } => {
+            // the get result of a delete has no source bytes, only the map
+            let outcome = write(node, item, refresh, wait)?;
+            let get = written_get(r, &outcome, None, &source)?;
+            Ok(UpdateDone::Written { outcome, get })
+        }
+    }
+}
+
+/// The get result over the source a write wrote
+fn written_get(r: &UpdateRequest, outcome: &ItemOutcome, raw: Option<&[u8]>, as_map: &[u8]) -> Result<Option<String>, Failure> {
+    let Ok((w, _)) = &outcome.result else { unreachable!("checked by write") };
+    get_result_of(r, w.seq_no, w.primary_term, raw, as_map).map_err(Failure::Get)
+}
+
+/// The UpdateResponse's body: a noop's has an empty ShardInfo (and the
+/// unassigned sequence number of a document that was not there); a
+/// write's has DocWriteResponse's fields, 201 with a Location header for
+/// a created document.
+fn render(r: &UpdateRequest, index: &str, done: UpdateDone) -> Response {
+    match done {
+        UpdateDone::Noop { version, seq_no, primary_term, get } => {
             let mut body = format!(
                 r#"{{"_index":{},"_id":{},"_version":{version},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{seq_no},"_primary_term":{primary_term}"#,
-                string(svc.name()),
+                string(index),
                 string(&r.id),
             );
             if let Some(get) = get {
                 body.push_str(&format!(r#","get":{get}"#));
             }
             body.push('}');
-            Ok(Response::json(200, body))
+            Response::json(200, body)
         }
-        Prepared::Index(item) => {
-            // the get result reads the source written back as an ordered map
-            let source = item.source.clone();
-            let outcome = write(node, item, refresh, wait)?;
-            respond(r, outcome, Some(&source), &source)
-        }
-        Prepared::Delete { item, source } => {
-            // the get result of a delete has no source bytes, only the map
-            let outcome = write(node, item, refresh, wait)?;
-            respond(r, outcome, None, &source)
-        }
+        UpdateDone::Written { outcome, get } => respond(r, outcome, get),
     }
 }
 
@@ -752,9 +841,8 @@ fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait: &ActiveShar
 /// The UpdateResponse of a write: DocWriteResponse's fields and the get
 /// result over the source written; 201 with a Location header for a
 /// created document.
-fn respond(r: &UpdateRequest, outcome: ItemOutcome, raw: Option<&[u8]>, as_map: &[u8]) -> Result<Response, Failure> {
+fn respond(r: &UpdateRequest, outcome: ItemOutcome, get: Option<String>) -> Response {
     let Ok((w, total)) = &outcome.result else { unreachable!("checked by write") };
-    let get = get_result_of(r, w.seq_no, w.primary_term, raw, as_map).map_err(Failure::Get)?;
     let mut body = format!("{{{}", outcome.response_fields(w, *total));
     if let Some(get) = get {
         body.push_str(&format!(r#","get":{get}"#));
@@ -770,7 +858,7 @@ fn respond(r: &UpdateRequest, outcome: ItemOutcome, raw: Option<&[u8]>, as_map: 
         }
         resp.headers.push(("Location".into(), location));
     }
-    Ok(resp)
+    resp
 }
 
 /// UpdateHelper.extractGetResult + GetResult.toXContentEmbedded: none
@@ -783,6 +871,13 @@ pub(crate) fn get_result(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw:
 
 /// get_result where the source bytes may be missing (a delete's): then
 /// unfiltered, the get result has no `_source`.
+/// The source of a get result as get_result_of writes it (its other
+/// fields are numbers and a boolean, so the first `_source` key is it)
+pub(crate) fn get_result_source(get: &str) -> Option<&str> {
+    const KEY: &str = r#","_source":"#;
+    get.find(KEY).map(|i| &get[i + KEY.len()..get.len() - 1])
+}
+
 pub(crate) fn get_result_of(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw: Option<&[u8]>, as_map: &[u8]) -> Result<Option<String>, EsException> {
     let Some(fetch) = r.fetch.as_ref().filter(|f| f.fetch) else {
         return Ok(None);
