@@ -122,7 +122,9 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
                 }
             }
             InternalBody::Single { aggs, .. } => set_targets(aggs, target),
-            InternalBody::Filters { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::Filters { buckets, .. } | InternalBody::Adjacency(buckets) => {
+                buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target))
+            }
             InternalBody::Range { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             _ => {}
         }
@@ -185,6 +187,18 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         (BuilderKind::Filter(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Filter, *doc_count, aggs, empty)?,
         (BuilderKind::Missing(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Missing, *doc_count, aggs, empty)?,
         (BuilderKind::Global, ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Global, *doc_count, aggs, empty)?,
+        (BuilderKind::WeightedAvg { format: requested, .. }, ShardAgg::WeightedAvg { sum, weight, format }) => {
+            InternalBody::WeightedAvg { format: wire_format(*format, requested.as_deref())?, sum: *sum, weight: *weight }
+        }
+        // AdjacencyMatrixAggregator.buildAggregations: the non-empty
+        // filters' and intersections' buckets
+        (BuilderKind::Adjacency { .. }, ShardAgg::Adjacency(list)) => InternalBody::Adjacency(
+            list.iter()
+                .map(|(key, count, subs)| {
+                    Ok(FiltersBucket { key: Some(key.clone()), doc_count: *count as i64, aggs: results_of(&b.subs, subs, empty)? })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?,
+        ),
         (BuilderKind::Nested(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Nested, *doc_count, aggs, empty)?,
         (BuilderKind::ReverseNested(_), ShardAgg::Single { doc_count, aggs }) => {
             single(b, SingleKind::ReverseNested, *doc_count, aggs, empty)?
@@ -724,6 +738,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::DateHistogram(_)
             | InternalBody::Single { .. }
             | InternalBody::Filters { .. }
+            | InternalBody::Adjacency(_)
             | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
@@ -816,6 +831,18 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
             }
             InternalBody::Avg { format, sum: sum.value, count }
         }
+        // InternalWeightedAvg.getLeaderReducer: compensated sums of both
+        InternalBody::WeightedAvg { format, .. } => {
+            let format = format.clone();
+            let (mut sum, mut weight) = (Kahan::new(), Kahan::new());
+            for a in &aggs {
+                if let InternalBody::WeightedAvg { sum: s, weight: w, .. } = a.body {
+                    weight.add(w);
+                    sum.add(s);
+                }
+            }
+            InternalBody::WeightedAvg { format, sum: sum.value, weight: weight.value }
+        }
         InternalBody::ValueCount(_) => {
             InternalBody::ValueCount(aggs.iter().map(|a| if let InternalBody::ValueCount(v) = a.body { v } else { 0 }).sum())
         }
@@ -883,6 +910,39 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 .map(|((key, doc_count), lists)| Ok(FiltersBucket { key, doc_count, aggs: reduce_several(lists, size)? }))
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Filters { keyed, keyed_bucket, buckets }
+        }
+        // InternalAdjacencyMatrix.getLeaderReducer: the buckets of each key
+        // reduced together, the non-empty ones sorted by key
+        InternalBody::Adjacency(_) => {
+            let mut keys: Vec<Option<String>> = Vec::new();
+            let mut merged: Vec<(i64, Vec<Vec<InternalAggregation>>)> = Vec::new();
+            for a in aggs {
+                let InternalBody::Adjacency(buckets) = a.body else { continue };
+                for b in buckets {
+                    let i = match keys.iter().position(|k| *k == b.key) {
+                        Some(i) => i,
+                        None => {
+                            keys.push(b.key.clone());
+                            merged.push((0, Vec::new()));
+                            keys.len() - 1
+                        }
+                    };
+                    merged[i].0 += b.doc_count;
+                    merged[i].1.push(b.aggs);
+                }
+            }
+            let mut buckets = keys
+                .into_iter()
+                .zip(merged)
+                .filter(|(_, (doc_count, _))| *doc_count >= 1)
+                .map(|(key, (doc_count, lists))| Ok(FiltersBucket { key, doc_count, aggs: reduce_several(lists, size)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            // Comparator.comparing(InternalBucket::getKey): String.compareTo
+            buckets.sort_by(|x, y| {
+                let k = |b: &FiltersBucket| b.key.as_deref().unwrap_or("").encode_utf16().collect::<Vec<u16>>();
+                k(x).cmp(&k(y))
+            });
+            InternalBody::Adjacency(buckets)
         }
         InternalBody::Range { date, format, keyed, buckets } => {
             // FixedMultiBucketAggregatorsReducer: each position's buckets,

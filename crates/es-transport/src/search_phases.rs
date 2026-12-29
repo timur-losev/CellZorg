@@ -1294,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_query_request_reads_its_nested_and_sampler_aggregations() {
+    fn a_node_query_request_reads_its_nested_sampler_weighted_avg_and_adjacency_aggregations() {
         use crate::aggregations::BuilderKind;
         let tree = |golden: &[u8]| {
             let r = NodeQueryRequest::read_request(golden, es()).unwrap();
@@ -1321,6 +1321,19 @@ mod tests {
         };
         assert_eq!((source.field.as_deref(), *shard_size, *max_docs_per_value, execution_hint.as_deref()), (Some("tag"), 3, 1, None));
         assert_eq!(d.subs.aggs.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["t", "x"]);
+        // "w":{"weighted_avg":{"value":{"field":"n","missing":2},
+        // "weight":{"field":"comments.stars","missing":1},"format":"0.00"}}
+        let t = tree(include_bytes!("../testdata/node_query_request_aggs_weighted_avg.bin"));
+        let BuilderKind::WeightedAvg { fields, value_type, format } = &t.aggs[0].kind else { panic!("{:?}", t.aggs[0].kind) };
+        let mut got: Vec<_> = fields.iter().map(|(k, c)| (k.as_str(), c.field.as_deref(), c.missing.clone())).collect();
+        got.sort_by_key(|g| g.0);
+        assert_eq!(got, [("value", Some("n"), Generic::Int(2)), ("weight", Some("comments.stars"), Generic::Int(1))]);
+        assert_eq!((*value_type, format.as_deref()), (None, Some("0.00")));
+        // "m":{"adjacency_matrix":{"separator":"|","filters":{"x":{"range":{"n":{"gte":2}}},
+        // "y":{"terms":{"tag":["a","c"]}}}},"aggs":{"s":{"sum":{"field":"n"}}}}
+        let t = tree(include_bytes!("../testdata/node_query_request_aggs_adjacency.bin"));
+        let BuilderKind::Adjacency { filters, separator } = &t.aggs[0].kind else { panic!("{:?}", t.aggs[0].kind) };
+        assert_eq!((filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), separator.as_str()), (vec!["x", "y"], "|"));
     }
 
     #[test]

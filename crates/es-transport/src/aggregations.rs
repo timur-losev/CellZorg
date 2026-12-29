@@ -29,7 +29,11 @@
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
 //     InternalReverseNested}.java, bucket/sampler/{SamplerAggregationBuilder,
-//     DiversifiedAggregationBuilder,InternalSampler,UnmappedSampler}.java
+//     DiversifiedAggregationBuilder,InternalSampler,UnmappedSampler}.java,
+//     support/{MultiValuesSourceAggregationBuilder,MultiValuesSourceFieldConfig}.java,
+//     metrics/{WeightedAvgAggregationBuilder,InternalWeightedAvg}.java, and from the repository
+//     root modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/adjacency/
+//     {AdjacencyMatrixAggregationBuilder,InternalAdjacencyMatrix}.java
 //   InternalAggregation.java (writeTo, writeSize), InternalAggregations.java
 //   bucket/terms/{InternalTerms,InternalMappedTerms,StringTerms,LongTerms,DoubleTerms,
 //     UnmappedTerms}.java
@@ -259,6 +263,63 @@ pub enum BuilderKind {
     /// diversified_sampler: its values source, shard size, docs per value
     /// and execution hint
     Diversified { source: ValuesSource, shard_size: i32, max_docs_per_value: i32, execution_hint: Option<String> },
+    /// weighted_avg: its field configs by name (value, weight; in the
+    /// sender's map order), value type hint and format
+    WeightedAvg { fields: Vec<(String, FieldConfig)>, value_type: Option<u8>, format: Option<String> },
+    /// adjacency_matrix: its keyed filters and separator
+    Adjacency { filters: Vec<(String, Query)>, separator: String },
+}
+
+/// A MultiValuesSourceFieldConfig: its field, missing value, time zone,
+/// value type hint and format. Scripts, filters and include/exclude are
+/// refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldConfig {
+    pub field: Option<String>,
+    pub missing: Generic,
+    pub time_zone: Option<String>,
+    pub value_type: Option<u8>,
+    pub format: Option<String>,
+}
+
+impl FieldConfig {
+    fn read(input: &mut StreamIn<'_>, agg: &str) -> Result<FieldConfig> {
+        let field = input.read_optional_string()?;
+        let missing = input.read_generic()?;
+        if input.read_bool()? {
+            return not_supported(format!("the script of a [{agg}] aggregation"));
+        }
+        let time_zone = if input.read_bool()? { Some(input.read_string()?) } else { None };
+        if input.read_bool()? {
+            return not_supported(format!("the filter of a [{agg}] aggregation's field"));
+        }
+        let value_type = if input.read_bool()? { Some(read_value_type(input)?) } else { None };
+        let format = input.read_optional_string()?;
+        if input.read_bool()? {
+            return not_supported(format!("the include/exclude of a [{agg}] aggregation's field"));
+        }
+        Ok(FieldConfig { field, missing, time_zone, value_type, format })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_optional_string(self.field.as_deref());
+        out.write_generic(&self.missing);
+        // no script
+        out.write_bool(false);
+        out.write_bool(self.time_zone.is_some());
+        if let Some(z) = &self.time_zone {
+            out.write_string(z);
+        }
+        // no filter
+        out.write_bool(false);
+        out.write_bool(self.value_type.is_some());
+        if let Some(id) = self.value_type {
+            out.write_byte(id);
+        }
+        out.write_optional_string(self.format.as_deref());
+        // no include/exclude
+        out.write_bool(false);
+    }
 }
 
 /// TopHitsAggregationBuilder: what the aggregation's sub-search fetches
@@ -434,7 +495,9 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 19] = [
+const BUILDER_TYPES: [&str; 21] = [
+    "adjacency_matrix",
+    "weighted_avg",
     "nested",
     "reverse_nested",
     "sampler",
@@ -478,6 +541,8 @@ impl BuilderKind {
             BuilderKind::ReverseNested(_) => "reverse_nested",
             BuilderKind::Sampler(_) => "sampler",
             BuilderKind::Diversified { .. } => "diversified_sampler",
+            BuilderKind::WeightedAvg { .. } => "weighted_avg",
+            BuilderKind::Adjacency { .. } => "adjacency_matrix",
         }
     }
 }
@@ -572,6 +637,28 @@ impl AggregationBuilder {
                 let max_docs_per_value = input.read_vint()?;
                 BuilderKind::Diversified { source, shard_size, max_docs_per_value, execution_hint: input.read_optional_string()? }
             }
+            // MultiValuesSourceAggregationBuilder.read
+            (None, "weighted_avg") => {
+                let n = input.read_vint()?;
+                let mut fields = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_string()?;
+                    fields.push((key, FieldConfig::read(input, "weighted_avg")?));
+                }
+                let value_type = if input.read_bool()? { Some(read_value_type(input)?) } else { None };
+                BuilderKind::WeightedAvg { fields, value_type, format: input.read_optional_string()? }
+            }
+            (None, "adjacency_matrix") => {
+                let n = input.read_vint()?;
+                let separator = input.read_string()?;
+                let mut filters = Vec::new();
+                for _ in 0..n.max(0) {
+                    // KeyedFilter
+                    let key = input.read_string()?;
+                    filters.push((key, Query::read(input, version)?));
+                }
+                BuilderKind::Adjacency { filters, separator }
+            }
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -619,6 +706,26 @@ impl AggregationBuilder {
                 out.write_vint(*shard_size);
                 out.write_vint(*max_docs_per_value);
                 out.write_optional_string(execution_hint.as_deref());
+            }
+            BuilderKind::WeightedAvg { fields, value_type, format } => {
+                out.write_vint(fields.len() as i32);
+                for (key, config) in fields {
+                    out.write_string(key);
+                    config.write(out);
+                }
+                out.write_bool(value_type.is_some());
+                if let Some(id) = value_type {
+                    out.write_byte(*id);
+                }
+                out.write_optional_string(format.as_deref());
+            }
+            BuilderKind::Adjacency { filters, separator } => {
+                out.write_vint(filters.len() as i32);
+                out.write_string(separator);
+                for (key, query) in filters {
+                    out.write_string(key);
+                    query.write(out);
+                }
             }
         }
     }
@@ -1204,6 +1311,8 @@ pub enum InternalBody {
     Max { format: DocValueFormat, value: f64, non_empty: bool },
     Sum { format: DocValueFormat, value: f64 },
     Avg { format: DocValueFormat, sum: f64, count: i64 },
+    /// InternalWeightedAvg: the sums of the weighted values and the weights
+    WeightedAvg { format: DocValueFormat, sum: f64, weight: f64 },
     ValueCount(i64),
     Stats { format: DocValueFormat, count: i64, min: f64, max: f64, sum: f64 },
     ExtendedStats { format: DocValueFormat, count: i64, min: f64, max: f64, sum: f64, sum_of_squares: f64, sigma: f64 },
@@ -1214,6 +1323,8 @@ pub enum InternalBody {
     Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
     /// InternalFilters
     Filters { keyed: bool, keyed_bucket: bool, buckets: Vec<FiltersBucket> },
+    /// InternalAdjacencyMatrix: its non-empty buckets
+    Adjacency(Vec<FiltersBucket>),
     /// InternalRange and InternalDateRange (`date`)
     Range { date: bool, format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
     /// InternalCardinality: its format (always RAW) and sketch, none when
@@ -1582,6 +1693,7 @@ impl InternalAggregation {
             InternalBody::Max { .. } => "max",
             InternalBody::Sum { .. } => "sum",
             InternalBody::Avg { .. } => "avg",
+            InternalBody::WeightedAvg { .. } => "weighted_avg",
             InternalBody::ValueCount(_) => "value_count",
             InternalBody::Stats { .. } => "stats",
             InternalBody::ExtendedStats { .. } => "extended_stats",
@@ -1589,6 +1701,7 @@ impl InternalAggregation {
             InternalBody::DateHistogram(_) => "date_histogram",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
+            InternalBody::Adjacency(_) => "adjacency_matrix",
             InternalBody::Range { date: false, .. } => "range",
             InternalBody::Range { date: true, .. } => "date_range",
             InternalBody::Cardinality { .. } => "cardinality",
@@ -1616,6 +1729,11 @@ impl InternalAggregation {
                 format.write(out);
                 out.write_double(*sum);
                 out.write_vlong(*count);
+            }
+            InternalBody::WeightedAvg { format, sum, weight } => {
+                format.write(out);
+                out.write_double(*sum);
+                out.write_double(*weight);
             }
             InternalBody::ValueCount(v) => out.write_vlong(*v),
             InternalBody::Stats { format, count, min, max, sum } => {
@@ -1681,6 +1799,14 @@ impl InternalAggregation {
             InternalBody::Filters { keyed, keyed_bucket, buckets } => {
                 out.write_bool(*keyed);
                 out.write_bool(*keyed_bucket);
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_optional_string(b.key.as_deref());
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
+            }
+            InternalBody::Adjacency(buckets) => {
                 out.write_vint(buckets.len() as i32);
                 for b in buckets {
                     out.write_optional_string(b.key.as_deref());

@@ -944,6 +944,48 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             BuilderKind::Global => {
                 body.insert("global".into(), Value::Object(Map::new()));
             }
+            // MultiValuesSourceAggregationBuilder.internalXContent: each
+            // field config under its name, then the format and value type
+            BuilderKind::WeightedAvg { fields, value_type, format } => {
+                let mut o = Map::new();
+                for (key, c) in fields {
+                    let mut f = Map::new();
+                    if !matches!(c.missing, Generic::Null) {
+                        f.insert("missing".into(), generic_json(&c.missing)?);
+                    }
+                    if let Some(field) = &c.field {
+                        f.insert("field".into(), Value::String(field.clone()));
+                    }
+                    if let Some(z) = &c.time_zone {
+                        f.insert("time_zone".into(), Value::String(z.clone()));
+                    }
+                    if let Some(id) = c.value_type {
+                        f.insert("value_type".into(), Value::from(es_transport::aggregations::value_type_name(id).unwrap_or("")));
+                    }
+                    if let Some(format) = &c.format {
+                        f.insert("format".into(), Value::String(format.clone()));
+                    }
+                    o.insert(key.clone(), Value::Object(f));
+                }
+                if let Some(format) = format {
+                    o.insert("format".into(), Value::String(format.clone()));
+                }
+                if let Some(id) = value_type {
+                    o.insert("value_type".into(), Value::from(es_transport::aggregations::value_type_name(*id).unwrap_or("")));
+                }
+                body.insert("weighted_avg".into(), Value::Object(o));
+            }
+            // AdjacencyMatrixAggregationBuilder.internalXContent
+            BuilderKind::Adjacency { filters, separator } => {
+                let mut o = Map::new();
+                o.insert("separator".into(), Value::String(separator.clone()));
+                let mut f = Map::new();
+                for (key, q) in filters {
+                    f.insert(key.clone(), query_json(q)?);
+                }
+                o.insert("filters".into(), Value::Object(f));
+                body.insert("adjacency_matrix".into(), Value::Object(o));
+            }
             // NestedAggregationBuilder and ReverseNestedAggregationBuilder
             // doXContentBody: the path, a reverse_nested's when it has one
             BuilderKind::Nested(path) => {
