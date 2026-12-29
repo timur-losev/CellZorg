@@ -39,7 +39,7 @@
 //     metrics/{GeoBoundsAggregationBuilder,GeoCentroidAggregationBuilder}.java
 //     (the fields their parsers read)
 //   search/aggregations/bucket/terms/{SignificantTermsAggregationBuilder,
-//     SignificantTextAggregationBuilder}.java (doXContentBody),
+//     SignificantTextAggregationBuilder,RareTermsAggregationBuilder}.java (doXContentBody),
 //     bucket/terms/IncludeExclude.java (toXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
@@ -921,6 +921,14 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                 }
                 significant_json(&mut o, &t.thresholds, t.background_filter.as_ref(), t.include_exclude.as_ref(), t.heuristic)?;
                 body.insert("significant_terms".into(), Value::Object(o));
+            }
+            BuilderKind::RareTerms(t) => {
+                let mut o = values_source_json(&t.source, "rare_terms")?;
+                o.insert("max_doc_count".into(), Value::from(t.max_doc_count));
+                if let Some(ie) = &t.include_exclude {
+                    include_exclude_json(&mut o, ie)?;
+                }
+                body.insert("rare_terms".into(), Value::Object(o));
             }
             BuilderKind::SignificantText(t) => {
                 let mut o = Map::new();

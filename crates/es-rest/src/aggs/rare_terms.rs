@@ -179,21 +179,21 @@ pub enum RareKeys {
 }
 
 /// InternalRareTerms: the shard's rare buckets, and its filter (the
-/// hashes of the terms over max_doc_count).
+/// hashes of the terms over max_doc_count, in the order they were added).
 #[derive(Clone, Debug)]
 pub struct ShardRare {
     pub keys: RareKeys,
-    pub frequent: HashSet<u64>,
+    pub frequent: Vec<u64>,
     pub max_doc_count: i64,
 }
 
 /// MurmurHash3.hash128 of a term's bytes, seed 0: h1
-fn hash_bytes(term: &[u8]) -> u64 {
+pub(super) fn hash_bytes(term: &[u8]) -> u64 {
     es_data::time_series::murmur3_x64_128(term, 0).0
 }
 
 /// MurmurHash3.murmur64 (fmix64) of a long
-fn hash_long(v: i64) -> u64 {
+pub(super) fn hash_long(v: i64) -> u64 {
     let mut h = v as u64;
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
@@ -337,7 +337,7 @@ pub(super) fn collect(
         }
         Source::GeoPoint => unreachable!("resolve refuses rare_terms on a geo_point field"),
     };
-    Ok(ShardAgg::RareTerms(Box::new(ShardRare { keys, frequent: HashSet::new(), max_doc_count: s.max_doc_count })))
+    Ok(ShardAgg::RareTerms(Box::new(ShardRare { keys, frequent: Vec::new(), max_doc_count: s.max_doc_count })))
 }
 
 /// buildAggregations over the shard's buckets (in bucket ord order): a
@@ -353,9 +353,9 @@ fn split<K: Ord + Clone>(
     r: &Resolved,
     types: &FieldTypes,
     hash: impl Fn(&K) -> u64,
-) -> Result<(Vec<Bucket<K>>, HashSet<u64>), DslError> {
+) -> Result<(Vec<Bucket<K>>, Vec<u64>), DslError> {
     let mut buckets = Vec::new();
-    let mut frequent = HashSet::new();
+    let mut frequent = Vec::new();
     // the profile: BestBucketsDeferringCollector.rewriteBuckets keeps the
     // leaves holding documents of the buckets kept
     let mut recorded = vec![false; reader.leaves.len()];
@@ -367,7 +367,7 @@ fn split<K: Ord + Clone>(
             let subs = collect_level(reader, &docs, &spec.subs, &r.subs, types, super::Top::default())?;
             buckets.push(Bucket { key, count, subs });
         } else {
-            frequent.insert(hash(&key));
+            frequent.push(hash(&key));
         }
     }
     super::profile::recorded_leaves(recorded.into_iter());

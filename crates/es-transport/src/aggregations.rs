@@ -31,7 +31,7 @@
 //     GeoCentroidAggregationBuilder,InternalCentroid,InternalGeoCentroid}.java
 //   bucket/geogrid/{GeoGridAggregationBuilder,InternalGeoGrid,InternalGeoGridBucket}.java,
 //     bucket/range/GeoDistanceAggregationBuilder.java (Range),
-//     ../common/geo/{GeoBoundingBox,GeoDistance}.java, ../common/unit/DistanceUnit.java
+//     ../../common/geo/{GeoBoundingBox,GeoDistance}.java, ../../common/unit/DistanceUnit.java
 //   bucket/terms/{SignificantTermsAggregationBuilder,SignificantTextAggregationBuilder,
 //     InternalSignificantTerms,InternalMappedSignificantTerms,SignificantStringTerms,
 //     SignificantLongTerms,UnmappedSignificantTerms}.java,
@@ -39,6 +39,9 @@
 //     bucket/terms/heuristic/{JLHScore,PercentageScore,NXYSignificanceHeuristic,
 //     ChiSquare,MutualInformation,GND,ScriptHeuristic}.java (the writeable names
 //     and forms)
+//   bucket/terms/{RareTermsAggregationBuilder,InternalRareTerms,InternalMappedRareTerms,
+//     StringRareTerms,LongRareTerms,UnmappedRareTerms}.java,
+//     ../../common/util/SetBackedScalingCuckooFilter.java (writeTo in set mode)
 //     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
@@ -275,6 +278,7 @@ pub enum BuilderKind {
     GeoDistance(Box<GeoDistanceBuilder>),
     SignificantTerms(Box<SignificantTermsBuilder>),
     SignificantText(Box<SignificantTextBuilder>),
+    RareTerms(Box<RareTermsBuilder>),
     /// cardinality: its values source, precision threshold and execution
     /// hint
     Cardinality { source: ValuesSource, precision_threshold: Option<i64>, execution_hint: Option<String> },
@@ -741,7 +745,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 31] = [
+const BUILDER_TYPES: [&str; 32] = [
+    "rare_terms",
     "significant_terms",
     "significant_text",
     "geo_bounds",
@@ -808,6 +813,7 @@ impl BuilderKind {
             BuilderKind::GeoDistance(_) => "geo_distance",
             BuilderKind::SignificantTerms(_) => "significant_terms",
             BuilderKind::SignificantText(_) => "significant_text",
+            BuilderKind::RareTerms(_) => "rare_terms",
         }
     }
 }
@@ -924,6 +930,12 @@ impl AggregationBuilder {
             (None, "terms") => BuilderKind::Terms(Box::new(TermsBuilder::read(input)?)),
             (None, "significant_terms") => BuilderKind::SignificantTerms(Box::new(SignificantTermsBuilder::read(input, version)?)),
             (None, "significant_text") => BuilderKind::SignificantText(Box::new(SignificantTextBuilder::read(input, version)?)),
+            // RareTermsAggregationBuilder.serializeTargetValueType
+            (None, "rare_terms") => BuilderKind::RareTerms(Box::new(RareTermsBuilder {
+                source: ValuesSource::read(input, true, "rare_terms")?,
+                include_exclude: read_optional_include_exclude(input)?,
+                max_doc_count: input.read_vint()?,
+            })),
             (None, "extended_stats") => {
                 let source = ValuesSource::read(input, false, "extended_stats")?;
                 BuilderKind::ExtendedStats { source, sigma: input.read_double()? }
@@ -1055,6 +1067,11 @@ impl AggregationBuilder {
             BuilderKind::Terms(t) => t.write(out),
             BuilderKind::SignificantTerms(t) => t.write(out),
             BuilderKind::SignificantText(t) => t.write(out),
+            BuilderKind::RareTerms(r) => {
+                r.source.write(out, true);
+                write_optional_include_exclude(&r.include_exclude, out);
+                out.write_vint(r.max_doc_count);
+            }
             BuilderKind::Metric { ty, source } => source.write(out, ty.serializes_target_value_type()),
             BuilderKind::ExtendedStats { source, sigma } => {
                 source.write(out, false);
@@ -1429,6 +1446,16 @@ impl SignificantTermsBuilder {
         write_optional_include_exclude(&self.include_exclude, out);
         self.heuristic.write(out);
     }
+}
+
+/// RareTermsAggregationBuilder: the values source (with its target value
+/// type), include/exclude and max_doc_count (its precision is not sent:
+/// a data node uses the default)
+#[derive(Debug, Clone, PartialEq)]
+pub struct RareTermsBuilder {
+    pub source: ValuesSource,
+    pub include_exclude: Option<IncludeExclude>,
+    pub max_doc_count: i32,
 }
 
 /// SignificantTextAggregationBuilder: the field, filter_duplicate_text, the
@@ -1951,6 +1978,8 @@ pub enum InternalBody {
     /// SignificantStringTerms, SignificantLongTerms and
     /// UnmappedSignificantTerms
     Significant(Box<InternalSignificant>),
+    /// StringRareTerms, LongRareTerms and UnmappedRareTerms
+    RareTerms(Box<InternalRare>),
     /// InternalCardinality: its format (always RAW) and sketch, none when
     /// it counted nothing
     Cardinality { format: DocValueFormat, counts: Option<CardinalityCounts> },
@@ -2131,6 +2160,48 @@ pub struct IpPrefixBucket {
     pub append_prefix_length: bool,
     pub doc_count: i64,
     pub aggs: Vec<InternalAggregation>,
+}
+
+/// InternalRareTerms: the order (AbstractRareTermsAggregator.ORDER) and
+/// max_doc_count, and for a mapped field its terms (none:
+/// UnmappedRareTerms)
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalRare {
+    pub order: BucketOrder,
+    pub max_doc_count: i64,
+    pub mapped: Option<RareTerms>,
+}
+
+/// InternalMappedRareTerms: the format, the rare buckets (`long` for
+/// LongRareTerms) and the filter of the frequent terms
+#[derive(Debug, Clone, PartialEq)]
+pub struct RareTerms {
+    pub long: bool,
+    pub format: DocValueFormat,
+    pub buckets: Vec<RareBucket>,
+    pub filter: RareFilter,
+}
+
+/// A rare term's bucket: its doc count, sub-aggregations and term (bytes,
+/// or a long). `key_text` is getKeyAsString, which keys the reducer's map
+/// for string terms; it is not written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RareBucket {
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+    pub key: SignificantKey,
+    pub key_text: String,
+}
+
+/// SetBackedScalingCuckooFilter in its set mode: the threshold, the
+/// cuckoo filters' capacity and false positive rate, and the hashes in
+/// the order of their HashSet
+#[derive(Debug, Clone, PartialEq)]
+pub struct RareFilter {
+    pub threshold: i32,
+    pub capacity: i32,
+    pub fpp: f64,
+    pub hashes: Vec<i64>,
 }
 
 /// InternalSignificantTerms: the required size and min_doc_count, and for
@@ -2412,6 +2483,11 @@ impl InternalAggregation {
             InternalBody::GeoGrid { tile: false, .. } => "geohash_grid",
             InternalBody::GeoGrid { tile: true, .. } => "geotile_grid",
             InternalBody::GeoDistance { .. } => "geo_distance",
+            InternalBody::RareTerms(r) => match &r.mapped {
+                None => "umrareterms",
+                Some(m) if m.long => "lrareterms",
+                Some(_) => "srareterms",
+            },
             InternalBody::Significant(s) => match &s.mapped {
                 None => "umsigterms",
                 Some(m) if m.long => "siglterms",
@@ -2578,6 +2654,33 @@ impl InternalAggregation {
                     write_optional_double(Some(b.to), out);
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
+                }
+            }
+            // InternalRareTerms.doWriteTo, then the mapped terms'
+            // writeTermTypeInfoTo: the format, the buckets, the filter
+            InternalBody::RareTerms(rare) => {
+                rare.order.write(out);
+                out.write_vlong(rare.max_doc_count);
+                if let Some(m) = &rare.mapped {
+                    m.format.write(out);
+                    out.write_vint(m.buckets.len() as i32);
+                    for b in &m.buckets {
+                        out.write_vlong(b.doc_count);
+                        write_aggregations(&b.aggs, out, version);
+                        match &b.key {
+                            SignificantKey::Bytes(term) => out.write_byte_array(term),
+                            SignificantKey::Long(term) => out.write_long(*term),
+                        }
+                    }
+                    out.write_vint(m.filter.threshold);
+                    // set mode
+                    out.write_bool(true);
+                    out.write_vint(m.filter.capacity);
+                    out.write_double(m.filter.fpp);
+                    out.write_vint(m.filter.hashes.len() as i32);
+                    for h in &m.filter.hashes {
+                        out.write_zlong(*h);
+                    }
                 }
             }
             // InternalSignificantTerms.doWriteTo, then the mapped terms'
@@ -3454,6 +3557,50 @@ mod tests {
         assert_eq!(written(&[sig(Some(long), 1)]), include_bytes!("../testdata/aggregations_significant_long.bin").to_vec());
         // "significant_terms":{"field":"nosuch"}: UnmappedSignificantTerms
         assert_eq!(written(&[sig(None, 3)]), include_bytes!("../testdata/aggregations_significant_unmapped.bin").to_vec());
+    }
+
+    #[test]
+    fn rare_terms_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): "rare_terms":{"field":"k","max_doc_count":7}, the
+        // frequent terms' hashes in the order of the filter's HashSet
+        let order = BucketOrder::Compound(vec![BucketOrder::CountAsc, BucketOrder::KeyAsc]);
+        let rare = |mapped: Option<RareTerms>, max_doc_count: i64| InternalAggregation {
+            name: "r".into(),
+            metadata: Generic::Null,
+            body: InternalBody::RareTerms(Box::new(InternalRare { order: order.clone(), max_doc_count, mapped })),
+        };
+        let k0 = RareBucket { doc_count: 7, aggs: Vec::new(), key: SignificantKey::Bytes(b"k0".to_vec()), key_text: "k0".into() };
+        let filter = RareFilter {
+            threshold: 10_000,
+            capacity: 1_000_000,
+            fpp: 0.001,
+            hashes: vec![2420133920693818071, 4484800124627840859, -8074529310846540294],
+        };
+        let mapped = RareTerms { long: false, format: DocValueFormat::Raw, buckets: vec![k0], filter };
+        assert_eq!(written(&[rare(Some(mapped), 7)]), include_bytes!("../testdata/aggregations_rare_terms.bin").to_vec());
+        // "rare_terms":{"field":"n","max_doc_count":1}: no rare term, the
+        // filter's 13 hashes (0 is murmur64 of 0)
+        let hashes = vec![
+            0,
+            -2996345967259921035,
+            -1169037589280886076,
+            -7989216276860571179,
+            -8577902394587172811,
+            -1678519184964958861,
+            815575690806614222,
+            5092388815191131783,
+            7233188113542599437,
+            8360697188923789789,
+            5156626420896634997,
+            4233148493373801447,
+            -5451962507482445012,
+        ];
+        let filter = RareFilter { threshold: 10_000, capacity: 1_000_000, fpp: 0.001, hashes };
+        let long = RareTerms { long: true, format: DocValueFormat::Raw, buckets: Vec::new(), filter };
+        assert_eq!(written(&[rare(Some(long), 1)]), include_bytes!("../testdata/aggregations_rare_terms_long.bin").to_vec());
+        // an unmapped field's UnmappedRareTerms
+        assert_eq!(written(&[rare(None, 0)]), include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin").to_vec());
     }
 
     #[test]

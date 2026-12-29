@@ -62,6 +62,13 @@
 //     reduction keeps every bucket), bucket/terms/{MapStringTermsAggregator,
 //     NumericTermsAggregator}.java (SignificantTermsResults: buildResult,
 //     buildEmptyResult, the shard's scores)
+//   bucket/terms/{StringRareTermsAggregator,LongRareTermsAggregator}.java
+//     (buildAggregations, buildEmptyAggregation),
+//     bucket/terms/AbstractRareTermsAggregator.java (ORDER, newFilter),
+//     bucket/terms/InternalMappedRareTerms.java (getLeaderReducer),
+//     ../../common/util/SetBackedScalingCuckooFilter.java (the set mode: add,
+//     merge, FILTER_CAPACITY), ../../common/util/set/Sets.java
+//     (newHashSetWithExpectedSize)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -94,13 +101,14 @@ use es_transport::aggregations::{
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
     InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket, BucketCountThresholds, InternalSignificant, SignificanceHeuristic,
-    SignificantBucket, SignificantKey, SignificantTerms,
+    SignificantBucket, SignificantKey, SignificantTerms, InternalRare, RareBucket, RareFilter, RareTerms as WireRare, RareTermsBuilder,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
 
 use super::reduced::java_double_compare;
 use super::histogram::HistFormat;
+use super::rare_terms::{hash_bytes, hash_long, RareKeys, ShardRare};
 use super::significant::{insert_with_overflow, Heuristic, Keys, PagedMap, ShardSig, SigKey};
 use super::{java_max, java_min, Bucket, Format, KeyFormat, Kahan, ShardAgg, TermBuckets};
 
@@ -149,6 +157,11 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
             InternalBody::IpPrefix { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::GeoGrid { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::GeoDistance { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
+            InternalBody::RareTerms(rare) => {
+                if let Some(m) = &mut rare.mapped {
+                    m.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
+                }
+            }
             InternalBody::Significant(sig) => {
                 if let Some(m) = &mut sig.mapped {
                     m.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
@@ -185,6 +198,7 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
             shard_significant(b, x, st.thresholds, st.heuristic, st.source.format.as_deref(), empty)?
         }
         (BuilderKind::SignificantText(st), ShardAgg::Significant(x)) => shard_significant(b, x, st.thresholds, st.heuristic, None, empty)?,
+        (BuilderKind::RareTerms(rt), ShardAgg::RareTerms(x)) => shard_rare(b, rt, x, empty)?,
         (BuilderKind::Metric { ty, source }, ShardAgg::Metric { format, count, min, max, sum, .. }) => {
             let format = wire_format(*format, source.format.as_deref())?;
             let count = *count as i64;
@@ -908,6 +922,176 @@ fn shard_significant(
     })))
 }
 
+/// AbstractRareTermsAggregator.ORDER: count ascending, then key ascending
+fn rare_order() -> BucketOrder {
+    BucketOrder::Compound(vec![BucketOrder::CountAsc, BucketOrder::KeyAsc])
+}
+
+/// AbstractRareTermsAggregator.newFilter: a SetBackedScalingCuckooFilter
+/// of threshold 10000, its cuckoo filters' capacity
+/// (SetBackedScalingCuckooFilter.FILTER_CAPACITY) and the builder's
+/// precision, which a data node has at its default (the request does not
+/// carry it); the hashes as its HashSet iterates them
+fn rare_filter(hashes: impl IntoIterator<Item = i64>) -> RareFilter {
+    RareFilter { threshold: 10_000, capacity: 1_000_000, fpp: 0.001, hashes: java_long_set(hashes) }
+}
+
+/// The iteration order of a `Sets.newHashSetWithExpectedSize(10000)` of
+/// Longs given its insertions: 16384 slots, which a set of at most 10,000
+/// hashes never outgrows (past that the filter turns into cuckoo filters,
+/// DIVERGENCES D-0093), each value appended to its slot's chain (a chain
+/// of 9 would turn into a tree, which a set this sparse does not reach in
+/// practice), a value already held left in place
+fn java_long_set(values: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    let mut seen = std::collections::HashSet::new();
+    let mut set: Vec<i64> = values.into_iter().filter(|v| seen.insert(*v)).collect();
+    let slot = |v: i64| {
+        // Long.hashCode, then HashMap.hash and the slot
+        let h = (v ^ ((v as u64) >> 32) as i64) as i32 as u32;
+        (h ^ (h >> 16)) & 16383
+    };
+    set.sort_by_key(|v| slot(*v));
+    set
+}
+
+/// The rare terms aggregators' buildAggregations: the shard's rare buckets
+/// (in ORDER) and its filter of the frequent terms; buildEmptyAggregation
+/// (`empty`): no bucket, an empty filter and a max_doc_count of 0, as it
+/// passes; an unmapped field's UnmappedRareTerms (its max_doc_count 0)
+fn shard_rare(b: &AggregationBuilder, rt: &RareTermsBuilder, x: &ShardRare, empty: bool) -> Result<InternalBody, EsException> {
+    let rare = |mapped: Option<WireRare>, max_doc_count: i64| {
+        InternalBody::RareTerms(Box::new(InternalRare { order: rare_order(), max_doc_count, mapped }))
+    };
+    let (long, format, buckets) = match &x.keys {
+        // RareTermsAggregatorFactory.createUnmapped: new
+        // UnmappedRareTerms(name, metadata), a max_doc_count of 0
+        RareKeys::Unmapped => return Ok(rare(None, 0)),
+        RareKeys::Bytes(f, buckets) => {
+            let buckets = buckets
+                .iter()
+                .map(|bk| {
+                    Ok(RareBucket {
+                        doc_count: bk.count as i64,
+                        aggs: results_of(&b.subs, &bk.subs, false)?,
+                        key: SignificantKey::Bytes(bk.key.clone()),
+                        key_text: f.format(&bk.key).map_err(crate::action::dsl_exception)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            (false, key_format(*f)?, buckets)
+        }
+        RareKeys::Long(f, buckets) => {
+            let buckets = buckets
+                .iter()
+                .map(|bk| {
+                    Ok(RareBucket {
+                        doc_count: bk.count as i64,
+                        aggs: results_of(&b.subs, &bk.subs, false)?,
+                        key: SignificantKey::Long(bk.key),
+                        key_text: String::new(),
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            (true, wire_format(*f, rt.source.format.as_deref())?, buckets)
+        }
+    };
+    if empty {
+        return Ok(rare(Some(WireRare { long, format, buckets: Vec::new(), filter: rare_filter([]) }), 0));
+    }
+    let filter = rare_filter(x.frequent.iter().map(|h| *h as i64));
+    Ok(rare(Some(WireRare { long, format, buckets, filter }), x.max_doc_count))
+}
+
+/// InternalMappedRareTerms' leader reducer: the results that can lead
+/// (mapped) of the leader's class, their buckets grouped by getKey() (a
+/// string term's text, a long term's value) in a `new HashMap<>()` filled
+/// by computeIfAbsent, their filters merged into a new one in result
+/// order; then in the map's order each group's bucket reduced and kept
+/// when it stays at most max_doc_count and the filter does not hold its
+/// term, or its term added to the filter when it went over; the kept
+/// buckets sorted by ORDER
+fn reduce_rare(aggs: Vec<InternalAggregation>) -> Result<InternalAggregation, EsException> {
+    #[derive(PartialEq)]
+    enum Key {
+        Text(String),
+        Long(i64),
+    }
+    let name = aggs[0].name.clone();
+    let metadata = aggs[0].metadata.clone();
+    let InternalBody::RareTerms(this) = &aggs[0].body else { unreachable!("rare terms") };
+    let (order, max_doc_count) = (this.order.clone(), this.max_doc_count);
+    let lead = this.mapped.as_ref().expect("a leading result is mapped");
+    let (long, format) = (lead.long, lead.format.clone());
+    let mut groups: Vec<(Key, Vec<RareBucket>)> = Vec::new();
+    let mut added: Vec<i64> = Vec::new();
+    for a in aggs {
+        let InternalBody::RareTerms(rare) = a.body else { unreachable!("rare terms") };
+        // canLeadReduction: an unmapped result takes no part
+        let Some(m) = rare.mapped else { continue };
+        if m.long != long {
+            return Err(EsException::illegal_argument(format!(
+                "Merging/Reducing the aggregations failed when computing the aggregation [{name}] because the field you gave in \
+                 the aggregation query existed as two different types in two different indices"
+            )));
+        }
+        for bk in m.buckets {
+            let key = match &bk.key {
+                SignificantKey::Long(v) => Key::Long(*v),
+                SignificantKey::Bytes(_) => Key::Text(bk.key_text.clone()),
+            };
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, g)) => g.push(bk),
+                None => groups.push((key, vec![bk])),
+            }
+        }
+        added.extend(m.filter.hashes);
+    }
+    let hashes: Vec<i32> = groups
+        .iter()
+        .map(|(k, _)| match k {
+            Key::Text(t) => string_hash_code(t),
+            Key::Long(v) => (*v ^ ((*v as u64) >> 32) as i64) as i32,
+        })
+        .collect();
+    let mut slots: Vec<Option<Vec<RareBucket>>> = groups.into_iter().map(|(_, g)| Some(g)).collect();
+    let mut filter: std::collections::HashSet<i64> = added.iter().copied().collect();
+    let mut rare = Vec::new();
+    for i in compute_if_absent_hash_order(&hashes) {
+        let group = slots[i].take().expect("each group once");
+        let doc_count: i64 = group.iter().map(|b| b.doc_count).sum();
+        let first = &group[0];
+        let (key, key_text) = (first.key.clone(), first.key_text.clone());
+        let hash = match &key {
+            SignificantKey::Bytes(t) => hash_bytes(t) as i64,
+            SignificantKey::Long(v) => hash_long(*v) as i64,
+        };
+        let lists: Vec<Vec<InternalAggregation>> = group.into_iter().map(|b| b.aggs).collect();
+        let aggs = reduce_list(lists)?;
+        if doc_count <= max_doc_count && !filter.contains(&hash) {
+            rare.push(RareBucket { doc_count, aggs, key, key_text });
+        } else if doc_count > max_doc_count {
+            filter.insert(hash);
+            added.push(hash);
+        }
+    }
+    rare.sort_by(|a, b| {
+        a.doc_count.cmp(&b.doc_count).then_with(|| match (&a.key, &b.key) {
+            (SignificantKey::Bytes(x), SignificantKey::Bytes(y)) => x.cmp(y),
+            (SignificantKey::Long(x), SignificantKey::Long(y)) => x.cmp(y),
+            _ => Ordering::Equal,
+        })
+    });
+    Ok(InternalAggregation {
+        name,
+        metadata,
+        body: InternalBody::RareTerms(Box::new(InternalRare {
+            order,
+            max_doc_count,
+            mapped: Some(WireRare { long, format, buckets: rare, filter: rare_filter(added) }),
+        })),
+    })
+}
+
 /// The heuristic a significant terms result names, as this node scores
 fn heuristic_of(h: SignificanceHeuristic) -> Heuristic {
     match h {
@@ -1166,6 +1350,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::GeoGrid { .. }
             | InternalBody::GeoDistance { .. }
             | InternalBody::Significant(_)
+            | InternalBody::RareTerms(_)
             | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
@@ -1202,6 +1387,7 @@ fn can_lead(a: &InternalAggregation) -> bool {
     match &a.body {
         InternalBody::Terms(t) => t.mapped.is_some(),
         InternalBody::Significant(sig) => sig.mapped.is_some(),
+        InternalBody::RareTerms(rare) => rare.mapped.is_some(),
         InternalBody::Min { non_empty, .. } | InternalBody::Max { non_empty, .. } => *non_empty,
         _ => true,
     }
@@ -1219,6 +1405,7 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
     let body = match &leader.body {
         InternalBody::Terms(_) => return reduce_terms(aggs, size),
         InternalBody::Significant(_) => return reduce_significant(aggs),
+        InternalBody::RareTerms(_) => return reduce_rare(aggs),
         InternalBody::Min { format, .. } => {
             let format = format.clone();
             let mut min = f64::INFINITY;
@@ -2159,6 +2346,32 @@ mod tests {
     use super::*;
     use es_codec::stream::Generic;
     use es_transport::search_phases::{LuceneSortType, MergeSortField, SortMissing};
+
+    #[test]
+    fn a_rare_terms_filter_iterates_as_its_hash_set_does() {
+        // the frequent terms' hashes of "rare_terms":{"field":"n",
+        // "max_doc_count":1} over zz-g, as Elasticsearch's data node wrote
+        // its filter's HashSet (testdata aggregations_rare_terms_long.bin)
+        let es: Vec<i64> = vec![
+            0,
+            -2996345967259921035,
+            -1169037589280886076,
+            -7989216276860571179,
+            -8577902394587172811,
+            -1678519184964958861,
+            815575690806614222,
+            5092388815191131783,
+            7233188113542599437,
+            8360697188923789789,
+            5156626420896634997,
+            4233148493373801447,
+            -5451962507482445012,
+        ];
+        let mut added = es.clone();
+        added.sort();
+        added.push(es[3]);
+        assert_eq!(java_long_set(added), es);
+    }
 
     fn terms(name: &str, order: BucketOrder, shard_size: i32, buckets: Vec<(&str, i64)>) -> InternalAggregation {
         let key_order = order.is_key_order();

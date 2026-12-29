@@ -1477,6 +1477,31 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_rare_terms_aggregations() {
+        use crate::aggregations::BuilderKind;
+        let rare = |golden: &[u8]| {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            let a = source.aggregations.unwrap().aggs.remove(0);
+            let BuilderKind::RareTerms(t) = a.kind else { panic!("{:?}", a.kind) };
+            *t
+        };
+        // "r":{"rare_terms":{"field":"k","max_doc_count":13,"include":["k0","k1"]}}
+        let t = rare(include_bytes!("../testdata/node_query_request_aggs_rare_terms.bin"));
+        assert_eq!((t.source.field.as_deref(), t.max_doc_count), (Some("k"), 13));
+        let include = t.include_exclude.and_then(|ie| ie.include_values);
+        assert_eq!(include, Some(vec![b"k0".to_vec(), b"k1".to_vec()]));
+        // "r":{"rare_terms":{"field":"n","max_doc_count":5,"missing":99}}
+        let t = rare(include_bytes!("../testdata/node_query_request_aggs_rare_terms_missing.bin"));
+        assert_eq!((t.source.field.as_deref(), t.max_doc_count, t.include_exclude), (Some("n"), 5, None));
+        assert_eq!(t.source.missing, Generic::Int(99));
+    }
+
+    #[test]
     fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
         // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
         let session = || "COik_IMxQniazXYVnsvPzA".to_string();
