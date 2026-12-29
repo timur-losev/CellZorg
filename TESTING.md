@@ -564,6 +564,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | b752b96: the master's cluster-state update queue (each update a task, timed as MasterService times it) and the node stats `discovery` section | 2572 of 2600 (98.9%): +3, no regressions (nodes.stats 30_discovery: discovery, timing and serialization stats; the applier stats test still fails, its first recording having no time here, D-0139) |
 | 2026-12-29 | e45e9cb: the wire forms of index metadata, the routing table and cluster blocks | 2572 of 2600 (98.9%): no change, the transport layer is outside the YAML suite |
 | 2026-12-29 | a5a7216: the whole cluster metadata on the wire (cluster settings, templates, index graveyard, ingest, scripts, repositories, data streams) | 2572 of 2600 (98.9%): no change, the transport layer is outside the YAML suite |
+| 2026-12-29 | efbc989: nodes join this node as their master and follow the states it publishes (peers discovery, joins, publication, leader and follower checks) | 2572 of 2600 (98.9%): no change, the transport layer is outside the YAML suite |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
