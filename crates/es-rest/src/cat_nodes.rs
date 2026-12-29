@@ -8,16 +8,21 @@
 //   monitor/os/OsStats.java (Mem.getUsed, getUsedPercent),
 //   monitor/fs/FsInfo.java (getTotal)
 //
-// GET /_cat/nodes: one row per node of the cluster state (this node),
-// from its node info (process, HTTP, build) and its node statistics (OS,
-// process, file system, indices, scripts).
+// GET /_cat/nodes: one row per node of the cluster state (this node, then
+// the nodes that joined it), from its node info (process, HTTP, build,
+// JVM) and its node statistics (OS, process, file system, JVM, indices,
+// scripts); a joined node's are asked over the wire.
 //
-// There is no JVM: the heap columns show zeros, the JDK column nothing,
-// and the uptime is the node's, from its start (DIVERGENCES D-0054). No
-// scripts run here, so the script counters are zeros.
+// This node has no JVM: its heap columns show zeros, its JDK column
+// nothing, and its uptime is the node's, from its start (DIVERGENCES
+// D-0054). No scripts run here, so its script counters are zeros.
 
 use es_index::errors::EsException;
 use es_index::stats::{CommonStats, CommonStatsFlags};
+
+use es_transport::discovery::DiscoveryNode;
+use es_transport::node_info::NodeInfo;
+use es_transport::node_stats_answer::NodeStatsAnswer;
 
 use crate::action::Node;
 use crate::cat::{build_response, cat_request, Table, Value};
@@ -184,9 +189,10 @@ pub fn cat_nodes(node: &Node, req: &RestRequest) -> Result<Response, EsException
     cat_request(req, table_with_header, |req| {
         let full_id = req.param_as_bool("full_id", false)?;
         let _master_timeout = req.param_as_time("master_timeout")?;
-        let _include_unloaded_segments = req.param_as_bool("include_unloaded_segments", false)?;
+        let include_unloaded_segments = req.param_as_bool("include_unloaded_segments", false)?;
         req.finish_prepare()?;
 
+        let joined = joined_nodes(node, include_unloaded_segments);
         let indices = node.indices_service()?;
         let stats = indices.node_indices_stats(&CommonStatsFlags::all())?.stats;
         let os = os_stats();
@@ -255,8 +261,131 @@ pub fn cat_nodes(node: &Node, req: &RestRequest) -> Result<Response, EsException
             table.add_cell(stat_column(column, &stats));
         }
         table.end_row();
+        for (n, info, stats) in &joined {
+            joined_row(&mut table, full_id, n, info.as_ref(), stats.as_ref());
+        }
         build_response(&table, req)
     })
+}
+
+type Joined = (DiscoveryNode, Option<NodeInfo>, Option<NodeStatsAnswer>);
+
+/// The nodes that joined this one, each with its node info (jvm, os,
+/// process, http) and its node statistics (every index statistic at the
+/// node level, jvm, os, fs, process, script) as the nodes info and nodes
+/// stats actions ask for them: a node that fails either has no such
+/// columns (its cells empty)
+fn joined_nodes(node: &Node, include_unloaded_segments: bool) -> Vec<Joined> {
+    let targets = crate::node_fanout::followers(node);
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let timeout = crate::node_fanout::timeout_of(None);
+    let mut out = es_codec::stream::StreamOut::new();
+    let info_metrics: Vec<String> = ["jvm", "os", "process", "http"].iter().map(|m| m.to_string()).collect();
+    es_transport::node_info::write_request(&mut out, &info_metrics);
+    let infos = crate::node_fanout::send_to_nodes(&targets, es_transport::node_info::NODE_ACTION_NAME, &out.into_bytes(), timeout);
+    let mut flags = CommonStatsFlags::all();
+    flags.include_unloaded_segments = include_unloaded_segments;
+    let request = es_transport::node_stats::NodeStatsRequest {
+        flags,
+        metrics: vec!["os", "process", "jvm", "fs", "script"],
+        include_shards_stats: false,
+    };
+    let mut out = es_codec::stream::StreamOut::new();
+    request.write(&mut out);
+    let stats = crate::node_fanout::send_to_nodes(&targets, es_transport::node_stats::NODE_ACTION_NAME, &out.into_bytes(), timeout);
+    targets
+        .into_iter()
+        .zip(infos.into_iter().zip(stats))
+        .map(|((n, connection), (info, stats))| {
+            let info = info.ok().and_then(|bytes| NodeInfo::read(&bytes).ok());
+            let stats = stats.ok().and_then(|bytes| NodeStatsAnswer::read(&bytes, connection.version()).ok());
+            (n, info, stats)
+        })
+        .collect()
+}
+
+/// buildTable's row of a node that joined this one (this node is the
+/// elected master)
+fn joined_row(table: &mut Table, full_id: bool, n: &DiscoveryNode, info: Option<&NodeInfo>, stats: Option<&NodeStatsAnswer>) {
+    let jvm_info = info.and_then(|i| i.jvm.as_ref());
+    let jvm = stats.and_then(|s| s.jvm.as_ref());
+    let os = stats.and_then(|s| s.os.as_ref());
+    let process = stats.and_then(|s| s.process.as_ref());
+    let indices = stats.and_then(|s| s.indices.as_ref());
+    table.start_row();
+    table.add_cell(if full_id { n.id.clone() } else { n.id.chars().take(4).collect() });
+    table.add_cell(info.and_then(|i| i.process.as_ref()).map_or(Value::Null, |p| Value::Long(p.id)));
+    table.add_cell(n.host_address.as_str());
+    table.add_cell(Value::Int(n.address.port));
+    // NetworkAddress.format of the HTTP publish address
+    table.add_cell(info.and_then(|i| i.http.as_ref()).map_or_else(|| "-".to_string(), |(h, _)| h.publish.describe()));
+    // getBuildVersion: the version read with the node
+    table.add_cell(es_transport::discovery::version_string(n.version));
+    // Build.Type.displayName, an unknown type UNKNOWN
+    table.add_cell(info.map_or(Value::Null, |i| {
+        let t = i.build.build_type.as_str();
+        Value::Str(if ["deb", "docker", "rpm", "tar", "zip"].contains(&t) { t } else { "unknown" }.to_string())
+    }));
+    table.add_cell(info.map_or(Value::Null, |i| Value::Str(i.build.hash.clone())));
+    table.add_cell(jvm_info.map_or(Value::Null, |j| Value::Str(j.version.clone())));
+
+    match stats.and_then(|s| s.fs.as_ref()) {
+        Some(fs) => {
+            let total = crate::nodes_stats::fs_total(fs);
+            let used_disk = total.total - total.available;
+            let ratio = if total.total == 0 { 1.0 } else { used_disk as f64 / total.total as f64 };
+            table.add_cell(Value::Bytes(total.total));
+            table.add_cell(Value::Bytes(used_disk));
+            table.add_cell(Value::Bytes(total.available));
+            table.add_cell(Value::two_decimals(100.0 * ratio));
+        }
+        None => {
+            for _ in 0..4 {
+                table.add_cell(Value::Null);
+            }
+        }
+    }
+
+    table.add_cell(jvm.map_or(Value::Null, |j| Value::Bytes(j.heap_used)));
+    table.add_cell(jvm.map_or(Value::Null, |j| Value::Int(i32::from(j.heap_used_percent()))));
+    table.add_cell(jvm_info.map_or(Value::Null, |j| Value::Bytes(j.mem.heap_max)));
+    let mem_used = os.map(|o| used(o.mem_total, o.mem_free));
+    table.add_cell(mem_used.map_or(Value::Null, Value::Bytes));
+    table.add_cell(os.map_or(Value::Null, |o| Value::Int(i32::from(calculate_percentage(used(o.mem_total, o.mem_free), o.mem_total)))));
+    table.add_cell(os.map_or(Value::Null, |o| Value::Bytes(o.mem_total)));
+    table.add_cell(process.map_or(Value::Null, |p| Value::Long(p.open_file_descriptors)));
+    table.add_cell(
+        process.map_or(Value::Null, |p| Value::Int(file_descriptor_percent(p.open_file_descriptors, p.max_file_descriptors))),
+    );
+    table.add_cell(process.map_or(Value::Null, |p| Value::Long(p.max_file_descriptors)));
+
+    table.add_cell(os.map_or(Value::Null, |o| Value::Str(o.cpu_percent.to_string())));
+    let load_average = os.and_then(|o| o.load_average.as_ref());
+    for i in 0..3 {
+        table.add_cell(load(load_average.and_then(|l| l.get(i).copied())));
+    }
+    table.add_cell(os.map_or(Value::Null, |o| Value::Int(o.available_processors)));
+    table.add_cell(jvm.map_or(Value::Null, |j| Value::millis(j.uptime_millis)));
+
+    let roles: Vec<&str> = n.roles.iter().map(String::as_str).collect();
+    table.add_cell(crate::cat_allocation::role_abbreviations(&roles));
+    table.add_cell("-");
+    table.add_cell(n.name.as_str());
+
+    let script = stats.and_then(|s| s.script.as_ref());
+    for (column, _) in &HEADERS[FIRST_STAT..] {
+        let cell = match *column {
+            // ScriptStats: the totals are the histories' totals
+            "script.compilations" => script.map_or(Value::Null, |s| Value::Long(s.compilations_history[3])),
+            "script.cache_evictions" => script.map_or(Value::Null, |s| Value::Long(s.cache_evictions_history[3])),
+            "script.compilation_limit_triggered" => script.map_or(Value::Null, |s| Value::Long(s.compilation_limit_triggered)),
+            _ => indices.map_or(Value::Null, |i| stat_column(column, &i.stats)),
+        };
+        table.add_cell(cell);
+    }
+    table.end_row();
 }
 
 #[cfg(test)]

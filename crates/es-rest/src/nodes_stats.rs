@@ -1290,7 +1290,7 @@ fn add_long(current: i64, other: i64) -> i64 {
 /// FsInfo.toXContent: the total over the distinct mounts, then each path
 /// (no io_stats: DIVERGENCES D-0034).
 /// FsInfo.getTotal
-fn fs_total(fs: &FsSection) -> FsPath {
+pub(crate) fn fs_total(fs: &FsSection) -> FsPath {
     let mut total = FsPath { path: None, mount: None, fs_type: None, total: -1, free: -1, available: -1 };
     let mut seen_devices: Vec<&str> = Vec::new();
     for p in &fs.paths {
