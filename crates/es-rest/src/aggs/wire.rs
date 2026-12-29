@@ -27,7 +27,9 @@
 //   metrics/{AbstractInternalTDigestPercentiles,InternalMedianAbsoluteDeviation}.java
 //     (their reducers), metrics/{TDigestPercentilesAggregator,
 //     TDigestPercentileRanksAggregator,MedianAbsoluteDeviationAggregator}.java
-//     (buildAggregation), metrics/HistogramUnionState.java (EMPTY)
+//     (buildAggregation), metrics/HistogramUnionState.java (EMPTY),
+//     metrics/{AbstractInternalHDRPercentiles,HDRPercentilesAggregator}.java (the
+//     reducer, merge, buildAggregation)
 //   metrics/{InternalCardinality,CardinalityAggregator}.java (the reducer, the
 //     shard's clone), metrics/AbstractHyperLogLogPlusPlus.java (clone)
 //   bucket/histogram/{AbstractHistogramAggregator,DateHistogramAggregator}.java
@@ -67,7 +69,7 @@ use es_index::errors::EsException;
 use es_data::rounding::DateTimeUnit;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, CardinalityCounts, CardinalitySketch, DateHistogramBucket, DigestState, DigestType,
-    PercentilesConfig, DateHistogramBuilder, DateHistogramEmpty,
+    HdrState, PercentilesConfig, DateHistogramBuilder, DateHistogramEmpty,
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, ValuesSource,
@@ -198,7 +200,9 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
             let (compression, hint) = match &p.config {
                 None => (DEFAULT_COMPRESSION, None),
                 Some(PercentilesConfig::TDigest { compression, hint }) => (*compression, *hint),
-                Some(PercentilesConfig::Hdr { .. }) => return Err(not_supported(&format!("the [hdr] method of a [{}] aggregation", p.type_name()))),
+                Some(PercentilesConfig::Hdr { .. }) => {
+                    return Err(EsException::internal(format!("an hdr aggregation [{}] gave a t-digest", b.name)));
+                }
             };
             let state = digest
                 .as_deref()
@@ -212,9 +216,16 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
                 keyed: p.keyed,
             }
         }
-        (BuilderKind::Percentiles(p), ShardAgg::Hdr { .. }) => {
-            return Err(not_supported(&format!("the [hdr] method of a [{}] aggregation", p.type_name())));
-        }
+        // HDRPercentilesAggregator.buildAggregation (and
+        // HDRPercentileRanksAggregator's): the shard's histogram, none when
+        // it recorded nothing
+        (BuilderKind::Percentiles(p), ShardAgg::Hdr { format, histogram }) => InternalBody::Hdr {
+            ranks: p.ranks,
+            format: wire_format(*format, p.source.format.as_deref())?,
+            keys: p.values.clone(),
+            state: histogram.as_deref().filter(|_| !empty).map(|h| HdrState(h.clone())),
+            keyed: p.keyed,
+        },
         // MedianAbsoluteDeviationAggregator.buildAggregation: the shard's
         // sketch, or buildEmptyAggregation's fresh one, and its deviation
         (BuilderKind::Mad { source, compression, hint }, ShardAgg::Digest { format, digest }) => {
@@ -821,6 +832,43 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 None => DigestState { kind: DigestType::Sorting, compression: 1.0, digest: fresh_digest(DigestType::Sorting, 1.0) },
             };
             InternalBody::Percentiles { ranks, format, keys, state: Some(state), keyed }
+        }
+        // AbstractInternalHDRPercentiles' reducer: the histograms merged into
+        // a copy of the first's shape (auto-resizing), the one of fewer
+        // digits added to the one of more; with none, an empty histogram of
+        // 0 digits (EMPTY_HISTOGRAM_ZERO_DIGITS)
+        InternalBody::Hdr { ranks, format, keys, keyed, .. } => {
+            use core_codec_lucene::hdr_histogram::DoubleHistogram;
+            let hdr = |e: core_codec_lucene::hdr_histogram::HdrError| EsException::internal(e.to_string());
+            let (ranks, format, keys, keyed) = (*ranks, format.clone(), keys.clone(), *keyed);
+            let mut merged: Option<DoubleHistogram> = None;
+            for a in aggs {
+                let InternalBody::Hdr { state: Some(HdrState(mut h)), .. } = a.body else { continue };
+                let mut m = match merged.take() {
+                    Some(m) => m,
+                    None => {
+                        let mut m = DoubleHistogram::with_shape_of(&h).map_err(hdr)?;
+                        m.set_auto_resize(true);
+                        m
+                    }
+                };
+                if h.number_of_significant_value_digits() > m.number_of_significant_value_digits() {
+                    h.add(&m).map_err(hdr)?;
+                    m = h;
+                } else {
+                    m.add(&h).map_err(hdr)?;
+                }
+                merged = Some(m);
+            }
+            let state = match merged {
+                Some(m) => m,
+                None => {
+                    let mut empty = DoubleHistogram::new(0).map_err(hdr)?;
+                    empty.set_auto_resize(false);
+                    empty
+                }
+            };
+            InternalBody::Hdr { ranks, format, keys, state: Some(HdrState(state)), keyed }
         }
         // InternalMedianAbsoluteDeviation's reducer: the sketches added to
         // one made with the leader's parameters

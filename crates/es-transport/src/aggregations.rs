@@ -30,7 +30,8 @@
 //   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
 //   metrics/{AbstractInternalTDigestPercentiles,InternalTDigestPercentiles,
 //     InternalTDigestPercentileRanks,InternalMedianAbsoluteDeviation,HistogramUnionState,
-//     TDigestState}.java (writeTo, write)
+//     TDigestState}.java (writeTo, write), metrics/{AbstractInternalHDRPercentiles,
+//     InternalHDRPercentiles,InternalHDRPercentileRanks}.java (doWriteTo, encode)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (the stream
 //   forms of TimeUnitRounding, TimeIntervalRounding and OffsetRounding)
 // and server/src/main/java/org/elasticsearch/common/io/stream/DelayableWriteable.java
@@ -44,6 +45,7 @@
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
 
+use core_codec_lucene::hdr_histogram::DoubleHistogram;
 use core_codec_lucene::tdigest::TDigest;
 use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
@@ -978,6 +980,20 @@ pub enum InternalBody {
     Percentiles { ranks: bool, format: DocValueFormat, keys: Vec<f64>, state: Option<DigestState>, keyed: bool },
     /// InternalMedianAbsoluteDeviation: the sketch and the deviation
     Mad { format: DocValueFormat, sketch: DigestState, value: f64 },
+    /// InternalHDRPercentiles and InternalHDRPercentileRanks (`ranks`): the
+    /// keys, the histogram (none: no value collected) and keyed
+    Hdr { ranks: bool, format: DocValueFormat, keys: Vec<f64>, state: Option<HdrState>, keyed: bool },
+}
+
+/// An hdr result's DoubleHistogram, live (a data node merges the histograms
+/// it recorded)
+#[derive(Debug, Clone)]
+pub struct HdrState(pub DoubleHistogram);
+
+impl PartialEq for HdrState {
+    fn eq(&self, other: &HdrState) -> bool {
+        self.0.encode_into_byte_buffer().ok() == other.0.encode_into_byte_buffer().ok()
+    }
 }
 
 /// TDigestState.Type
@@ -1272,6 +1288,8 @@ impl InternalAggregation {
             InternalBody::Percentiles { ranks: false, .. } => "tdigest_percentiles",
             InternalBody::Percentiles { ranks: true, .. } => "tdigest_percentile_ranks",
             InternalBody::Mad { .. } => "median_absolute_deviation",
+            InternalBody::Hdr { ranks: false, .. } => "hdr_percentiles",
+            InternalBody::Hdr { ranks: true, .. } => "hdr_percentile_ranks",
         }
     }
 
@@ -1416,6 +1434,23 @@ impl InternalAggregation {
                 format.write(out);
                 sketch.write(out);
                 out.write_double(*value);
+            }
+            // AbstractInternalHDRPercentiles.doWriteTo and encode: the
+            // ratio, then the compressed encoding's length and bytes (its
+            // zlib stream is this node's deflate output, D-0005)
+            InternalBody::Hdr { format, keys, state, keyed, .. } => {
+                format.write(out);
+                write_double_array(keys, out);
+                out.write_bool(state.is_some());
+                if let Some(HdrState(h)) = state {
+                    out.write_long(h.highest_to_lowest_value_ratio());
+                    let encoded = h
+                        .encode_into_compressed_byte_buffer(|b| miniz_oxide::deflate::compress_to_vec_zlib(b, 6))
+                        .expect("a histogram the node recorded encodes");
+                    out.write_vint(encoded.len() as i32);
+                    out.write_bytes(&encoded);
+                }
+                out.write_bool(*keyed);
             }
         }
     }
@@ -1838,6 +1873,22 @@ mod tests {
             },
         };
         assert_eq!(written(&[mad]), include_bytes!("../testdata/aggregations_mad_empty.bin").to_vec());
+        // the reduction of shards that recorded nothing: an empty histogram
+        // of 0 digits (whose zlib stream this node's deflate writes alike)
+        let mut empty = DoubleHistogram::new(0).unwrap();
+        empty.set_auto_resize(false);
+        let hdr = InternalAggregation {
+            name: "p".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Hdr {
+                ranks: false,
+                format: DocValueFormat::Raw,
+                keys: vec![1.0, 5.0, 25.0, 50.0, 75.0, 95.0, 99.0],
+                state: Some(HdrState(empty)),
+                keyed: true,
+            },
+        };
+        assert_eq!(written(&[hdr]), include_bytes!("../testdata/aggregations_hdr_empty.bin").to_vec());
     }
 
     #[test]

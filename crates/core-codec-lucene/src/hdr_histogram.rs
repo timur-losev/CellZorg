@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: org.hdrhistogram:HdrHistogram:2.1.9 (the version Elasticsearch 9.6.0 bundles:
 //   server/build.gradle), HdrHistogram-2.1.9-sources.jar:
-//   org/HdrHistogram/{DoubleHistogram,AbstractHistogram,Histogram}.java
+//   org/HdrHistogram/{DoubleHistogram,AbstractHistogram,Histogram,ZigZagEncoding}.java
 // Origin license: CC0-1.0 (the files' own headers: "Written by Gil Tene of Azul Systems, and released to
 //   the public domain, as explained at http://creativecommons.org/publicdomain/zero/1.0/";
 //   recorded in THIRD_PARTY_LICENSES.md)
@@ -12,8 +12,10 @@
 // doubles over an integer histogram of long counts (Histogram), recorded
 // one value at a time, added one histogram to another, and read by
 // percentile and by the percentile at or below a value. The coordinated
-// omission corrections, the iterators, the encodings and the statistics
-// Elasticsearch does not read are not ported. The integer histogram also
+// omission corrections, the iterators, the decodings and the statistics
+// Elasticsearch does not read are not ported; the V2 encodings are, for
+// the hdr results a data node sends (AbstractHistogram.encodeIntoByteBuffer,
+// fillBufferFromCountsArray, ZigZagEncoding.putLong). The integer histogram also
 // serves the cross-cluster search telemetry (LongMetric): auto-resizing,
 // read by its maximum, mean and percentiles.
 //
@@ -567,6 +569,72 @@ impl Histogram {
     }
 }
 
+/// AbstractHistogram's V2 encoding cookies, with the TLZE bit of the word
+/// size byte (getEncodingCookie, getCompressedEncodingCookie)
+const ENCODING_COOKIE: i32 = 0x1c84_9303 | 0x10;
+const COMPRESSED_ENCODING_COOKIE: i32 = 0x1c84_9304 | 0x10;
+/// DoubleHistogram.DHIST_encodingCookie and DHIST_compressedEncodingCookie
+const DHIST_ENCODING_COOKIE: i32 = 0x0c72_124e;
+const DHIST_COMPRESSED_ENCODING_COOKIE: i32 = 0x0c72_124f;
+
+/// ZigZagEncoding.putLong: ZigZag, then LEB128 of at most 9 bytes (the
+/// ninth holds the 8 bits left)
+fn put_zigzag_long(out: &mut Vec<u8>, value: i64) {
+    let mut v = ((value << 1) ^ (value >> 63)) as u64;
+    for _ in 0..8 {
+        if v >> 7 == 0 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 0x7f) | 0x80) as u8);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+impl Histogram {
+    /// AbstractHistogram.encodeIntoByteBuffer: the header (cookie, payload
+    /// length, normalizing index offset, digits, lowest discernible and
+    /// highest trackable values, the conversion ratio the double histogram
+    /// set) and fillBufferFromCountsArray's payload: the counts up to the
+    /// maximum value's index, each as a ZigZag LEB128 long, a run of zero
+    /// counts as its negated length
+    fn encode_into_byte_buffer(&self, integer_to_double_value_conversion_ratio: f64) -> Result<Vec<u8>, HdrError> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&ENCODING_COOKIE.to_be_bytes());
+        b.extend_from_slice(&0i32.to_be_bytes());
+        b.extend_from_slice(&self.normalizing_index_offset.to_be_bytes());
+        b.extend_from_slice(&self.number_of_significant_value_digits.to_be_bytes());
+        b.extend_from_slice(&self.lowest_discernible_value.to_be_bytes());
+        b.extend_from_slice(&self.highest_trackable_value.to_be_bytes());
+        b.extend_from_slice(&integer_to_double_value_conversion_ratio.to_be_bytes());
+        let payload_start = b.len();
+        let counts_limit = self.counts_array_index(self.max_value)? + 1;
+        let mut src = 0;
+        while src < counts_limit {
+            let count = self.count_at_index(src)?;
+            src += 1;
+            if count < 0 {
+                return Err(HdrError::IllegalArgument(format!(
+                    "Cannot encode histogram containing negative counts ({count}) at index {src}"
+                )));
+            }
+            let mut zeros = 0i64;
+            if count == 0 {
+                zeros = 1;
+                while src < counts_limit && self.count_at_index(src)? == 0 {
+                    zeros += 1;
+                    src += 1;
+                }
+            }
+            put_zigzag_long(&mut b, if zeros > 1 { -zeros } else { count });
+        }
+        let payload_length = (b.len() - payload_start) as i32;
+        b[4..8].copy_from_slice(&payload_length.to_be_bytes());
+        Ok(b)
+    }
+}
+
 /// AbstractHistogram.normalizeIndex
 fn normalize_index(index: i32, normalizing_index_offset: i32, array_length: i32) -> Result<i32, HdrError> {
     if normalizing_index_offset == 0 {
@@ -838,6 +906,35 @@ impl DoubleHistogram {
 
     pub fn highest_to_lowest_value_ratio(&self) -> i64 {
         self.configured_highest_to_lowest_value_ratio
+    }
+
+    /// DoubleHistogram.encodeIntoByteBuffer: its cookie, digits and
+    /// configured ratio, then the integer histogram's encoding
+    pub fn encode_into_byte_buffer(&self) -> Result<Vec<u8>, HdrError> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&DHIST_ENCODING_COOKIE.to_be_bytes());
+        b.extend_from_slice(&self.number_of_significant_value_digits().to_be_bytes());
+        b.extend_from_slice(&self.configured_highest_to_lowest_value_ratio.to_be_bytes());
+        b.extend(self.integer_values_histogram.encode_into_byte_buffer(self.integer_to_double_value_conversion_ratio)?);
+        Ok(b)
+    }
+
+    /// DoubleHistogram.encodeIntoCompressedByteBuffer: its cookie, digits
+    /// and configured ratio, then AbstractHistogram's compressed form: the
+    /// compressed cookie, the compressed length and the integer encoding
+    /// through `deflate` (java.util.zip.Deflater at its default level, a
+    /// zlib stream, in Elasticsearch)
+    pub fn encode_into_compressed_byte_buffer(&self, deflate: impl FnOnce(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, HdrError> {
+        let integer = self.integer_values_histogram.encode_into_byte_buffer(self.integer_to_double_value_conversion_ratio)?;
+        let compressed = deflate(&integer);
+        let mut b = Vec::with_capacity(compressed.len() + 24);
+        b.extend_from_slice(&DHIST_COMPRESSED_ENCODING_COOKIE.to_be_bytes());
+        b.extend_from_slice(&self.number_of_significant_value_digits().to_be_bytes());
+        b.extend_from_slice(&self.configured_highest_to_lowest_value_ratio.to_be_bytes());
+        b.extend_from_slice(&COMPRESSED_ENCODING_COOKIE.to_be_bytes());
+        b.extend_from_slice(&(compressed.len() as i32).to_be_bytes());
+        b.extend(compressed);
+        Ok(b)
     }
 
     pub fn integer_to_double_value_conversion_ratio(&self) -> f64 {

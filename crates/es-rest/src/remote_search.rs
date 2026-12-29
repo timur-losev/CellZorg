@@ -597,8 +597,10 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                         }
                         o.insert("tdigest".into(), Value::Object(t));
                     }
-                    Some(PercentilesConfig::Hdr { .. }) => {
-                        return Err(not_supported(&format!("the [hdr] method of a [{name}] aggregation")));
+                    Some(PercentilesConfig::Hdr { digits }) => {
+                        let mut h = Map::new();
+                        h.insert("number_of_significant_value_digits".into(), Value::from(*digits));
+                        o.insert("hdr".into(), Value::Object(h));
                     }
                 }
                 body.insert(name.into(), Value::Object(o));
