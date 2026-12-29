@@ -22,7 +22,10 @@
 //   server/src/main/java/org/elasticsearch/index/engine/SoftDeletesPolicy.java (getMinRetainedSeqNo)
 //   server/src/main/java/org/elasticsearch/index/engine/CombinedDeletionPolicy.java (onCommit,
 //     indexOfKeptCommits, updateRetentionPolicy, hasUnreferencedCommits), InternalEngine.java
-//     (syncTranslog, revisitIndexDeletionPolicyOnTranslogSynced): the safe commit
+//     (syncTranslog, revisitIndexDeletionPolicyOnTranslogSynced): the safe commit;
+//     CombinedDeletionPolicy.acquireIndexCommit, InternalEngine.acquireSafeIndexCommit
+//   server/src/main/java/org/elasticsearch/index/engine/{LuceneChangesSnapshot,
+//     SearchBasedChangesSnapshot}.java (the history operations by seq_no)
 //   server/src/main/java/org/elasticsearch/index/store/Store.java (createEmpty, associateIndexWithNewTranslog)
 //   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (addIndices)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java, VersionConflictEngineException.java (messages)
@@ -625,6 +628,9 @@ struct SegmentDocs {
     nested: Option<NestedDocs>,
     /// the _ignored doc values, by doc
     ignored: Option<Vec<Vec<String>>>,
+    /// the delete and no-op tombstones (SeqNoFieldMapper's _tombstone doc
+    /// values), by doc
+    tombstone: Vec<bool>,
 }
 
 /// TsidExtractingIdFieldMapper.createSyntheticId over a segment's doc
@@ -2130,6 +2136,7 @@ impl Engine {
             }
         }
         docs.term = col("_primary_term")?;
+        docs.tombstone = col("_tombstone")?.into_iter().map(|v| v == 1).collect();
         docs.parent = match handle
             .numeric_dv_by_doc("_primary_term")
             .map_err(|e| format!("doc values [_primary_term] of segment [{}]: {e}", r.name))?
@@ -2196,6 +2203,127 @@ impl Engine {
         let live = Arc::new(live);
         self.live_cache.insert(key, live.clone());
         Ok(live)
+    }
+
+    /// The safe commit, held: its files stay while it is (InternalEngine
+    /// .acquireSafeIndexCommit; the deletion policy keeps no commit older
+    /// than the safe one).
+    pub fn acquire_safe_commit(&mut self) -> Result<Arc<index_writer::HeldCommit>, EngineError> {
+        self.writer.hold_oldest_commit().ok_or_else(|| EngineError::Internal("the shard has no commit to hold".into()))
+    }
+
+    /// The history operations with seq_no in [from, to], oldest first
+    /// (InternalEngine.newChangesSnapshot over the internal reader,
+    /// refreshed first when it does not hold `to` yet; LuceneChangesSnapshot
+    /// over SearchBasedChangesSnapshot): every root document and tombstone
+    /// the segments still hold, soft-deleted or not (Lucene.wrapAllDocsLive:
+    /// only hard deletes hide one), sorted by seq_no with ties in document
+    /// order, the first of each seq_no taken. A tombstone with an _id is a
+    /// delete, one without a no-op (its _source the reason); any other
+    /// document an index operation, with no auto-generated id timestamp.
+    /// With `required_full_range`, a seq_no missing from the range (or a
+    /// document without a source) fails the snapshot as
+    /// MissingHistoryOperationsException; otherwise sourceless documents are
+    /// skipped.
+    pub fn changes_snapshot(&mut self, from_seq_no: i64, to_seq_no: i64, required_full_range: bool) -> Result<Vec<Operation>, EngineError> {
+        if self.mapping.source.mode != SourceMode::Stored {
+            return Err(EngineError::NotSupported(
+                "reading the operation history of an index whose _source is not stored is not supported yet".into(),
+            ));
+        }
+        if self.mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id) {
+            return Err(EngineError::NotSupported(
+                "reading the operation history of an index with synthetic ids is not supported yet".into(),
+            ));
+        }
+        self.refresh_if_needed(to_seq_no)?;
+        let view = self.internal_view.clone();
+        // (seq_no, segment, doc) of the documents in range, in document order
+        let mut found: Vec<(i64, usize, usize)> = Vec::new();
+        let mut segments: Vec<Arc<SegmentDocs>> = Vec::with_capacity(view.segments.len());
+        for (i, r) in view.segments.iter().enumerate() {
+            let docs = self.segment_docs(r)?;
+            let handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+            let hard_live = handle.hard_live_docs()?;
+            for d in 0..docs.seq_no.len() {
+                if docs.parent[d]
+                    && hard_live.as_ref().is_none_or(|l| l[d])
+                    && (from_seq_no..=to_seq_no).contains(&docs.seq_no[d])
+                {
+                    found.push((docs.seq_no[d], i, d));
+                }
+            }
+            segments.push(docs);
+        }
+        found.sort_by_key(|&(seq_no, segment, doc)| (seq_no, segment, doc));
+        let missing = |reason: String| {
+            EngineError::Document(DocError {
+                error_type: "missing_history_operations_exception".into(),
+                reason,
+                caused_by: None,
+                java: true,
+                parse_location: None,
+                metadata: Vec::new(),
+            })
+        };
+        let mut ops = Vec::new();
+        let mut last_seen = from_seq_no - 1;
+        let mut ids: Vec<Option<HashMap<i32, &str>>> = vec![None; segments.len()];
+        for &(seq_no, segment, doc) in &found {
+            if seq_no == last_seen {
+                // only the first seen seq_no
+                continue;
+            }
+            let docs = &segments[segment];
+            let id_of = ids[segment].get_or_insert_with(|| {
+                docs.ids.iter().flat_map(|(id, ds)| ds.iter().map(move |&d| (d, id.as_str()))).collect()
+            });
+            let (primary_term, version) = (docs.term[doc], docs.version[doc]);
+            let stored = &docs.stored[doc];
+            let op = match (docs.tombstone[doc], id_of.get(&(doc as i32))) {
+                (true, None) => {
+                    Operation::NoOp { seq_no, primary_term, reason: String::from_utf8_lossy(&stored.source).into_owned() }
+                }
+                (true, Some(id)) => Operation::Delete { uid: es_codec::uid::encode_id(id), seq_no, primary_term, version },
+                (false, id) => {
+                    if stored.source.is_empty() {
+                        if required_full_range {
+                            return Err(missing(format!(
+                                "source not found for seqno={seq_no} from_seqno={from_seq_no} to_seqno={to_seq_no}"
+                            )));
+                        }
+                        continue;
+                    }
+                    let Some(id) = id else {
+                        return Err(EngineError::Internal(format!("the document of seq_no [{seq_no}] has no _id")));
+                    };
+                    Operation::Index {
+                        uid: es_codec::uid::encode_id(id),
+                        seq_no,
+                        primary_term,
+                        version,
+                        source: stored.source.clone(),
+                        routing: stored.routing.clone(),
+                        auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+                    }
+                }
+            };
+            if required_full_range && seq_no != last_seen + 1 {
+                return Err(missing(format!(
+                    "Not all operations between from_seqno [{from_seq_no}] and to_seqno [{to_seq_no}] found; expected seqno [{}]; found [{}]",
+                    last_seen + 1,
+                    es_codec::translog_ops::describe(&op)
+                )));
+            }
+            last_seen = seq_no;
+            ops.push(op);
+        }
+        if required_full_range && last_seen < to_seq_no {
+            return Err(missing(format!(
+                "Not all operations between from_seqno [{from_seq_no}] and to_seqno [{to_seq_no}] found; prematurely terminated last_seen_seqno [{last_seen}]"
+            )));
+        }
+        Ok(ops)
     }
 
     /// Realtime get (InternalEngine.get with realtime=true, which REST gets
@@ -2733,6 +2861,82 @@ mod tests {
         assert_eq!(e.index(&op("6", br#"{"t":"f"}"#)).unwrap().seq_no, 4);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    // Method: original.
+    #[test]
+    fn the_changes_snapshot_reads_the_history_back() {
+        let shard = temp_shard("changes");
+        let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        // a retention lease holds the whole history (without one, the
+        // operations the global checkpoint covers go with their segments,
+        // as in Elasticsearch)
+        e.set_min_lease_retaining_seq_no(0);
+        e.index(&op("1", br#"{"t":"a"}"#)).unwrap();
+        let mut routed = op("2", br#"{"t":"b"}"#);
+        routed.routing = Some("r1");
+        e.index(&routed).unwrap();
+        e.flush(true).unwrap();
+        // an overwrite and a delete soft-delete the copies they replace,
+        // which the snapshot still reads
+        e.index(&op("1", br#"{"t":"c"}"#)).unwrap();
+        e.delete(&del("2")).unwrap();
+        let ops = e.changes_snapshot(0, 3, true).unwrap();
+        let described: Vec<String> = ops.iter().map(es_codec::translog_ops::describe).collect();
+        assert_eq!(
+            described,
+            [
+                "Index{id='1', seqNo=0, primaryTerm=1, version=1, autoGeneratedIdTimestamp=-1}",
+                "Index{id='2', seqNo=1, primaryTerm=1, version=1, autoGeneratedIdTimestamp=-1}",
+                "Index{id='1', seqNo=2, primaryTerm=1, version=2, autoGeneratedIdTimestamp=-1}",
+                "Delete{id='2', seqNo=3, primaryTerm=1, version=2}",
+            ]
+        );
+        match &ops[1] {
+            Operation::Index { source, routing, .. } => {
+                assert_eq!((source.as_slice(), routing.as_deref()), (br#"{"t":"b"}"#.as_slice(), Some("r1")));
+            }
+            other => panic!("{other:?}"),
+        }
+        // a sub-range, and one the history does not hold
+        assert_eq!(e.changes_snapshot(2, 2, true).unwrap().len(), 1);
+        match e.changes_snapshot(1, 5, true) {
+            Err(EngineError::Document(d)) => {
+                assert_eq!(d.error_type, "missing_history_operations_exception");
+                assert_eq!(
+                    d.reason,
+                    "Not all operations between from_seqno [1] and to_seqno [5] found; prematurely terminated last_seen_seqno [3]"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(e.changes_snapshot(1, 5, false).unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&shard);
+    }
+
+    // Method: original.
+    #[test]
+    fn a_held_safe_commit_keeps_its_files() {
+        let shard = temp_shard("held");
+        let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"t":"a"}"#)).unwrap();
+        e.flush(true).unwrap();
+        let held = e.acquire_safe_commit().unwrap();
+        assert_eq!(held.user_data.get(LOCAL_CHECKPOINT_KEY).map(String::as_str), Some("0"));
+        let metadata = crate::store_metadata::load_commit(&shard.join("index"), &held.segments_file).unwrap();
+        assert_eq!(metadata.num_docs, 1);
+        // a newer safe commit: the policy lets go of the held one, whose
+        // files stay until it is dropped
+        e.index(&op("2", br#"{"t":"b"}"#)).unwrap();
+        e.flush(true).unwrap();
+        assert_ne!(e.acquire_safe_commit().unwrap().segments_file, held.segments_file);
+        assert!(held.files.iter().all(|f| shard.join("index").join(f).exists()));
+        let old = held.segments_file.clone();
+        drop(held);
+        e.index(&op("3", br#"{"t":"c"}"#)).unwrap();
+        e.flush(true).unwrap();
+        assert!(!shard.join("index").join(old).exists());
+        let _ = std::fs::remove_dir_all(&shard);
     }
 
     #[test]

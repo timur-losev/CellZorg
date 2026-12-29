@@ -114,8 +114,18 @@ pub fn load_latest_commit(dir: &Path) -> Result<CommitMetadata, EsException> {
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    let (segments_file, generation) = segment_infos::latest_segments_file(&names)
+    let (segments_file, _) = segment_infos::latest_segments_file(&names)
         .ok_or_else(|| EsException::new("index_not_found_exception", format!("no segments* file found in {}", dir.display()), 404))?;
+    load_commit(dir, &segments_file)
+}
+
+/// MetadataSnapshot.loadFromIndexCommit over the commit of `segments_file`.
+pub fn load_commit(dir: &Path, segments_file: &str) -> Result<CommitMetadata, EsException> {
+    let segments_file = segments_file.to_string();
+    let generation = segments_file
+        .strip_prefix("segments_")
+        .and_then(|g| u64::from_str_radix(g, 36).ok())
+        .ok_or_else(|| corrupt(format!("[{segments_file}] is not a segments file")))?;
     let raw = fs::read(dir.join(&segments_file)).map_err(|e| EsException::java("i_o_exception", e.to_string()))?;
     let infos = segment_infos::read_commit(&raw, generation).map_err(|e| corrupt(e.to_string()))?;
     let mut files = Vec::new();

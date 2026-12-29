@@ -428,6 +428,11 @@ impl<'a> StreamIn<'a> {
         self.bytes.len() - self.pos
     }
 
+    /// The bytes not read yet
+    pub fn rest(&self) -> &'a [u8] {
+        &self.bytes[self.pos..]
+    }
+
     pub fn read_byte(&mut self) -> Result<u8> {
         let b = *self.bytes.get(self.pos).ok_or_else(eof)?;
         self.pos += 1;

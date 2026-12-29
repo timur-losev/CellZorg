@@ -467,6 +467,19 @@ pub struct IndexWriter {
     commits: Vec<KeptCommit>,
     unsynced: HashSet<String>,
     views: Vec<Weak<View>>,
+    /// commits held while their files are read
+    held: Vec<Weak<HeldCommit>>,
+}
+
+/// A commit held while its files are read (an IndexCommit the deletion
+/// policy snapshotted): its files stay on disk until it is dropped, also
+/// once the policy no longer keeps the commit.
+#[derive(Debug)]
+pub struct HeldCommit {
+    /// its segments_N file
+    pub segments_file: String,
+    pub files: Vec<String>,
+    pub user_data: BTreeMap<String, String>,
 }
 
 /// An index commit the deletion policy keeps: its segments_N, the files it
@@ -564,6 +577,26 @@ pub fn write_commit_point(
     segments: &[CommitSegment],
     user_data: Vec<(String, String)>,
 ) -> Result<String, BoxErr> {
+    let name = publish_commit_point(dir, generation, version, counter, segments, user_data)?;
+    for e in std::fs::read_dir(dir)? {
+        let f = e?.file_name().to_string_lossy().into_owned();
+        if f.starts_with("segments_") && f != name {
+            let _ = std::fs::remove_file(dir.join(&f));
+        }
+    }
+    Ok(name)
+}
+
+/// pending_segments_N, fsync, rename: the commit point alone, the older
+/// ones left to the writer's file deleter.
+fn publish_commit_point(
+    dir: &Path,
+    generation: u64,
+    version: i64,
+    counter: u64,
+    segments: &[CommitSegment],
+    user_data: Vec<(String, String)>,
+) -> Result<String, BoxErr> {
     let commit_id = new_segment_id(0x5A);
     let (name, bytes) = build_segments_n(&CommitParams {
         commit_id: &commit_id,
@@ -581,12 +614,6 @@ pub fn write_commit_point(
     }
     std::fs::rename(&pending, dir.join(&name))?;
     fsync_dir(dir)?;
-    for e in std::fs::read_dir(dir)? {
-        let f = e?.file_name().to_string_lossy().into_owned();
-        if f.starts_with("segments_") && f != name {
-            let _ = std::fs::remove_file(dir.join(&f));
-        }
-    }
     Ok(name)
 }
 
@@ -656,6 +683,7 @@ impl IndexWriter {
                     commits: Vec::new(),
                     unsynced: HashSet::new(),
                     views: Vec::new(),
+                    held: Vec::new(),
                 };
                 w.delete_unreferenced_files();
                 w
@@ -793,6 +821,7 @@ impl IndexWriter {
             commits: Vec::new(),
             unsynced: HashSet::new(),
             views: Vec::new(),
+            held: Vec::new(),
         };
         let mut files = committed;
         files.insert(segments_file.to_string());
@@ -1443,7 +1472,7 @@ impl IndexWriter {
         let generation = self.next_write_generation.max(self.generation) + 1;
         let commit_segments: Vec<CommitSegment> = self.segments.iter().map(WriterSegment::commit_segment).collect();
         let user_map: BTreeMap<String, String> = user_data.iter().cloned().collect();
-        let name = write_commit_point(&self.dir, generation, self.version, self.counter, &commit_segments, user_data)?;
+        let name = publish_commit_point(&self.dir, generation, self.version, self.counter, &commit_segments, user_data)?;
         self.generation = generation;
         self.next_write_generation = generation;
         self.last_commit_change_count = self.change_count;
@@ -1463,6 +1492,19 @@ impl IndexWriter {
     /// first (what IndexDeletionPolicy.onCommit is shown).
     pub fn commit_user_data(&self) -> Vec<&BTreeMap<String, String>> {
         self.commits.iter().map(|c| &c.user_data).collect()
+    }
+
+    /// Hold the oldest commit the deletion policy keeps (the safe commit
+    /// once the policy deleted those before it): CombinedDeletionPolicy
+    /// .acquireIndexCommit(true).
+    pub fn hold_oldest_commit(&mut self) -> Option<Arc<HeldCommit>> {
+        let c = self.commits.first()?;
+        let mut files: Vec<String> = c.files.iter().cloned().collect();
+        files.sort();
+        let segments_file = files.iter().find(|f| f.starts_with("segments_"))?.clone();
+        let held = Arc::new(HeldCommit { segments_file, files, user_data: c.user_data.clone() });
+        self.held.push(Arc::downgrade(&held));
+        Some(held)
     }
 
     /// IndexCommit.delete for the commits before `kept` (the policy's
@@ -1963,6 +2005,13 @@ impl IndexWriter {
         self.views.retain(|w| match w.upgrade() {
             Some(v) => {
                 keep.extend(v.files.iter().cloned());
+                true
+            }
+            None => false,
+        });
+        self.held.retain(|w| match w.upgrade() {
+            Some(c) => {
+                keep.extend(c.files.iter().cloned());
                 true
             }
             None => false,
