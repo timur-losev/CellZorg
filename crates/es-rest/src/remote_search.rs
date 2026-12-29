@@ -143,8 +143,49 @@ pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::Search
     if request.source.as_ref().is_some_and(|s| s.suggest.is_some()) {
         return Err(not_supported("the [suggest] section of a search source"));
     }
-    let response = execute(node, request, Slots::default())?;
-    response_of(node, &response.body, request.local_cluster_alias.as_deref(), false)
+    let explanations = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failures = Arc::new(std::sync::Mutex::new(None));
+    let slots = Slots { explanations: Some(explanations.clone()), failures: Some(failures.clone()), ..Slots::default() };
+    let response = execute(node, request, slots)?;
+    let alias = request.local_cluster_alias.as_deref();
+    let mut response = response_of(node, &response.body, alias, false)?;
+    // ExplainPhase: each explained hit's explanation, as the search made it
+    for (place, e) in std::mem::take(&mut *explanations.lock().unwrap()) {
+        let Some(hit) = response.hits.hits.get_mut(place) else {
+            return Err(EsException::internal(format!("an explanation for hit {place} of {}", response.hits.hits.len())));
+        };
+        hit.explanation = Some(wire_explanation(&e));
+    }
+    // the shard failures as the search raised them: each one (the response
+    // printed them grouped) with its exception's own class and fields
+    if let Some(list) = failures.lock().unwrap().take() {
+        response.shard_failures = list.into_iter().map(|(shard, index, e)| shard_failure(node, shard, &index, e, alias)).collect();
+    }
+    Ok(response)
+}
+
+/// A shard's failure as ShardSearchFailure holds it: its shard (on this
+/// node, none when the shard has no active copy), the cause's message and
+/// status, and the cause
+fn shard_failure(node: &Node, shard: u32, index: &str, e: EsException, alias: Option<&str>) -> search::ShardFailure {
+    wire_shard_failure(&node.local.id, index_uuid(node, index), shard, index, e, alias)
+}
+
+fn wire_shard_failure(node_id: &str, uuid: String, shard: u32, index: &str, mut e: EsException, alias: Option<&str>) -> search::ShardFailure {
+    qualify(&mut e, alias);
+    let node_id = (e.error_type != "no_shard_available_action_exception").then(|| node_id.to_string());
+    search::ShardFailure {
+        shard: Some(search::ShardTarget {
+            node_id,
+            index: index.to_string(),
+            index_uuid: uuid,
+            shard: shard as i32,
+            cluster_alias: alias.map(str::to_string),
+        }),
+        reason: e.reason.clone(),
+        status: es_index::errors::status_name(e.status).to_string(),
+        cause: from_es_exception(&e),
+    }
 }
 
 /// The search of one shard a node that joined this one asks for in its
@@ -182,6 +223,7 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
         groups: Some(groups.clone()),
         rescored: Some(rescored.clone()),
         suggest: Some(suggest.clone()),
+        failures: None,
     };
     let response = execute(node, request, slots)?;
     let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
@@ -234,6 +276,7 @@ struct Slots {
     groups: Option<Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     rescored: Option<Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>>,
     suggest: Option<Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
+    failures: Option<Arc<std::sync::Mutex<Option<Vec<(u32, String, EsException)>>>>>,
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -295,6 +338,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_groups = slots.groups;
     params.wire_rescored = slots.rescored;
     params.wire_suggest = slots.suggest;
+    params.wire_failures = slots.failures;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -1818,9 +1862,9 @@ fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<
                 }
                 other => return Err(internal(format!("matched_queries of {other}"))),
             },
-            // a joined node's shard search takes each explanation as the
-            // search made it (run_shard), not as it printed it
-            "_explanation" if sorted => {}
+            // each explanation goes as the search made it (run, run_shard),
+            // not as it printed it
+            "_explanation" => {}
             // the metadata fields: `_ignored` as its values, the others as
             // their one value
             meta if meta.starts_with('_') && !matches!(meta, "_explanation" | "_nested" | "_rank") => {
@@ -1946,6 +1990,24 @@ fn response_of(node: &Node, body: &str, alias: Option<&str>, sorted: bool) -> Re
 mod tests {
     // Method: original.
     use super::*;
+
+    #[test]
+    fn a_shard_failure_keeps_its_exception_class_status_and_shard() {
+        let mut e = EsException::new("query_shard_exception", "failed to create query: bad", 400);
+        e.metadata.push(("index".into(), vec!["zz-g".into()]));
+        let f = wire_shard_failure("n1", "u1".into(), 2, "zz-g", e, Some("cz"));
+        let target = f.shard.as_ref().unwrap();
+        assert_eq!((target.node_id.as_deref(), target.shard, target.cluster_alias.as_deref()), (Some("n1"), 2, Some("cz")));
+        assert_eq!((f.status.as_str(), f.reason.as_str()), ("BAD_REQUEST", "failed to create query: bad"));
+        // the exception names the index as the coordinator knows it
+        let es_transport::exception::Kind::Es(es_transport::exception::EsKind::Named { metadata, .. }) = &f.cause.kind else {
+            panic!("{:?}", f.cause.kind)
+        };
+        assert_eq!(metadata, &vec![("es.index".to_string(), vec!["cz:zz-g".to_string()])]);
+        // a shard without an active copy fails on no node
+        let e = EsException::new("no_shard_available_action_exception", "no copy", 503);
+        assert_eq!(wire_shard_failure("n1", "u1".into(), 0, "zz-g", e, None).shard.unwrap().node_id, None);
+    }
 
     #[test]
     fn queries_print_as_their_builders_do() {

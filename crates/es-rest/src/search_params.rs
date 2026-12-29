@@ -166,6 +166,10 @@ pub struct SearchParams {
     /// the query phase of a node that joined this one: the shard's
     /// suggestions, unreduced
     pub(crate) wire_suggest: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
+    /// the shard failures of the response, each with its shard and index,
+    /// as the search raised them (not grouped), for a remote cluster's
+    /// search of this node
+    pub(crate) wire_failures: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<(u32, String, EsException)>>>>>,
     /// a collapsed search's groups, for the query phase of a joined node
     pub(crate) wire_groups: Option<std::sync::Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     /// the query phase of a node that joined this one, searching one shard:

@@ -3461,12 +3461,17 @@ impl Node {
                 n = total_shards,
                 s = if is_search { skipped } else { 0 }
             ),
-            failed => format!(
-                r#""_shards":{{"total":{total_shards},"successful":{},"skipped":{},"failed":{failed},"failures":[{}]}}"#,
-                total_shards - failed,
-                if is_search { skipped } else { 0 },
-                shard_failures_json(&self.local.id, strip(&query_failures))
-            ),
+            failed => {
+                if let Some(slot) = &outer_params.wire_failures {
+                    *slot.lock().unwrap() = Some(strip(&query_failures));
+                }
+                format!(
+                    r#""_shards":{{"total":{total_shards},"successful":{},"skipped":{},"failed":{failed},"failures":[{}]}}"#,
+                    total_shards - failed,
+                    if is_search { skipped } else { 0 },
+                    shard_failures_json(&self.local.id, strip(&query_failures))
+                )
+            }
         };
         // TopDocsStats: the shard counts add up; a shard terminated early
         // makes the search terminated early
@@ -3835,6 +3840,9 @@ impl Node {
             let dropped_in_window = window.iter().take(window_len).filter(|w| failed_shards.contains(&w.shard)).count();
             hit_json = hit_json.into_iter().zip(window.iter()).filter(|(_, w)| !failed_shards.contains(&w.shard)).map(|(h, _)| h).collect();
             window_len -= dropped_in_window;
+            if let Some(slot) = &outer_params.wire_failures {
+                *slot.lock().unwrap() = Some(failures.clone());
+            }
             shards_json = format!(
                 r#""_shards":{{"total":{total_shards},"successful":{},"skipped":{},"failed":{failed},"failures":[{}]}}"#,
                 total_shards - failed,
