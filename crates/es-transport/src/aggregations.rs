@@ -26,7 +26,10 @@
 //   bucket/range/{AbstractRangeBuilder,RangeAggregationBuilder,DateRangeAggregationBuilder,
 //     RangeAggregator}.java (Range)
 //     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
-//     bucket/global/GlobalAggregationBuilder.java
+//     bucket/global/GlobalAggregationBuilder.java,
+//     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder,InternalNested,
+//     InternalReverseNested}.java, bucket/sampler/{SamplerAggregationBuilder,
+//     DiversifiedAggregationBuilder,InternalSampler,UnmappedSampler}.java
 //   InternalAggregation.java (writeTo, writeSize), InternalAggregations.java
 //   bucket/terms/{InternalTerms,InternalMappedTerms,StringTerms,LongTerms,DoubleTerms,
 //     UnmappedTerms}.java
@@ -247,6 +250,15 @@ pub enum BuilderKind {
     /// execution hint (a TDigestExecutionHint id)
     Mad { source: ValuesSource, compression: f64, hint: Option<i32> },
     TopHits(Box<TopHitsBuilder>),
+    /// nested: its path
+    Nested(String),
+    /// reverse_nested: its path, none for the root documents
+    ReverseNested(Option<String>),
+    /// sampler: its shard size
+    Sampler(i32),
+    /// diversified_sampler: its values source, shard size, docs per value
+    /// and execution hint
+    Diversified { source: ValuesSource, shard_size: i32, max_docs_per_value: i32, execution_hint: Option<String> },
 }
 
 /// TopHitsAggregationBuilder: what the aggregation's sub-search fetches
@@ -422,7 +434,11 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 15] = [
+const BUILDER_TYPES: [&str; 19] = [
+    "nested",
+    "reverse_nested",
+    "sampler",
+    "diversified_sampler",
     "terms",
     "extended_stats",
     "histogram",
@@ -458,6 +474,10 @@ impl BuilderKind {
             BuilderKind::Percentiles(p) => p.type_name(),
             BuilderKind::Mad { .. } => "median_absolute_deviation",
             BuilderKind::TopHits(_) => "top_hits",
+            BuilderKind::Nested(_) => "nested",
+            BuilderKind::ReverseNested(_) => "reverse_nested",
+            BuilderKind::Sampler(_) => "sampler",
+            BuilderKind::Diversified { .. } => "diversified_sampler",
         }
     }
 }
@@ -543,6 +563,15 @@ impl AggregationBuilder {
                 BuilderKind::Mad { source, compression: input.read_double()?, hint: input.read_optional_vint()? }
             }
             (None, "top_hits") => BuilderKind::TopHits(Box::new(TopHitsBuilder::read(input, version)?)),
+            (None, "nested") => BuilderKind::Nested(input.read_string()?),
+            (None, "reverse_nested") => BuilderKind::ReverseNested(input.read_optional_string()?),
+            (None, "sampler") => BuilderKind::Sampler(input.read_vint()?),
+            (None, "diversified_sampler") => {
+                let source = ValuesSource::read(input, false, "diversified_sampler")?;
+                let shard_size = input.read_vint()?;
+                let max_docs_per_value = input.read_vint()?;
+                BuilderKind::Diversified { source, shard_size, max_docs_per_value, execution_hint: input.read_optional_string()? }
+            }
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -582,6 +611,15 @@ impl AggregationBuilder {
                 out.write_optional_vint(*hint);
             }
             BuilderKind::TopHits(t) => t.write(out, version),
+            BuilderKind::Nested(path) => out.write_string(path),
+            BuilderKind::ReverseNested(path) => out.write_optional_string(path.as_deref()),
+            BuilderKind::Sampler(shard_size) => out.write_vint(*shard_size),
+            BuilderKind::Diversified { source, shard_size, max_docs_per_value, execution_hint } => {
+                source.write(out, false);
+                out.write_vint(*shard_size);
+                out.write_vint(*max_docs_per_value);
+                out.write_optional_string(execution_hint.as_deref());
+            }
         }
     }
 }
@@ -1344,6 +1382,12 @@ pub enum SingleKind {
     Filter,
     Missing,
     Global,
+    Nested,
+    ReverseNested,
+    /// InternalSampler (a sampler's or a mapped diversified sampler's)
+    Sampler,
+    /// UnmappedSampler: a diversified sampler over an unmapped field
+    UnmappedSampler,
 }
 
 impl SingleKind {
@@ -1352,6 +1396,10 @@ impl SingleKind {
             SingleKind::Filter => "filter",
             SingleKind::Missing => "missing",
             SingleKind::Global => "global",
+            SingleKind::Nested => "nested",
+            SingleKind::ReverseNested => "reverse_nested",
+            SingleKind::Sampler => "mapped_sampler",
+            SingleKind::UnmappedSampler => "unmapped_sampler",
         }
     }
 }

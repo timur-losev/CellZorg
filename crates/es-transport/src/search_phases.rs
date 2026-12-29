@@ -1294,6 +1294,36 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_nested_and_sampler_aggregations() {
+        use crate::aggregations::BuilderKind;
+        let tree = |golden: &[u8]| {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            source.aggregations.unwrap()
+        };
+        // "c":{"nested":{"path":"comments"},"aggs":{"a":{"terms":{"field":"comments.author"},
+        // "aggs":{"r":{"reverse_nested":{},"aggs":{"t":{"terms":{"field":"tag"}}}}}}}}
+        let t = tree(include_bytes!("../testdata/node_query_request_aggs_nested.bin"));
+        let c = &t.aggs[0];
+        assert_eq!((c.name.as_str(), &c.kind), ("c", &BuilderKind::Nested("comments".into())));
+        let r = &c.subs.aggs[0].subs.aggs[0];
+        assert_eq!((r.name.as_str(), &r.kind, r.subs.aggs.len()), ("r", &BuilderKind::ReverseNested(None), 1));
+        // "d":{"diversified_sampler":{"field":"tag","shard_size":3,"max_docs_per_value":1},
+        // "aggs":{"t":{"terms":{"field":"tag"}},"x":{"max":{"field":"n"}}}}
+        let t = tree(include_bytes!("../testdata/node_query_request_aggs_diversified.bin"));
+        let d = &t.aggs[0];
+        let BuilderKind::Diversified { source, shard_size, max_docs_per_value, execution_hint } = &d.kind else {
+            panic!("{:?}", d.kind)
+        };
+        assert_eq!((source.field.as_deref(), *shard_size, *max_docs_per_value, execution_hint.as_deref()), (Some("tag"), 3, 1, None));
+        assert_eq!(d.subs.aggs.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["t", "x"]);
+    }
+
+    #[test]
     fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
         // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
         let session = || "COik_IMxQniazXYVnsvPzA".to_string();

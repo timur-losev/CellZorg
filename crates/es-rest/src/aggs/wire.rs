@@ -185,6 +185,26 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         (BuilderKind::Filter(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Filter, *doc_count, aggs, empty)?,
         (BuilderKind::Missing(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Missing, *doc_count, aggs, empty)?,
         (BuilderKind::Global, ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Global, *doc_count, aggs, empty)?,
+        (BuilderKind::Nested(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Nested, *doc_count, aggs, empty)?,
+        (BuilderKind::ReverseNested(_), ShardAgg::Single { doc_count, aggs }) => {
+            single(b, SingleKind::ReverseNested, *doc_count, aggs, empty)?
+        }
+        (BuilderKind::Sampler(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Sampler, *doc_count, aggs, empty)?,
+        (BuilderKind::Diversified { .. }, ShardAgg::Single { doc_count, aggs }) => {
+            // DiversifiedAggregatorFactory.createUnmapped: an UnmappedSampler,
+            // without sub-aggregations; the shard result here holds none
+            // either, so a diversified sampler without sub-aggregations
+            // cannot tell an unmapped field from a mapped one on a shard
+            // without documents
+            if b.subs.aggs.is_empty() {
+                return Err(not_supported(&format!("the diversified_sampler [{}] without sub-aggregations", b.name)));
+            }
+            if aggs.is_empty() {
+                InternalBody::Single { kind: SingleKind::UnmappedSampler, doc_count: *doc_count as i64, aggs: Vec::new() }
+            } else {
+                single(b, SingleKind::Sampler, *doc_count, aggs, empty)?
+            }
+        }
         (BuilderKind::Filters(f), ShardAgg::Filters(list)) => {
             // FiltersAggregator.buildAggregations: the filters' buckets in
             // order, then the other bucket's

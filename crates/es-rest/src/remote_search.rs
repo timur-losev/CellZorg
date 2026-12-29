@@ -944,6 +944,36 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             BuilderKind::Global => {
                 body.insert("global".into(), Value::Object(Map::new()));
             }
+            // NestedAggregationBuilder and ReverseNestedAggregationBuilder
+            // doXContentBody: the path, a reverse_nested's when it has one
+            BuilderKind::Nested(path) => {
+                let mut o = Map::new();
+                o.insert("path".into(), Value::String(path.clone()));
+                body.insert("nested".into(), Value::Object(o));
+            }
+            BuilderKind::ReverseNested(path) => {
+                let mut o = Map::new();
+                if let Some(path) = path {
+                    o.insert("path".into(), Value::String(path.clone()));
+                }
+                body.insert("reverse_nested".into(), Value::Object(o));
+            }
+            // SamplerAggregationBuilder and DiversifiedAggregationBuilder
+            // doXContentBody
+            BuilderKind::Sampler(shard_size) => {
+                let mut o = Map::new();
+                o.insert("shard_size".into(), Value::from(*shard_size));
+                body.insert("sampler".into(), Value::Object(o));
+            }
+            BuilderKind::Diversified { source, shard_size, max_docs_per_value, execution_hint } => {
+                let mut o = values_source_json(source, "diversified_sampler")?;
+                o.insert("shard_size".into(), Value::from(*shard_size));
+                o.insert("max_docs_per_value".into(), Value::from(*max_docs_per_value));
+                if let Some(hint) = execution_hint {
+                    o.insert("execution_hint".into(), Value::String(hint.clone()));
+                }
+                body.insert("diversified_sampler".into(), Value::Object(o));
+            }
             BuilderKind::Range(r) => {
                 body.insert(r.type_name().into(), range_json(r)?);
             }
