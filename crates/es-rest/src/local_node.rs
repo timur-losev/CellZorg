@@ -184,6 +184,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::coordination::JOIN_ACTION_NAME, join_handler),
             (es_transport::coordination::LEADER_CHECK_ACTION_NAME, leader_check_handler),
             (es_transport::cluster_health::ACTION_NAME, crate::health::transport_handler(node.clone())),
+            (es_transport::create_index::ACTION_NAME, crate::master_actions::create_index_handler(node.clone())),
         ],
     }
 }
