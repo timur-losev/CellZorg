@@ -15,6 +15,11 @@
 //     (masterOperation; the origin exempting system indices)
 //   action/admin/indices/settings/put/TransportUpdateSettingsAction.java
 //     (masterOperation; the origin exempting system indices)
+//   action/admin/indices/alias/TransportIndicesAliasesAction.java
+//     (masterOperation; the origin exempting system indices)
+//   action/admin/indices/open/TransportOpenIndexAction.java and
+//   action/admin/indices/close/TransportCloseIndexAction.java (doExecute,
+//     masterOperation)
 //   libs/core/src/main/java/org/elasticsearch/core/TimeValue.java
 //     (getStringRep; under libs/, not server/)
 //
@@ -34,7 +39,9 @@ use es_index::rollover::TimeValue;
 use es_transport::create_index::CreateIndexRequest;
 use es_transport::delete_index::DeleteIndexRequest;
 use es_transport::exception::{from_es_exception, WireException};
+use es_transport::indices_aliases::{ActionResult, IndicesAliasesRequest};
 use es_transport::master_node::write_acknowledged;
+use es_transport::open_close::OpenCloseRequest;
 use es_transport::put_mapping::{PutMappingRequest, XCONTENT_TYPES};
 use es_transport::update_settings::UpdateSettingsRequest;
 use es_transport::server::RequestHandler;
@@ -252,6 +259,68 @@ fn update_settings(node: &Node, r: &UpdateSettingsRequest) -> Result<Vec<u8>, Es
     let update = SettingsUpdate { settings, preserve_existing: r.preserve_existing, reopen: r.reopen };
     let acknowledged = crate::put_settings::execute_put_settings(node, &r.indices, options, update, Some(millis(&r.ack_timeout)))?;
     Ok(acknowledged_response(acknowledged))
+}
+
+/// TransportIndicesAliasesAction on the elected master
+pub fn indices_aliases_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], _version| {
+        let request = IndicesAliasesRequest::read(body).map_err(|e| WireException::illegal_state(e.0))?;
+        indices_aliases(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn indices_aliases(node: &Node, r: &IndicesAliasesRequest) -> Result<Vec<u8>, EsException> {
+    refuse_origin(r.origin.as_deref().unwrap_or(""))?;
+    let (acknowledged, results) = crate::aliases::run_wire_alias_actions(node, &r.actions, Some(millis(&r.ack_timeout)))?;
+    let results: Vec<ActionResult<'_>> = results
+        .into_iter()
+        .zip(&r.actions)
+        .map(|((indices, error), action)| ActionResult { indices, action, error: error.as_ref().map(from_es_exception) })
+        .collect();
+    let mut out = StreamOut::new();
+    es_transport::indices_aliases::write_response(&mut out, acknowledged, &results);
+    Ok(out.into_bytes())
+}
+
+/// ActiveShardCount on the wire: -2 the default
+fn active_shard_count(wire: i32) -> Option<i32> {
+    (wire != -2).then_some(wire)
+}
+
+/// TransportOpenIndexAction on the elected master
+pub fn open_index_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = OpenCloseRequest::read(body, version).map_err(|e| WireException::illegal_state(e.0))?;
+        open_index(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn open_index(node: &Node, r: &OpenCloseRequest) -> Result<Vec<u8>, EsException> {
+    let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
+    let wait_for = active_shard_count(r.wait_for_active_shards);
+    let (acknowledged, met) =
+        crate::close_open::execute_open_index(node, &r.indices, options, wait_for, Some(millis(&r.ack_timeout)))?;
+    let mut out = StreamOut::new();
+    es_transport::open_close::write_open_response(&mut out, acknowledged, met);
+    Ok(out.into_bytes())
+}
+
+/// TransportCloseIndexAction on the elected master
+pub fn close_index_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = OpenCloseRequest::read(body, version).map_err(|e| WireException::illegal_state(e.0))?;
+        close_index(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn close_index(node: &Node, r: &OpenCloseRequest) -> Result<Vec<u8>, EsException> {
+    let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
+    let wait_for = active_shard_count(r.wait_for_active_shards);
+    let (met, closed) =
+        crate::close_open::execute_close_index(node, &r.indices, options, wait_for, Some(millis(&r.ack_timeout)))?;
+    let mut out = StreamOut::new();
+    es_transport::open_close::write_close_response(&mut out, true, met, &closed);
+    Ok(out.into_bytes())
 }
 
 #[cfg(test)]

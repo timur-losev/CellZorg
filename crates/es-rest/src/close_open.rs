@@ -93,16 +93,34 @@ pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         None => None,
     };
     req.finish_prepare()?;
+    let (met, closed) = execute_close_index(node, &expressions, options, wait_for, ack_timeout)?;
+    let members: Vec<String> = closed.iter().map(|(name, _)| format!(r#"{}:{{"closed":true}}"#, string(name))).collect();
+    Ok(Response::json(
+        200,
+        format!(r#"{{"acknowledged":true,"shards_acknowledged":{met},"indices":{{{}}}}}"#, members.join(",")),
+    ))
+}
+
+/// TransportCloseIndexAction from TransportAction.execute's validation
+/// on: always acknowledged; whether the shards acknowledged, and the
+/// closed indices (name, uuid), none for CloseIndexResponse.EMPTY
+pub(crate) fn execute_close_index(
+    node: &Node,
+    expressions: &[String],
+    options: IndicesOptions,
+    wait_for: Option<i32>,
+    ack_timeout: Option<i64>,
+) -> Result<(bool, Vec<(String, String)>), EsException> {
     if expressions.is_empty() {
         return Err(EsException::validation(&["index is missing".to_string()]));
     }
-    fail_destructive(node.destructive_requires_name(), &expressions)?;
+    fail_destructive(node.destructive_requires_name(), expressions)?;
     let project = Project::from_node(node)?;
-    let names = concrete_index_names(&project, options, false, &expressions)?;
+    let names = concrete_index_names(&project, options, false, expressions)?;
     // TransportCloseIndexAction.checkBlock
     project.check_blocks(BlockLevel::MetadataWrite, &names)?;
     if names.is_empty() {
-        return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":false,"indices":{}}"#.into()));
+        return Ok((false, Vec::new()));
     }
     // the indices this request closes are the ones waited for
     let closing: Vec<String> = names.iter().filter(|n| project.indices.get(*n).is_some_and(|m| m.open)).cloned().collect();
@@ -110,17 +128,12 @@ pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     let closed = node.indices_service()?.close_indices(&names)?;
     if closed.is_empty() {
         // CloseIndexResponse.EMPTY
-        return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":false,"indices":{}}"#.into()));
+        return Ok((false, closed));
     }
     // acknowledged: no shard failed its verification; the closed copies
     // are reassigned in the closed state, so they are initializing when
     // the observer first looks
-    let met = shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout);
-    let members: Vec<String> = closed.iter().map(|(name, _)| format!(r#"{}:{{"closed":true}}"#, string(name))).collect();
-    Ok(Response::json(
-        200,
-        format!(r#"{{"acknowledged":true,"shards_acknowledged":{met},"indices":{{{}}}}}"#, members.join(",")),
-    ))
+    Ok((shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout), closed))
 }
 
 /// RestOpenIndexAction + TransportOpenIndexAction.
@@ -134,16 +147,29 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
         None => None,
     };
     req.finish_prepare()?;
+    let (acknowledged, met) = execute_open_index(node, &expressions, options, wait_for, ack_timeout)?;
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{met}}}"#)))
+}
+
+/// TransportOpenIndexAction from TransportAction.execute's validation
+/// on: whether the opening and the shards were acknowledged
+pub(crate) fn execute_open_index(
+    node: &Node,
+    expressions: &[String],
+    options: IndicesOptions,
+    wait_for: Option<i32>,
+    ack_timeout: Option<i64>,
+) -> Result<(bool, bool), EsException> {
     if expressions.is_empty() {
         return Err(EsException::validation(&["index is missing".to_string()]));
     }
-    fail_destructive(node.destructive_requires_name(), &expressions)?;
+    fail_destructive(node.destructive_requires_name(), expressions)?;
     let project = Project::from_node(node)?;
-    let names = concrete_index_names(&project, options, true, &expressions)?;
+    let names = concrete_index_names(&project, options, true, expressions)?;
     // TransportOpenIndexAction.checkBlock
     project.check_blocks(BlockLevel::MetadataWrite, &names)?;
     if names.is_empty() {
-        return Ok(Response::json(200, r#"{"acknowledged":true,"shards_acknowledged":true}"#.into()));
+        return Ok((true, true));
     }
     // every concrete index is waited for, open already or not; the copies
     // of the indices opened now are initializing when first looked at
@@ -155,5 +181,5 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
     // a primary whose recovery failed never becomes active
     let reachable = reachable && names.iter().all(|n| indices.get(n).is_none_or(|s| !s.has_unassigned_primary()));
     let met = acknowledged && shards_acknowledged(wait_for == Some(0), reachable, opened, ack_timeout);
-    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{met}}}"#)))
+    Ok((acknowledged, met))
 }

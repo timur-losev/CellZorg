@@ -1028,6 +1028,77 @@ struct ActionResult {
 /// TransportIndicesAliasesAction.masterOperation +
 /// MetadataIndexAliasesService, then the response.
 fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: Option<i64>) -> Result<Response, EsException> {
+    let (acknowledged, results) = run_alias_actions(node, actions, ack_timeout)?;
+    let errors = results.iter().any(|r| r.error.is_some());
+    let mut body = format!(r#"{{"acknowledged":{acknowledged},"errors":{errors}"#);
+    if errors {
+        let rendered: Vec<String> = results
+            .iter()
+            .map(|r| {
+                let mut indices = r.indices.clone();
+                indices.sort();
+                let mut s = format!(
+                    r#"{{"action":{{"type":{},"indices":[{}],"aliases":[{}]}},"status":{}"#,
+                    string(r.action.kind.field_name()),
+                    indices.iter().map(|i| string(i)).collect::<Vec<_>>().join(","),
+                    r.action.original_aliases.iter().map(|a| string(a)).collect::<Vec<_>>().join(","),
+                    r.error.as_ref().map_or(200, |e| e.status)
+                );
+                if let Some(e) = &r.error {
+                    s.push_str(&format!(r#","error":{{{}}}"#, crate::rest::exception_fields(e, false)));
+                }
+                s.push('}');
+                s
+            })
+            .collect();
+        body.push_str(&format!(r#","action_results":[{}]"#, rendered.join(",")));
+    }
+    body.push('}');
+    Ok(Response::json(200, body))
+}
+
+/// The alias actions a joined node forwards, run as the elected master
+/// runs them (TransportAction.execute: validate, then masterOperation):
+/// whether they were acknowledged, and for each action, in order, the
+/// indices it resolved to and its error
+pub(crate) fn run_wire_alias_actions(
+    node: &Node,
+    wire: &[es_transport::indices_aliases::AliasAction],
+    ack_timeout: Option<i64>,
+) -> Result<(bool, Vec<(Vec<String>, Option<EsException>)>), EsException> {
+    if wire.is_empty() {
+        return Err(EsException::validation(&["Must specify at least one alias action".to_string()]));
+    }
+    let actions = wire
+        .iter()
+        .map(|w| AliasActions {
+            kind: match w.kind {
+                0 => ActionType::Add,
+                1 => ActionType::Remove,
+                _ => ActionType::RemoveIndex,
+            },
+            indices: Some(w.indices.clone()),
+            aliases: w.aliases.clone(),
+            original_aliases: w.original_aliases.clone(),
+            filter: w.filter.clone(),
+            routing: w.routing.clone(),
+            index_routing: w.index_routing.clone(),
+            search_routing: w.search_routing.clone(),
+            write_index: w.write_index,
+            is_hidden: w.is_hidden,
+            must_exist: w.must_exist,
+        })
+        .collect();
+    let (acknowledged, results) = run_alias_actions(node, actions, ack_timeout)?;
+    // one result per action, in the actions' order
+    debug_assert_eq!(results.len(), wire.len());
+    Ok((acknowledged, results.into_iter().map(|r| (r.indices, r.error)).collect()))
+}
+
+/// TransportIndicesAliasesAction.masterOperation +
+/// MetadataIndexAliasesService: whether the update was acknowledged, and
+/// one result per action, in order
+fn run_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: Option<i64>) -> Result<(bool, Vec<ActionResult>), EsException> {
     let project = Project::from_node(node)?;
     // TransportIndicesAliasesAction.checkBlock: the actions' index
     // expressions as given (a wildcard names no blocked index)
@@ -1171,33 +1242,7 @@ fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: O
     let indices = node.indices_service()?;
     let started = std::time::Instant::now();
     let published = indices.update_aliases(&final_actions, &validate_alias_filter)?;
-    let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
-    let errors = results.iter().any(|r| r.error.is_some());
-    let mut body = format!(r#"{{"acknowledged":{acknowledged},"errors":{errors}"#);
-    if errors {
-        let rendered: Vec<String> = results
-            .iter()
-            .map(|r| {
-                let mut indices = r.indices.clone();
-                indices.sort();
-                let mut s = format!(
-                    r#"{{"action":{{"type":{},"indices":[{}],"aliases":[{}]}},"status":{}"#,
-                    string(r.action.kind.field_name()),
-                    indices.iter().map(|i| string(i)).collect::<Vec<_>>().join(","),
-                    r.action.original_aliases.iter().map(|a| string(a)).collect::<Vec<_>>().join(","),
-                    r.error.as_ref().map_or(200, |e| e.status)
-                );
-                if let Some(e) = &r.error {
-                    s.push_str(&format!(r#","error":{{{}}}"#, crate::rest::exception_fields(e, false)));
-                }
-                s.push('}');
-                s
-            })
-            .collect();
-        body.push_str(&format!(r#","action_results":[{}]"#, rendered.join(",")));
-    }
-    body.push('}');
-    Ok(Response::json(200, body))
+    Ok((crate::ack::acknowledged(ack_timeout, published, started.elapsed()), results))
 }
 
 // -------------------------------------------------------------- handlers

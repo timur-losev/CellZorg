@@ -188,6 +188,9 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::delete_index::ACTION_NAME, crate::master_actions::delete_index_handler(node.clone())),
             (es_transport::put_mapping::ACTION_NAME, crate::master_actions::put_mapping_handler(node.clone())),
             (es_transport::update_settings::ACTION_NAME, crate::master_actions::update_settings_handler(node.clone())),
+            (es_transport::indices_aliases::ACTION_NAME, crate::master_actions::indices_aliases_handler(node.clone())),
+            (es_transport::open_close::OPEN_ACTION_NAME, crate::master_actions::open_index_handler(node.clone())),
+            (es_transport::open_close::CLOSE_ACTION_NAME, crate::master_actions::close_index_handler(node.clone())),
         ],
     }
 }
