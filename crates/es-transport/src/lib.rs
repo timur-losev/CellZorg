@@ -38,6 +38,7 @@ pub mod node_stats_answer;
 pub mod open_close;
 pub mod put_mapping;
 pub mod remote;
+pub mod recovery;
 pub mod remote_cluster_stats;
 pub mod replication;
 pub mod routing_table;
