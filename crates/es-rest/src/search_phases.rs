@@ -99,6 +99,8 @@ struct PhaseContext {
     docs: Vec<i32>,
     /// the hits keep their scores in the fetch (FetchContext.fetchScores)
     fetch_scores: bool,
+    /// each rescorer's rescored documents, as the query result named them
+    rescored: Vec<(i32, Vec<i32>)>,
     last_access: Instant,
     keep_alive_ms: i64,
 }
@@ -156,6 +158,8 @@ struct ShardOutcome {
     groups: Option<crate::collapse::WireGroups>,
     /// each rescorer's rescored documents (RescoreDocIds)
     rescored: Vec<(i32, Vec<i32>)>,
+    /// the shard's suggestions
+    suggest: Option<Vec<es_transport::search::TermSuggestionResult>>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo
@@ -180,6 +184,11 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     };
     // getTopDocsSize: what each shard collects and the node keeps
     let top_n = from + size;
+    // SearchSourceBuilder.isSuggestOnly (a query is the source's one sub
+    // search; no knn or other sub searches reach here): the query phase
+    // only suggests, leaving the result's from and size 0 and its EWMA and
+    // queue size unset (-1)
+    let suggest_only = source.is_some_and(|s| s.suggest.is_some() && s.aggregations.is_none() && s.query.is_none());
     // QueryPhaseResultConsumer.hasTopDocs: a search that wants hits
     let has_top_docs = source.is_none() || size != 0;
     let indices = node.indices.as_ref().ok_or_else(|| EsException::internal("a managed index without the indices service"))?;
@@ -351,21 +360,33 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                         Some(g) => g.by_request_sort && track_scores,
                         None => sort.is_some() && track_scores,
                     };
-                    map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, docs: o.docs, fetch_scores, last_access: Instant::now(), keep_alive_ms });
+                    map.insert(
+                        (session_id.clone(), id),
+                        PhaseContext {
+                            hits: o.hits,
+                            docs: o.docs,
+                            fetch_scores,
+                            rescored: o.rescored.clone(),
+                            last_access: Instant::now(),
+                            keep_alive_ms,
+                        },
+                    );
                 }
                 results.push(Ok(ShardQueryResult {
                     context_id: (!cleared).then(|| ContextId { id, session_id: session_id.clone(), searcher_id: None }),
-                    from,
-                    size,
+                    from: if suggest_only { 0 } else { from },
+                    size: if suggest_only { 0 } else { size },
                     top_docs: kept_top_docs,
                     sort: shard_sort,
                     timed_out: o.timed_out,
                     terminated_early: o.terminated_early,
                     // the search thread pool's task execution EWMA and
                     // queue, which this node does not measure
-                    service_time_ewma: 0,
-                    node_queue_size: 0,
+                    service_time_ewma: if suggest_only { -1 } else { 0 },
+                    node_queue_size: if suggest_only { -1 } else { 0 },
                     rescore_doc_ids: o.rescored,
+                    suggest: o.suggest,
+                    empty_sort_formats: suggest_only,
                 }));
             }
         }
@@ -407,7 +428,7 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored } =
+    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest } =
         crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
@@ -441,6 +462,7 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
         aggs,
         groups,
         rescored,
+        suggest,
     })
 }
 
@@ -521,6 +543,26 @@ fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsExcep
     let Some(context) = context else {
         return Err(context_missing(&r.context_id));
     };
+    // the fetch's RescoreDocIds tell the shard which documents each rescorer
+    // rescored (ExplainPhase explains the rescore of those only); the
+    // context's hits already carry the explanations the query phase made
+    // with its own windows, so the request's sets must be those
+    let as_sets = |list: &[(i32, Vec<i32>)]| {
+        let mut sets: Vec<(i32, Vec<i32>)> = list
+            .iter()
+            .map(|(i, docs)| {
+                let mut docs = docs.clone();
+                docs.sort_unstable();
+                docs.dedup();
+                (*i, docs)
+            })
+            .collect();
+        sets.sort_unstable();
+        sets
+    };
+    if as_sets(&r.rescore_doc_ids) != as_sets(&context.rescored) {
+        return Err(not_supported("the fetch of documents rescored other than as the shard's query phase rescored them"));
+    }
     let mut hits = Vec::with_capacity(r.doc_ids.len());
     for &doc in &r.doc_ids {
         // the context keeps the shard's top hits only, where Elasticsearch's

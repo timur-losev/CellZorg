@@ -35,7 +35,8 @@
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
-//     search/collapse/CollapseBuilder.java, index/query/InnerHitBuilder.java (toXContent)
+//     search/collapse/CollapseBuilder.java, index/query/InnerHitBuilder.java (toXContent),
+//     search/suggest/{SuggestBuilder,SuggestionBuilder}.java, search/suggest/term/TermSuggestionBuilder.java
 //
 // The search a remote cluster's coordinator sends this node
 // (indices:data/read/search): the request read from the wire becomes the
@@ -116,6 +117,10 @@ pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::Search
     if request.source.as_ref().is_some_and(|s| s.collapse.is_some()) {
         return Err(not_supported("the [collapse] section of a search source"));
     }
+    // nor the suggestions
+    if request.source.as_ref().is_some_and(|s| s.suggest.is_some()) {
+        return Err(not_supported("the [suggest] section of a search source"));
+    }
     let response = execute(node, request, Slots::default())?;
     response_of(node, &response.body, request.local_cluster_alias.as_deref(), false)
 }
@@ -134,6 +139,8 @@ pub(crate) struct ShardRun {
     pub groups: Option<crate::collapse::WireGroups>,
     /// each rescorer's rescored documents (RescoreDocIds)
     pub rescored: Vec<(i32, Vec<i32>)>,
+    /// the shard's suggestions, unreduced, when the search suggests
+    pub suggest: Option<Vec<search::TermSuggestionResult>>,
 }
 
 pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun, EsException> {
@@ -143,6 +150,7 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
     let explanations = Arc::new(std::sync::Mutex::new(Vec::new()));
     let groups = Arc::new(std::sync::Mutex::new(None));
     let rescored = Arc::new(std::sync::Mutex::new(None));
+    let suggest = Arc::new(std::sync::Mutex::new(None));
     let slots = Slots {
         sort: Some(sort.clone()),
         can_match: None,
@@ -151,6 +159,7 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
         explanations: Some(explanations.clone()),
         groups: Some(groups.clone()),
         rescored: Some(rescored.clone()),
+        suggest: Some(suggest.clone()),
     };
     let response = execute(node, request, slots)?;
     let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
@@ -174,7 +183,13 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
         }
     }
     let rescored = rescored.lock().unwrap().take().unwrap_or_default();
-    Ok(ShardRun { response, sorted, aggs, docs, groups, rescored })
+    let suggest = match suggest.lock().unwrap().take() {
+        Some(list) if request.source.as_ref().is_some_and(|s| s.suggest.is_some()) => {
+            Some(crate::suggest::wire_suggestions(list).map_err(|what| not_supported(&what))?)
+        }
+        _ => None,
+    };
+    Ok(ShardRun { response, sorted, aggs, docs, groups, rescored, suggest })
 }
 
 /// Whether the search can match on the one shard it names (the can-match
@@ -196,6 +211,7 @@ struct Slots {
     explanations: Option<Arc<std::sync::Mutex<Vec<(usize, core_codec_lucene::explain::Explanation)>>>>,
     groups: Option<Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     rescored: Option<Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>>,
+    suggest: Option<Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -256,6 +272,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_explanations = slots.explanations;
     params.wire_groups = slots.groups;
     params.wire_rescored = slots.rescored;
+    params.wire_suggest = slots.suggest;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -456,6 +473,48 @@ fn inner_hit_json(h: &search::InnerHit) -> Result<Value, EsException> {
 }
 
 /// RescorerBuilder.toXContent: the window size when given, then the
+/// SuggestBuilder.toXContent: the global text, then each suggestion
+/// under its name, its suggester's options under the suggester's name
+fn suggest_json(s: &search::Suggest) -> Result<Value, EsException> {
+    let mut m = Map::new();
+    if let Some(t) = &s.global_text {
+        m.insert("text".into(), Value::from(t.as_str()));
+    }
+    for (name, b) in &s.suggestions {
+        let mut o = Map::new();
+        for (key, v) in [("text", &b.text), ("prefix", &b.prefix), ("regex", &b.regex)] {
+            if let Some(v) = v {
+                o.insert(key.into(), Value::from(v.as_str()));
+            }
+        }
+        let mut t = Map::new();
+        if let Some(a) = &b.analyzer {
+            t.insert("analyzer".into(), Value::from(a.as_str()));
+        }
+        t.insert("field".into(), Value::from(b.field.as_str()));
+        if let Some(size) = b.size {
+            t.insert("size".into(), Value::from(size));
+        }
+        if let Some(shard_size) = b.shard_size {
+            t.insert("shard_size".into(), Value::from(shard_size));
+        }
+        let term = &b.term;
+        t.insert("suggest_mode".into(), Value::from(search::SUGGEST_MODES[term.suggest_mode]));
+        t.insert("accuracy".into(), generic_json(&Generic::Float(term.accuracy))?);
+        t.insert("sort".into(), Value::from(search::SUGGEST_SORTS[term.sort]));
+        t.insert("string_distance".into(), Value::from(search::STRING_DISTANCES[term.string_distance]));
+        t.insert("max_edits".into(), Value::from(term.max_edits));
+        t.insert("max_inspections".into(), Value::from(term.max_inspections));
+        t.insert("max_term_freq".into(), generic_json(&Generic::Float(term.max_term_freq))?);
+        t.insert("prefix_length".into(), Value::from(term.prefix_length));
+        t.insert("min_word_length".into(), Value::from(term.min_word_length));
+        t.insert("min_doc_freq".into(), generic_json(&Generic::Float(term.min_doc_freq))?);
+        o.insert("term".into(), Value::Object(t));
+        m.insert(name.clone(), Value::Object(o));
+    }
+    Ok(Value::Object(m))
+}
+
 /// rescorer under its name
 fn rescorer_json(r: &search::Rescorer) -> Result<Value, EsException> {
     let mut m = Map::new();
@@ -703,6 +762,9 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     }
     if let Some(c) = &s.collapse {
         m.insert("collapse".into(), collapse_json(c)?);
+    }
+    if let Some(suggest) = &s.suggest {
+        m.insert("suggest".into(), suggest_json(suggest)?);
     }
     if let Some(rescorers) = &s.rescorers {
         m.insert("rescore".into(), Value::Array(rescorers.iter().map(rescorer_json).collect::<Result<_, _>>()?));
@@ -1455,6 +1517,11 @@ fn response_of(node: &Node, body: &str, alias: Option<&str>, sorted: bool) -> Re
         }
     }
     for k in top.keys() {
+        // a search of one shard (its hits' sort values left to the wire
+        // sort) takes its suggestions, unreduced, from its slot
+        if sorted && k == "suggest" {
+            continue;
+        }
         if !matches!(
             k.as_str(),
             "took" | "timed_out" | "terminated_early" | "num_reduce_phases" | "_shards" | "hits" | "_scroll_id"

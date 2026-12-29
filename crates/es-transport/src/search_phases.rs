@@ -366,6 +366,12 @@ pub struct ShardQueryResult {
     /// RescoreDocIds: each rescorer's index with the documents its window
     /// held, in the order they are written
     pub rescore_doc_ids: Vec<(i32, Vec<i32>)>,
+    /// the shard's suggestions (term suggestions), unreduced
+    pub suggest: Option<Vec<crate::search::TermSuggestionResult>>,
+    /// a suggest-only search's result: its empty top documents come with
+    /// an empty array of sort value formats (not none), its top documents
+    /// staying score documents
+    pub empty_sort_formats: bool,
 }
 
 impl ShardQueryResult {
@@ -391,7 +397,7 @@ impl ShardQueryResult {
                 out.write_vint(formats.len() as i32 + 1);
                 formats.iter().for_each(|f| f.write(out));
             }
-            None => out.write_vint(0),
+            None => out.write_vint(if self.empty_sort_formats { 1 } else { 0 }),
         }
         // the top documents (TopDocsAndMaxScore), unless consumed
         match self.top_docs {
@@ -415,9 +421,15 @@ impl ShardQueryResult {
             }
             None => out.write_bool(false),
         }
-        // aggregations, suggest
+        // aggregations (the node's reduction consumed them), suggest
         out.write_bool(false);
-        out.write_bool(false);
+        match &self.suggest {
+            Some(s) => {
+                out.write_bool(true);
+                crate::search::TermSuggestionResult::write_all(s, out);
+            }
+            None => out.write_bool(false),
+        }
         out.write_bool(self.timed_out);
         out.write_optional_bool(self.terminated_early);
         // profile
@@ -855,6 +867,9 @@ pub struct FetchRequest {
     pub context_id: ContextId,
     pub doc_ids: Vec<i32>,
     pub shard_request: Option<ShardSearchRequest>,
+    /// RescoreDocIds: each rescorer's index with the documents the shard's
+    /// query result named for it (a set: the order is the sender's)
+    pub rescore_doc_ids: Vec<(i32, Vec<i32>)>,
     /// the coordinating node asked for its hits in chunks
     pub chunked: bool,
 }
@@ -873,9 +888,14 @@ impl FetchRequest {
         }
         OriginalIndices::read(&mut input, version)?;
         let shard_request = if input.read_bool()? { Some(ShardSearchRequest::read(&mut input, version)?) } else { None };
-        // RescoreDocIds
-        if input.read_vint()? != 0 {
-            return not_supported("the rescored documents of a fetch");
+        // RescoreDocIds: readMap(readVInt, readCollectionAsSet(readVInt))
+        let n = input.read_vint()?;
+        let mut rescore_doc_ids = Vec::new();
+        for _ in 0..n.max(0) {
+            let rescorer = input.read_vint()?;
+            let m = input.read_vint()?;
+            let docs = (0..m.max(0)).map(|_| input.read_vint()).collect::<std::result::Result<Vec<_>, _>>()?;
+            rescore_doc_ids.push((rescorer, docs));
         }
         if input.read_bool()? {
             return not_supported("the aggregated term statistics of a fetch");
@@ -893,7 +913,7 @@ impl FetchRequest {
             input.read_long()?;
         }
         expect_end(&input, FETCH_ID_ACTION_NAME)?;
-        Ok(FetchRequest { context_id, doc_ids, shard_request, chunked })
+        Ok(FetchRequest { context_id, doc_ids, shard_request, rescore_doc_ids, chunked })
     }
 }
 
@@ -998,6 +1018,8 @@ mod tests {
             service_time_ewma: ewma,
             node_queue_size: 0,
             rescore_doc_ids: Vec::new(),
+            suggest: None,
+            empty_sort_formats: false,
         })
     }
 
@@ -1204,6 +1226,8 @@ mod tests {
                 service_time_ewma: ewma,
                 node_queue_size: 0,
                 rescore_doc_ids: Vec::new(),
+                suggest: None,
+                empty_sort_formats: false,
             })
         };
         let stats = |max_score| TopDocsStats {
@@ -1244,6 +1268,80 @@ mod tests {
         let results = [shard(Some(5), 5_056_548, n_desc()), shard(Some(6), 5_174_098, n_desc())];
         write_node_query_response(&results, Some(&top_docs), None, &stats(f32::NEG_INFINITY), &mut out, es()).unwrap();
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_collapse_sorted.bin").to_vec());
+    }
+
+    #[test]
+    fn a_node_query_request_reads_its_term_suggestions_and_writes_them_back() {
+        // "suggest":{"text":"lazzy dgo","b":{"term":{"field":"body","min_word_length":3,"max_edits":1}},
+        // "a":{"term":{"field":"title","string_distance":"ngram","accuracy":0.3}}}
+        let golden = include_bytes!("../testdata/node_query_request_term_suggest.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let suggest = source.suggest.unwrap();
+        assert_eq!(suggest.global_text.as_deref(), Some("lazzy dgo"));
+        let got: Vec<_> = suggest
+            .suggestions
+            .iter()
+            .map(|(name, s)| (name.as_str(), s.field.as_str(), s.text.is_none(), s.term.min_word_length, s.term.max_edits, s.term.string_distance, s.term.accuracy))
+            .collect();
+        // the coordinating node sends them ordered by name; the defaults
+        // (accuracy 0.5, min_word_length 4, max_edits 2) go on the wire
+        assert_eq!(got, [("a", "title", true, 4, 2, 4, 0.3), ("b", "body", true, 3, 1, 0, 0.5)]);
+    }
+
+    #[test]
+    fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
+        // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
+        let session = || "COik_IMxQniazXYVnsvPzA".to_string();
+        let shard = |id| {
+            Ok(ShardQueryResult {
+                context_id: Some(ContextId { id, session_id: session(), searcher_id: None }),
+                from: 0,
+                size: 0,
+                top_docs: None,
+                sort: None,
+                timed_out: false,
+                terminated_early: None,
+                service_time_ewma: -1,
+                node_queue_size: -1,
+                rescore_doc_ids: Vec::new(),
+                suggest: Some(vec![crate::search::TermSuggestionResult {
+                    name: "s1".into(),
+                    size: 5,
+                    entries: vec![crate::search::TermSuggestionEntry { text: "fox".into(), offset: 0, length: 3, options: Vec::new() }],
+                    sort: 0,
+                }]),
+                empty_sort_formats: true,
+            })
+        };
+        let stats = TopDocsStats {
+            track_total_hits_up_to: 10_000,
+            max_score: f32::NEG_INFINITY,
+            total_hits: 0,
+            lower_bound: false,
+            fetch_hits: 0,
+            timed_out: false,
+            terminated_early: None,
+        };
+        // no merged top documents: the shards' results hold none
+        let mut out = StreamOut::new();
+        write_node_query_response(&[shard(7), shard(8)], None, None, &stats, &mut out, es()).unwrap();
+        let bytes = out.into_bytes();
+        let golden = include_bytes!("../testdata/node_query_response_term_suggest.bin");
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(hex(&bytes), hex(golden));
+    }
+
+    #[test]
+    fn a_fetch_request_reads_the_documents_each_rescorer_rescored() {
+        // "rescore":{"window_size":3,"query":{"rescore_query":{"match":{"title":"fox"}}}}; the
+        // coordinating node's attribute names in the capture renamed (same lengths)
+        let r = FetchRequest::read_request(include_bytes!("../testdata/fetch_request_rescore_doc_ids.bin"), es()).unwrap();
+        assert_eq!((r.doc_ids, r.rescore_doc_ids), (vec![0, 1, 2, 3], vec![(0, vec![0, 1, 2])]));
     }
 
     #[test]

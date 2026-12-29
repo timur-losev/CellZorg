@@ -314,6 +314,31 @@ fn option_compare(sort: Comparator, a: &TermOption, b: &TermOption) -> std::cmp:
 }
 
 /// Float.compare: by value, -0.0 before 0.0, NaN last
+impl TermSuggestion {
+    /// The suggestion in its wire form (a shard's, unreduced)
+    pub(crate) fn wire(&self) -> es_transport::search::TermSuggestionResult {
+        es_transport::search::TermSuggestionResult {
+            name: self.name.clone(),
+            size: self.size as i32,
+            entries: self
+                .entries
+                .iter()
+                .map(|e| es_transport::search::TermSuggestionEntry {
+                    text: e.text.clone(),
+                    offset: e.offset as i32,
+                    length: e.length as i32,
+                    options: e.options.iter().map(|o| (o.text.clone(), o.score, o.freq)).collect(),
+                })
+                .collect(),
+            // SortBy's ordinals: SCORE, FREQUENCY
+            sort: match self.sort {
+                Comparator::Score => 0,
+                Comparator::Frequency => 1,
+            },
+        }
+    }
+}
+
 pub(crate) fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
     match a.partial_cmp(&b) {
         Some(std::cmp::Ordering::Equal) | None => {

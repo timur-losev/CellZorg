@@ -13,6 +13,8 @@
 //   search/builder/SearchSourceBuilder.java (ScriptField), search/searchafter/SearchAfterBuilder.java
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,QueryRescoreMode,ScriptRescorerBuilder}.java
 //   search/collapse/CollapseBuilder.java, index/query/InnerHitBuilder.java
+//   search/suggest/{SuggestBuilder,SuggestionBuilder,SortBy,Suggest}.java,
+//     search/suggest/term/{TermSuggestionBuilder,TermSuggestion}.java
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
 //   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
@@ -925,6 +927,164 @@ pub struct SearchSource {
     pub script_fields: Option<Vec<ScriptField>>,
     pub rescorers: Option<Vec<Rescorer>>,
     pub collapse: Option<Collapse>,
+    pub suggest: Option<Suggest>,
+}
+
+/// A SuggestBuilder: the global text and each named suggestion, in order
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suggest {
+    pub global_text: Option<String>,
+    pub suggestions: Vec<(String, SuggestionBuilder)>,
+}
+
+/// TermSuggestionBuilder.SuggestMode's names, by ordinal
+pub const SUGGEST_MODES: [&str; 3] = ["missing", "popular", "always"];
+/// SortBy's names, by ordinal
+pub const SUGGEST_SORTS: [&str; 2] = ["score", "frequency"];
+/// TermSuggestionBuilder.StringDistanceImpl's names, by ordinal
+pub const STRING_DISTANCES: [&str; 5] = ["internal", "damerau_levenshtein", "levenshtein", "jaro_winkler", "ngram"];
+
+/// A SuggestionBuilder: its common options, then its suggester's
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuggestionBuilder {
+    pub field: String,
+    pub text: Option<String>,
+    pub prefix: Option<String>,
+    pub regex: Option<String>,
+    pub analyzer: Option<String>,
+    pub size: Option<i32>,
+    pub shard_size: Option<i32>,
+    pub term: TermSuggestionOptions,
+}
+
+/// TermSuggestionBuilder's own options (the enums by ordinal)
+#[derive(Debug, Clone, PartialEq)]
+pub struct TermSuggestionOptions {
+    pub suggest_mode: usize,
+    pub accuracy: f32,
+    pub sort: usize,
+    pub string_distance: usize,
+    pub max_edits: i32,
+    pub max_inspections: i32,
+    pub max_term_freq: f32,
+    pub prefix_length: i32,
+    pub min_word_length: i32,
+    pub min_doc_freq: f32,
+}
+
+impl Suggest {
+    fn read(input: &mut StreamIn<'_>) -> Result<Suggest> {
+        let global_text = input.read_optional_string()?;
+        let n = input.read_vint()?;
+        let mut suggestions = Vec::new();
+        for _ in 0..n.max(0) {
+            let name = input.read_string()?;
+            // readNamedWriteable(SuggestionBuilder.class)
+            let suggester = input.read_string()?;
+            if suggester != "term" {
+                return not_supported(format!("the [{suggester}] suggester"));
+            }
+            let field = input.read_string()?;
+            let text = input.read_optional_string()?;
+            let prefix = input.read_optional_string()?;
+            let regex = input.read_optional_string()?;
+            let analyzer = input.read_optional_string()?;
+            let size = input.read_optional_vint()?;
+            let shard_size = input.read_optional_vint()?;
+            let suggest_mode = input.read_enum(SUGGEST_MODES.len())?;
+            let accuracy = input.read_float()?;
+            let sort = input.read_enum(SUGGEST_SORTS.len())?;
+            let string_distance = input.read_enum(STRING_DISTANCES.len())?;
+            let term = TermSuggestionOptions {
+                suggest_mode,
+                accuracy,
+                sort,
+                string_distance,
+                max_edits: input.read_vint()?,
+                max_inspections: input.read_vint()?,
+                max_term_freq: input.read_float()?,
+                prefix_length: input.read_vint()?,
+                min_word_length: input.read_vint()?,
+                min_doc_freq: input.read_float()?,
+            };
+            suggestions.push((name, SuggestionBuilder { field, text, prefix, regex, analyzer, size, shard_size, term }));
+        }
+        Ok(Suggest { global_text, suggestions })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_optional_string(self.global_text.as_deref());
+        out.write_vint(self.suggestions.len() as i32);
+        for (name, s) in &self.suggestions {
+            out.write_string(name);
+            out.write_string("term");
+            out.write_string(&s.field);
+            out.write_optional_string(s.text.as_deref());
+            out.write_optional_string(s.prefix.as_deref());
+            out.write_optional_string(s.regex.as_deref());
+            out.write_optional_string(s.analyzer.as_deref());
+            out.write_optional_vint(s.size);
+            out.write_optional_vint(s.shard_size);
+            let t = &s.term;
+            out.write_enum(t.suggest_mode);
+            out.write_float(t.accuracy);
+            out.write_enum(t.sort);
+            out.write_enum(t.string_distance);
+            out.write_vint(t.max_edits);
+            out.write_vint(t.max_inspections);
+            out.write_float(t.max_term_freq);
+            out.write_vint(t.prefix_length);
+            out.write_vint(t.min_word_length);
+            out.write_float(t.min_doc_freq);
+        }
+    }
+}
+
+/// A shard's TermSuggestion: its name, size, entries (each token of the
+/// text with its offset, length and options) and sort (SortBy ordinal)
+#[derive(Debug, Clone, PartialEq)]
+pub struct TermSuggestionResult {
+    pub name: String,
+    pub size: i32,
+    pub entries: Vec<TermSuggestionEntry>,
+    pub sort: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TermSuggestionEntry {
+    pub text: String,
+    pub offset: i32,
+    pub length: i32,
+    /// each option's text, score and doc frequency
+    pub options: Vec<(String, f32, i32)>,
+}
+
+impl TermSuggestionResult {
+    /// Suggest.writeTo: writeNamedWriteableCollection of the suggestions
+    pub fn write_all(suggestions: &[TermSuggestionResult], out: &mut StreamOut) {
+        out.write_vint(suggestions.len() as i32);
+        for s in suggestions {
+            out.write_string("term");
+            out.write_string(&s.name);
+            out.write_vint(s.size);
+            out.write_vint(s.entries.len() as i32);
+            for e in &s.entries {
+                write_text(&e.text, out);
+                out.write_vint(e.offset);
+                out.write_vint(e.length);
+                out.write_vint(e.options.len() as i32);
+                for (text, score, freq) in &e.options {
+                    write_text(text, out);
+                    out.write_float(*score);
+                    // no highlighted text (writeOptionalText: -1), no collate match
+                    out.write_int(-1);
+                    out.write_optional_bool(None);
+                    out.write_vint(*freq);
+                }
+            }
+            out.write_enum(s.sort);
+        }
+    }
 }
 
 /// A CollapseBuilder: the field, the most group searches run at once (0:
@@ -1301,6 +1461,7 @@ impl Default for SearchSource {
             script_fields: None,
             rescorers: None,
             collapse: None,
+            suggest: None,
         }
     }
 }
@@ -1347,9 +1508,7 @@ impl SearchSource {
             Vec::new()
         };
         let stats = if input.read_bool()? { Some(read_strings(input)?) } else { None };
-        if input.read_bool()? {
-            return source_part("suggest");
-        }
+        let suggest = if input.read_bool()? { Some(Suggest::read(input)?) } else { None };
         let terminate_after = input.read_vint()?;
         let timeout = TimeValue::read_optional(input)?;
         let track_scores = input.read_bool()?;
@@ -1418,6 +1577,7 @@ impl SearchSource {
             script_fields,
             rescorers,
             collapse,
+            suggest,
         })
     }
 
@@ -1486,8 +1646,10 @@ impl SearchSource {
             }
             None => out.write_bool(false),
         }
-        // no suggest
-        out.write_bool(false);
+        out.write_bool(self.suggest.is_some());
+        if let Some(s) = &self.suggest {
+            s.write(out);
+        }
         out.write_vint(self.terminate_after);
         TimeValue::write_optional(self.timeout.as_ref(), out);
         out.write_bool(self.track_scores);

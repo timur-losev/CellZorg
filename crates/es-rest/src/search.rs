@@ -3266,6 +3266,10 @@ impl Node {
             if let Some(slot) = &outer_params.wire_rescored {
                 *slot.lock().unwrap() = Some(crate::rescore::wire_doc_ids(&translated.rescore, &rescored));
             }
+            // and the shard's suggestions
+            if let Some(slot) = &outer_params.wire_suggest {
+                *slot.lock().unwrap() = Some(suggest.clone());
+            }
             let collect_nanos = crate::profile::elapsed_nanos(executed);
             // MatchedQueriesPhase: each named query's weight over the shard
             // (boost 1 around the query it registered)

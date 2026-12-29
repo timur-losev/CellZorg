@@ -900,6 +900,20 @@ impl ShardSuggestion {
     }
 }
 
+/// A shard's suggestions in their wire form: ordered by name (as Suggest
+/// sorts them), each a term suggestion; another suggester's result has
+/// no wire form here yet
+pub(crate) fn wire_suggestions(mut list: Vec<ShardSuggestion>) -> Result<Vec<es_transport::search::TermSuggestionResult>, String> {
+    list.sort_by(|a, b| a.name().encode_utf16().cmp(b.name().encode_utf16()));
+    list.iter()
+        .map(|s| match s {
+            ShardSuggestion::Term(t) => Ok(t.wire()),
+            ShardSuggestion::Completion(_) => Err("the [completion] suggester".to_string()),
+            ShardSuggestion::Phrase(_) => Err("the [phrase] suggester".to_string()),
+        })
+        .collect()
+}
+
 /// A shard's CompletionSuggestion: one entry.
 #[derive(Clone, Debug)]
 pub(crate) struct CompletionShard {

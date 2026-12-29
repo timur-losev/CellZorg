@@ -163,6 +163,9 @@ pub struct SearchParams {
     /// each rescorer's rescored documents (RescoreDocIds), for the query
     /// phase of a joined node
     pub(crate) wire_rescored: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>>,
+    /// the query phase of a node that joined this one: the shard's
+    /// suggestions, unreduced
+    pub(crate) wire_suggest: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
     /// a collapsed search's groups, for the query phase of a joined node
     pub(crate) wire_groups: Option<std::sync::Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     /// the query phase of a node that joined this one, searching one shard:
