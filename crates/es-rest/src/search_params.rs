@@ -157,6 +157,9 @@ pub struct SearchParams {
     /// where the search leaves the shard's aggregation results, unreduced
     /// (the node reduces them with its other shards')
     pub(crate) wire_aggs: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>>,
+    /// the query phase of a node that joined this one, searching one shard:
+    /// where the search leaves the Lucene doc ids of its window's hits
+    pub(crate) wire_docs: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<i32>>>>>,
 }
 
 impl SearchParams {

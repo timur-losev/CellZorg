@@ -53,7 +53,7 @@ use core_codec_lucene::hdr_histogram::DoubleHistogram;
 use core_codec_lucene::tdigest::TDigest;
 use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
-use crate::search::{not_supported, FetchSource, FieldAndFormat, Query, Result, SearchHits, SortBuilder, StoredFields};
+use crate::search::{not_supported, FetchSource, FieldAndFormat, Highlight, Query, Result, SearchHits, SortBuilder, StoredFields};
 use crate::search_phases::{write_sort_fields, DocValueFormat, MergeSortField, SortFieldValue};
 use crate::version::TransportVersion;
 
@@ -141,8 +141,7 @@ pub enum BuilderKind {
 }
 
 /// TopHitsAggregationBuilder: what the aggregation's sub-search fetches
-/// and how it orders a bucket's docs. Highlighting and script fields are
-/// refused.
+/// and how it orders a bucket's docs. Script fields are refused.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TopHitsBuilder {
     pub explain: bool,
@@ -151,6 +150,7 @@ pub struct TopHitsBuilder {
     pub stored_fields: Option<StoredFields>,
     pub from: i32,
     pub size: i32,
+    pub highlight: Option<Highlight>,
     /// none: the default order, by score
     pub sorts: Option<Vec<SortBuilder>>,
     pub track_scores: bool,
@@ -166,9 +166,7 @@ impl TopHitsBuilder {
         let docvalue_fields = FieldAndFormat::read_list(input)?;
         let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
         let from = input.read_vint()?;
-        if input.read_bool()? {
-            return not_supported("the highlight of a top_hits aggregation");
-        }
+        let highlight = if input.read_bool()? { Some(Highlight::read(input)?) } else { None };
         if input.read_bool()? {
             return not_supported("the script fields of a top_hits aggregation");
         }
@@ -190,6 +188,7 @@ impl TopHitsBuilder {
             stored_fields,
             from,
             size,
+            highlight,
             sorts,
             track_scores,
             version: hit_version,
@@ -210,8 +209,11 @@ impl TopHitsBuilder {
             f.write(out);
         }
         out.write_vint(self.from);
-        // no highlight, no script fields
-        out.write_bool(false);
+        out.write_bool(self.highlight.is_some());
+        if let Some(h) = &self.highlight {
+            h.write(out);
+        }
+        // no script fields
         out.write_bool(false);
         out.write_vint(self.size);
         out.write_bool(self.sorts.is_some());
@@ -1845,6 +1847,16 @@ mod tests {
                         stored_fields: Some(StoredFields { fetch_fields: true, field_names: vec!["s".into()] }),
                         from: 1,
                         size: 2,
+                        highlight: Some(Highlight {
+                            options: crate::search::HighlightOptions { pre_tags: Some(vec!["<b>".into()]), order: Some(1), ..Default::default() },
+                            use_explicit_field_order: true,
+                            fields: vec![crate::search::HighlightFieldBuilder {
+                                options: crate::search::HighlightOptions { number_of_fragments: Some(0), ..Default::default() },
+                                name: "k".into(),
+                                fragment_offset: -1,
+                                matched_fields: Some(vec!["k".into(), "k.x".into()]),
+                            }],
+                        }),
                         sorts: Some(vec![SortBuilder::Score { order: crate::search::SortOrder::Asc }]),
                         track_scores: true,
                         version: true,
@@ -1993,6 +2005,7 @@ mod tests {
             }),
             sort_formatted: sort,
             sort_raw: raw,
+            highlight_fields: Vec::new(),
         };
         let top_hits = |top_docs: TopHitsDocs, size: i32, hits: Vec<SearchHit>| InternalAggregation {
             name: "h".into(),

@@ -122,23 +122,31 @@ pub(crate) struct ShardRun {
     pub response: search::SearchResponse,
     pub sorted: Option<crate::sort::WireSorted>,
     pub aggs: Option<Vec<crate::aggs::ShardAgg>>,
+    /// the Lucene doc id of each hit of the response
+    pub docs: Vec<i32>,
 }
 
 pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun, EsException> {
     let sort = Arc::new(std::sync::Mutex::new(None));
     let aggs = Arc::new(std::sync::Mutex::new(None));
-    let response = execute(node, request, Slots { sort: Some(sort.clone()), can_match: None, aggs: Some(aggs.clone()) })?;
+    let docs = Arc::new(std::sync::Mutex::new(None));
+    let slots = Slots { sort: Some(sort.clone()), can_match: None, aggs: Some(aggs.clone()), docs: Some(docs.clone()) };
+    let response = execute(node, request, slots)?;
     let response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
     let sorted = sort.lock().unwrap().take();
     let aggs = aggs.lock().unwrap().take();
-    Ok(ShardRun { response, sorted, aggs })
+    let docs = docs.lock().unwrap().take().unwrap_or_default();
+    if docs.len() != response.hits.hits.len() {
+        return Err(EsException::internal(format!("{} doc ids for {} hits", docs.len(), response.hits.hits.len())));
+    }
+    Ok(ShardRun { response, sorted, aggs, docs })
 }
 
 /// Whether the search can match on the one shard it names (the can-match
 /// phase of a node that joined this one)
 pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::sort::CanMatch, EsException> {
     let slot = Arc::new(std::sync::Mutex::new(None));
-    execute(node, request, Slots { sort: None, can_match: Some(slot.clone()), aggs: None })?;
+    execute(node, request, Slots { can_match: Some(slot.clone()), ..Slots::default() })?;
     let can_match = slot.lock().unwrap().take();
     Ok(can_match.unwrap_or((true, None)))
 }
@@ -149,6 +157,7 @@ struct Slots {
     sort: Option<Arc<std::sync::Mutex<Option<crate::sort::WireSorted>>>>,
     can_match: Option<Arc<std::sync::Mutex<Option<crate::sort::CanMatch>>>>,
     aggs: Option<Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>>,
+    docs: Option<Arc<std::sync::Mutex<Option<Vec<i32>>>>>,
 }
 
 /// The search of a request, run as this node runs a REST search
@@ -187,6 +196,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_sort = slots.sort;
     params.wire_can_match = slots.can_match;
     params.wire_aggs = slots.aggs;
+    params.wire_docs = slots.docs;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -498,7 +508,102 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     if let Some(aggs) = &s.aggregations {
         m.insert("aggs".into(), aggs_json(aggs)?);
     }
+    if let Some(h) = &s.highlight {
+        m.insert("highlight".into(), highlight_json(h)?);
+    }
     Ok(Value::Object(m))
+}
+
+/// HighlightBuilder.innerXContent: the common options, then the fields,
+/// as an array of one-member objects when their order is explicit
+fn highlight_json(h: &search::Highlight) -> Result<Value, EsException> {
+    let mut m = highlight_options_json(&h.options)?;
+    if !h.fields.is_empty() {
+        let mut fields = Vec::with_capacity(h.fields.len());
+        for f in &h.fields {
+            let mut o = highlight_options_json(&f.options)?;
+            if f.fragment_offset != -1 {
+                o.insert("fragment_offset".into(), Value::from(f.fragment_offset));
+            }
+            if let Some(matched) = &f.matched_fields {
+                o.insert("matched_fields".into(), Value::Array(matched.iter().map(|n| Value::String(n.clone())).collect()));
+            }
+            fields.push((f.name.clone(), Value::Object(o)));
+        }
+        let value = if h.use_explicit_field_order {
+            Value::Array(fields.into_iter().map(|(name, o)| wrap(&name, o)).collect())
+        } else {
+            Value::Object(fields.into_iter().collect())
+        };
+        m.insert("fields".into(), value);
+    }
+    Ok(Value::Object(m))
+}
+
+/// AbstractHighlighterBuilder.commonOptionsToXContent
+fn highlight_options_json(o: &search::HighlightOptions) -> Result<Map<String, Value>, EsException> {
+    let strings = |v: &[String]| Value::Array(v.iter().map(|s| Value::String(s.clone())).collect());
+    let mut m = Map::new();
+    if let Some(t) = &o.pre_tags {
+        m.insert("pre_tags".into(), strings(t));
+    }
+    if let Some(t) = &o.post_tags {
+        m.insert("post_tags".into(), strings(t));
+    }
+    if let Some(v) = o.fragment_size {
+        m.insert("fragment_size".into(), Value::from(v));
+    }
+    if let Some(v) = o.number_of_fragments {
+        m.insert("number_of_fragments".into(), Value::from(v));
+    }
+    if let Some(v) = &o.encoder {
+        m.insert("encoder".into(), Value::String(v.clone()));
+    }
+    if let Some(v) = &o.highlighter_type {
+        m.insert("type".into(), Value::String(v.clone()));
+    }
+    if let Some(v) = &o.fragmenter {
+        m.insert("fragmenter".into(), Value::String(v.clone()));
+    }
+    if let Some(q) = &o.highlight_query {
+        m.insert("highlight_query".into(), query_json(q)?);
+    }
+    if let Some(order) = o.order {
+        m.insert("order".into(), Value::String(["none", "score"][order].into()));
+    }
+    if let Some(v) = o.highlight_filter {
+        m.insert("highlight_filter".into(), Value::Bool(v));
+    }
+    if let Some(b) = o.boundary_scanner_type {
+        m.insert("boundary_scanner".into(), Value::String(["CHARS", "WORD", "SENTENCE"][b].into()));
+    }
+    if let Some(v) = o.boundary_max_scan {
+        m.insert("boundary_max_scan".into(), Value::from(v));
+    }
+    if let Some(v) = &o.boundary_chars {
+        m.insert("boundary_chars".into(), Value::String(v.clone()));
+    }
+    if let Some(v) = &o.boundary_scanner_locale {
+        m.insert("boundary_scanner_locale".into(), Value::String(v.clone()));
+    }
+    if let Some(options) = &o.options {
+        if !matches!(options, Generic::Map { entries, .. } if entries.is_empty()) {
+            m.insert("options".into(), generic_json(options)?);
+        }
+    }
+    if let Some(v) = o.require_field_match {
+        m.insert("require_field_match".into(), Value::Bool(v));
+    }
+    if let Some(v) = o.no_match_size {
+        m.insert("no_match_size".into(), Value::from(v));
+    }
+    if let Some(v) = o.phrase_limit {
+        m.insert("phrase_limit".into(), Value::from(v));
+    }
+    if let Some(v) = o.max_analyzed_offset {
+        m.insert("max_analyzed_offset".into(), Value::from(v));
+    }
+    Ok(m)
 }
 
 /// FetchSourceContext.toXContent
@@ -645,6 +750,9 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                 }
                 if let Some(fields) = &t.fetch_fields {
                     o.insert("fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+                }
+                if let Some(h) = &t.highlight {
+                    o.insert("highlight".into(), highlight_json(h)?);
                 }
                 body.insert("top_hits".into(), Value::Object(o));
             }
@@ -989,6 +1097,7 @@ fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<
         shard: None,
         sort_formatted: Vec::new(),
         sort_raw: Vec::new(),
+        highlight_fields: Vec::new(),
     };
     let (mut index, mut shard, mut node_id) = (None, None, None);
     for (key, value) in &map {
@@ -1014,6 +1123,18 @@ fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<
                         };
                         hit.document_fields.push(search::DocumentField { name, values, ignored_values: Vec::new() });
                     }
+                }
+            }
+            // HighlightField: the fragments, or null
+            "highlight" => {
+                let Value::Object(fields) = value_of(value)? else { return Err(internal("a hit's highlight that is not an object")) };
+                for (name, fragments) in fields {
+                    let fragments = match fragments {
+                        Value::Null => None,
+                        Value::Array(a) => Some(a.iter().map(|f| f.as_str().unwrap_or_default().to_string()).collect()),
+                        other => return Err(internal(format!("highlight fragments of {other}"))),
+                    };
+                    hit.highlight_fields.push((name, fragments));
                 }
             }
             "matched_queries" => match value_of(value)? {

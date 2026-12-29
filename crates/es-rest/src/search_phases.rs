@@ -91,6 +91,8 @@ fn not_supported(what: &str) -> EsException {
 /// used (the reader context's keep alive runs from then)
 struct PhaseContext {
     hits: Vec<SearchHit>,
+    /// the Lucene doc id of each hit
+    docs: Vec<i32>,
     /// the hits keep their scores in the fetch (FetchContext.fetchScores)
     fetch_scores: bool,
     last_access: Instant,
@@ -140,6 +142,8 @@ struct ShardOutcome {
     timed_out: bool,
     terminated_early: Option<bool>,
     hits: Vec<SearchHit>,
+    /// the Lucene doc id of each hit
+    docs: Vec<i32>,
     /// a sorted search's sort and its hits' sort values
     sorted: Option<crate::sort::WireSorted>,
     /// the shard's aggregation results
@@ -229,16 +233,17 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     let top_docs = if has_top_docs && !docs.is_empty() {
         let score_docs = docs
             .iter()
-            .map(|&(local, doc)| {
+            .map(|&(local, place)| {
                 let shard_index = r.shards[local].shard_index;
+                let doc = outcome(local).docs[place as usize];
                 match &sort {
                     // a field document goes without a score (the fetch
                     // phase scores the hits of a search with track_scores)
                     Some(_) => {
-                        let h = sorted_hit((local, doc));
+                        let h = sorted_hit((local, place));
                         ScoreDoc { doc, score: f32::NAN, shard_index, fields: h.values.iter().map(crate::sort::SortValue::wire).collect() }
                     }
-                    None => ScoreDoc { doc, score: outcome(local).hits[doc as usize].score, shard_index, fields: Vec::new() },
+                    None => ScoreDoc { doc, score: outcome(local).hits[place as usize].score, shard_index, fields: Vec::new() },
                 }
             })
             .collect();
@@ -282,7 +287,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                     // FetchContext.fetchScores: a sorted search with
                     // track_scores scores its hits in the fetch phase
                     let fetch_scores = sort.is_some() && track_scores;
-                    map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, fetch_scores, last_access: Instant::now(), keep_alive_ms });
+                    map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, docs: o.docs, fetch_scores, last_access: Instant::now(), keep_alive_ms });
                 }
                 results.push(Ok(ShardQueryResult {
                     context_id: Some(ContextId { id, session_id: session_id.clone(), searcher_id: None }),
@@ -332,7 +337,7 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let crate::remote_search::ShardRun { response, sorted, aggs } =
+    let crate::remote_search::ShardRun { response, sorted, aggs, docs } =
         crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
@@ -361,6 +366,7 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
         timed_out: response.timed_out,
         terminated_early: response.terminated_early,
         hits: response.hits.hits,
+        docs,
         sorted,
         aggs,
     })
@@ -445,8 +451,10 @@ fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsExcep
     };
     let mut hits = Vec::with_capacity(r.doc_ids.len());
     for &doc in &r.doc_ids {
-        let Some(hit) = usize::try_from(doc).ok().and_then(|d| context.hits.get(d)) else {
-            return Err(EsException::java("illegal_argument_exception", format!("docID must be >= 0 and < maxDoc={} (got docID={doc})", context.hits.len())));
+        // the context keeps the shard's top hits only, where Elasticsearch's
+        // keeps the reader and fetches any of its documents
+        let Some(hit) = context.docs.iter().position(|&d| d == doc).map(|place| &context.hits[place]) else {
+            return Err(not_supported(&format!("the fetch of document [{doc}], not one of the shard's top hits,")));
         };
         let mut hit = hit.clone();
         // the fetch phase scores the hits of a sorted search with
@@ -456,7 +464,7 @@ fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsExcep
             hit.score = f32::NAN;
         }
         hit.shard = None;
-        hits.push(hit);
+        hits.push((doc, hit));
     }
     let mut out = StreamOut::new();
     write_fetch_result(&r.context_id, hits, r.chunked, &mut out, version);

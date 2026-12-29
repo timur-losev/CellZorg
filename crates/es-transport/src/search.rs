@@ -12,6 +12,8 @@
 //   search/builder/SearchSourceBuilder.java (IndexBoost)
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
+//   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
+//     HighlightField}.java (their stream forms)
 //   search/fetch/subphase/FieldAndFormat.java
 //   index/query/AbstractQueryBuilder.java (writeTo: boost, query name)
 //   index/query/MatchAllQueryBuilder.java, MatchNoneQueryBuilder.java,
@@ -389,6 +391,174 @@ impl StoredFields {
     }
 }
 
+fn read_optional_strings(input: &mut StreamIn<'_>) -> Result<Option<Vec<String>>> {
+    Ok(if input.read_bool()? { Some(read_strings(input)?) } else { None })
+}
+
+fn write_optional_strings(v: Option<&[String]>, out: &mut StreamOut) {
+    out.write_bool(v.is_some());
+    if let Some(v) = v {
+        out.write_string_collection(v);
+    }
+}
+
+/// AbstractHighlighterBuilder: the options a highlight request and each
+/// of its fields share. `order` is an Order ordinal (NONE 0, SCORE 1),
+/// `boundary_scanner_type` a BoundaryScannerType one (CHARS, WORD,
+/// SENTENCE), `options` a generic map.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HighlightOptions {
+    pub pre_tags: Option<Vec<String>>,
+    pub post_tags: Option<Vec<String>>,
+    pub fragment_size: Option<i32>,
+    pub number_of_fragments: Option<i32>,
+    pub encoder: Option<String>,
+    pub highlighter_type: Option<String>,
+    pub fragmenter: Option<String>,
+    pub highlight_query: Option<Box<Query>>,
+    pub order: Option<usize>,
+    pub highlight_filter: Option<bool>,
+    pub boundary_scanner_type: Option<usize>,
+    pub boundary_max_scan: Option<i32>,
+    pub boundary_chars: Option<String>,
+    pub boundary_scanner_locale: Option<String>,
+    pub no_match_size: Option<i32>,
+    pub phrase_limit: Option<i32>,
+    pub options: Option<Generic>,
+    pub require_field_match: Option<bool>,
+    pub max_analyzed_offset: Option<i32>,
+}
+
+impl HighlightOptions {
+    fn read(input: &mut StreamIn<'_>) -> Result<HighlightOptions> {
+        let pre_tags = read_optional_strings(input)?;
+        let post_tags = read_optional_strings(input)?;
+        let fragment_size = input.read_optional_vint()?;
+        let number_of_fragments = input.read_optional_vint()?;
+        let encoder = input.read_optional_string()?;
+        let highlighter_type = input.read_optional_string()?;
+        let fragmenter = input.read_optional_string()?;
+        let highlight_query = if input.read_bool()? { Some(Box::new(Query::read(input)?)) } else { None };
+        let order = if input.read_bool()? { Some(input.read_enum(2)?) } else { None };
+        let highlight_filter = input.read_optional_bool()?;
+        let boundary_scanner_type = if input.read_bool()? { Some(input.read_enum(3)?) } else { None };
+        let boundary_max_scan = input.read_optional_vint()?;
+        let boundary_chars = if input.read_bool()? { Some(input.read_string()?) } else { None };
+        let boundary_scanner_locale = if input.read_bool()? { Some(input.read_string()?) } else { None };
+        let no_match_size = input.read_optional_vint()?;
+        let phrase_limit = input.read_optional_vint()?;
+        let options = if input.read_bool()? { Some(input.read_generic()?) } else { None };
+        let require_field_match = input.read_optional_bool()?;
+        let max_analyzed_offset = input.read_optional_int()?;
+        Ok(HighlightOptions {
+            pre_tags,
+            post_tags,
+            fragment_size,
+            number_of_fragments,
+            encoder,
+            highlighter_type,
+            fragmenter,
+            highlight_query,
+            order,
+            highlight_filter,
+            boundary_scanner_type,
+            boundary_max_scan,
+            boundary_chars,
+            boundary_scanner_locale,
+            no_match_size,
+            phrase_limit,
+            options,
+            require_field_match,
+            max_analyzed_offset,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        write_optional_strings(self.pre_tags.as_deref(), out);
+        write_optional_strings(self.post_tags.as_deref(), out);
+        out.write_optional_vint(self.fragment_size);
+        out.write_optional_vint(self.number_of_fragments);
+        out.write_optional_string(self.encoder.as_deref());
+        out.write_optional_string(self.highlighter_type.as_deref());
+        out.write_optional_string(self.fragmenter.as_deref());
+        out.write_bool(self.highlight_query.is_some());
+        if let Some(q) = &self.highlight_query {
+            q.write(out);
+        }
+        out.write_bool(self.order.is_some());
+        if let Some(o) = self.order {
+            out.write_enum(o);
+        }
+        out.write_optional_bool(self.highlight_filter);
+        out.write_bool(self.boundary_scanner_type.is_some());
+        if let Some(b) = self.boundary_scanner_type {
+            out.write_enum(b);
+        }
+        out.write_optional_vint(self.boundary_max_scan);
+        for v in [&self.boundary_chars, &self.boundary_scanner_locale] {
+            out.write_bool(v.is_some());
+            if let Some(v) = v {
+                out.write_string(v);
+            }
+        }
+        out.write_optional_vint(self.no_match_size);
+        out.write_optional_vint(self.phrase_limit);
+        out.write_bool(self.options.is_some());
+        if let Some(o) = &self.options {
+            out.write_generic(o);
+        }
+        out.write_optional_bool(self.require_field_match);
+        out.write_optional_int(self.max_analyzed_offset);
+    }
+}
+
+/// HighlightBuilder.Field: its options, name, fragment offset (-1 for
+/// none) and matched fields
+#[derive(Debug, Clone, PartialEq)]
+pub struct HighlightFieldBuilder {
+    pub options: HighlightOptions,
+    pub name: String,
+    pub fragment_offset: i32,
+    pub matched_fields: Option<Vec<String>>,
+}
+
+/// HighlightBuilder: its options, whether its fields keep their order
+/// (given as an array) and its fields
+#[derive(Debug, Clone, PartialEq)]
+pub struct Highlight {
+    pub options: HighlightOptions,
+    pub use_explicit_field_order: bool,
+    pub fields: Vec<HighlightFieldBuilder>,
+}
+
+impl Highlight {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<Highlight> {
+        let options = HighlightOptions::read(input)?;
+        let use_explicit_field_order = input.read_bool()?;
+        let n = input.read_vint()?;
+        let mut fields = Vec::new();
+        for _ in 0..n.max(0) {
+            let options = HighlightOptions::read(input)?;
+            let name = input.read_string()?;
+            let fragment_offset = input.read_vint()?;
+            fields.push(HighlightFieldBuilder { options, name, fragment_offset, matched_fields: read_optional_strings(input)? });
+        }
+        Ok(Highlight { options, use_explicit_field_order, fields })
+    }
+
+    pub(crate) fn write(&self, out: &mut StreamOut) {
+        self.options.write(out);
+        out.write_bool(self.use_explicit_field_order);
+        out.write_vint(self.fields.len() as i32);
+        for f in &self.fields {
+            f.options.write(out);
+            out.write_string(&f.name);
+            out.write_vint(f.fragment_offset);
+            write_optional_strings(f.matched_fields.as_deref(), out);
+        }
+    }
+}
+
 /// A query builder: its boost, query name and kind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Query {
@@ -697,6 +867,7 @@ pub struct SearchSource {
     pub sorts: Vec<SortBuilder>,
     /// the aggregations (crate::aggregations)
     pub aggregations: Option<crate::aggregations::AggregationTree>,
+    pub highlight: Option<Highlight>,
 }
 
 /// SortOrder, by its ordinal
@@ -825,6 +996,7 @@ impl Default for SearchSource {
             skip_inner_hits: false,
             sorts: Vec::new(),
             aggregations: None,
+            highlight: None,
         }
     }
 }
@@ -847,9 +1019,7 @@ impl SearchSource {
         let docvalue_fields = FieldAndFormat::read_list(input)?;
         let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
         let from = input.read_vint()?;
-        if input.read_bool()? {
-            return source_part("highlight");
-        }
+        let highlight = if input.read_bool()? { Some(Highlight::read(input)?) } else { None };
         let n = input.read_vint()?;
         let mut index_boosts = Vec::new();
         for _ in 0..n.max(0) {
@@ -942,6 +1112,7 @@ impl SearchSource {
             skip_inner_hits,
             sorts,
             aggregations,
+            highlight,
         })
     }
 
@@ -971,8 +1142,10 @@ impl SearchSource {
             None => out.write_bool(false),
         }
         out.write_vint(self.from);
-        // no highlight
-        out.write_bool(false);
+        out.write_bool(self.highlight.is_some());
+        if let Some(h) = &self.highlight {
+            h.write(out);
+        }
         out.write_vint(self.index_boosts.len() as i32);
         for (index, boost) in &self.index_boosts {
             out.write_string(index);
@@ -1368,6 +1541,9 @@ pub struct SearchHit {
     /// empty without a sort)
     pub sort_formatted: Vec<crate::search_phases::SortFieldValue>,
     pub sort_raw: Vec<crate::search_phases::SortFieldValue>,
+    /// HighlightField: each field's name and fragments (none: null), in
+    /// the order of the map that holds them
+    pub highlight_fields: Vec<(String, Option<Vec<String>>)>,
 }
 
 impl SearchHit {
@@ -1395,8 +1571,17 @@ impl SearchHit {
         }
         let document_fields = read_document_fields(input, version)?;
         let meta_fields = read_document_fields(input, version)?;
-        if input.read_vint()? != 0 {
-            return not_supported("the highlight of a hit");
+        let n = input.read_vint()?;
+        let mut highlight_fields = Vec::new();
+        for _ in 0..n.max(0) {
+            let name = input.read_string()?;
+            let fragments = if input.read_bool()? {
+                let m = input.read_vint()?;
+                Some((0..m.max(0)).map(|_| read_text(input)).collect::<Result<Vec<_>>>()?)
+            } else {
+                None
+            };
+            highlight_fields.push((name, fragments));
         }
         // SearchSortValues: the formatted and the raw values
         let read_values = |input: &mut StreamIn<'_>| -> Result<Vec<crate::search_phases::SortFieldValue>> {
@@ -1429,6 +1614,7 @@ impl SearchHit {
             shard,
             sort_formatted,
             sort_raw,
+            highlight_fields,
         })
     }
 
@@ -1449,8 +1635,15 @@ impl SearchHit {
         out.write_bool(false);
         write_document_fields(&self.document_fields, out, version);
         write_document_fields(&self.meta_fields, out, version);
-        // no highlight fields
-        out.write_vint(0);
+        out.write_vint(self.highlight_fields.len() as i32);
+        for (name, fragments) in &self.highlight_fields {
+            out.write_string(name);
+            out.write_bool(fragments.is_some());
+            if let Some(fragments) = fragments {
+                out.write_vint(fragments.len() as i32);
+                fragments.iter().for_each(|f| write_text(f, out));
+            }
+        }
         for values in [&self.sort_formatted, &self.sort_raw] {
             out.write_vint(values.len() as i32);
             values.iter().for_each(|v| v.write(out));

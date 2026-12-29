@@ -3580,6 +3580,11 @@ impl Node {
             }
             (window, max_score)
         };
+        // the query phase of a node that joined this one (a search of one
+        // shard) numbers the hits by their Lucene doc ids
+        if let Some(slot) = &outer_params.wire_docs {
+            *slot.lock().unwrap() = Some(window.iter().map(|w| w.doc).collect());
+        }
 
         // FetchContext.docValuesContext: a collapse fetches the doc values
         // of its field (unless they are asked for by that name)

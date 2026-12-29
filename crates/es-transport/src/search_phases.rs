@@ -21,6 +21,8 @@
 //   search/RescoreDocIds.java
 //   search/fetch/ShardFetchRequest.java, search/fetch/ShardFetchSearchRequest.java
 //   search/fetch/FetchSearchResult.java (writeTo)
+//   search/fetch/StreamingFetchPhaseDocsIterator.java, search/fetch/FetchPhaseDocsIterator.java
+//     (the last chunk's doc id order, DocIdToIndex)
 //   common/lucene/Lucene.java (writeTopDocsIncludingShardIndex, writeTotalHits,
 //     readScoreDoc)
 //   cluster/routing/SplitShardCountSummary.java
@@ -879,16 +881,18 @@ impl FetchRequest {
 /// sequence 0. Written as the one chunk a fetch whose hits fit the
 /// chunk's target size sends (the hits array left empty), the hits of a
 /// fetch for a coordinator that did not ask for chunks in the hits array.
+/// FetchSearchResult: `hits` are the fetched documents' Lucene doc ids and
+/// hits in the order the request names them
 pub fn write_fetch_result(
     context_id: &ContextId,
-    hits: Vec<SearchHit>,
+    hits: Vec<(i32, SearchHit)>,
     chunked: bool,
     out: &mut StreamOut,
     version: TransportVersion,
 ) {
     context_id.write(out);
     let with_chunk = chunked && version.supports(self::version("chunked_fetch_phase")) && !hits.is_empty();
-    let (array, chunk) = if with_chunk { (Vec::new(), hits) } else { (hits, Vec::new()) };
+    let (array, chunk) = if with_chunk { (Vec::new(), hits) } else { (hits.into_iter().map(|(_, h)| h).collect(), Vec::new()) };
     SearchHits { total: None, max_score: f32::NAN, hits: array }.write(out, version);
     // profile
     out.write_bool(false);
@@ -897,13 +901,20 @@ pub fn write_fetch_result(
             out.write_long(-1);
             out.write_int(0);
         } else {
+            // StreamingFetchPhaseDocsIterator reads the documents in doc id
+            // order and sends them so, each after its place in the request
+            // (FetchPhaseDocsIterator.DocIdToIndex: a stable sort)
             let positions = version.supports(self::version("chunked_fetch_doc_id_order"));
+            let mut order: Vec<usize> = (0..chunk.len()).collect();
+            if positions {
+                order.sort_by_key(|&i| chunk[i].0);
+            }
             let mut bytes = StreamOut::new();
-            for (i, hit) in chunk.iter().enumerate() {
+            for i in order {
                 if positions {
                     bytes.write_vint(i as i32);
                 }
-                hit.write(&mut bytes, version);
+                chunk[i].1.write(&mut bytes, version);
             }
             out.write_long(0);
             out.write_int(chunk.len() as i32);
@@ -976,6 +987,39 @@ mod tests {
         assert_eq!(r.search.indices, ["*", "-*"]);
         assert!(r.search.source.as_ref().unwrap().query.is_some());
         assert_eq!((r.total_shards, r.local_cluster_alias.as_deref(), r.skip_shard_request), (2, None, true));
+    }
+
+    #[test]
+    fn a_node_query_request_reads_its_highlighting_and_writes_it_back() {
+        use crate::search::Highlight;
+        // the highlight of a search, written again, is the bytes it was read from
+        let written = |h: &Highlight, golden: &[u8]| {
+            let mut out = StreamOut::new();
+            h.write(&mut out);
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            let mut input = StreamIn::new(&bytes);
+            let again = Highlight::read(&mut input).unwrap();
+            let mut out = StreamOut::new();
+            again.write(&mut out);
+            assert_eq!(out.into_bytes(), bytes);
+        };
+        // "fields":[{"title":{}},{"body":{"order":"score"}}]
+        let golden = include_bytes!("../testdata/node_query_request_highlight_order.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let h = r.search.source.as_ref().unwrap().highlight.as_ref().unwrap();
+        assert!(h.use_explicit_field_order);
+        assert_eq!(h.fields.iter().map(|f| (f.name.as_str(), f.options.order)).collect::<Vec<_>>(), [("title", None), ("body", Some(1))]);
+        written(h, golden);
+        // "body":{"no_match_size":25,"highlight_query":{"match":{"body":"zebra"}}}
+        let golden = include_bytes!("../testdata/node_query_request_highlight_no_match.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let h = r.search.source.as_ref().unwrap().highlight.as_ref().unwrap();
+        assert!(!h.use_explicit_field_order);
+        let body = &h.fields[0];
+        assert_eq!((h.fields.len(), body.name.as_str(), body.options.no_match_size), (1, "body", Some(25)));
+        assert!(body.options.highlight_query.is_some() && h.options.highlight_query.is_none());
+        written(h, golden);
     }
 
     #[test]
@@ -1139,15 +1183,43 @@ mod tests {
             shard: None,
             sort_formatted: Vec::new(),
             sort_raw: Vec::new(),
+            highlight_fields: Vec::new(),
         }
     }
 
     #[test]
     fn a_fetch_result_puts_its_hits_in_the_last_chunk() {
-        let hits = vec![hit("1", r#"{"f":"a b","n":1}"#), hit("2", r#"{"f":"b c","n":2}"#)];
+        let hits = vec![(0, hit("1", r#"{"f":"a b","n":1}"#)), (1, hit("2", r#"{"f":"b c","n":2}"#))];
         let mut out = StreamOut::new();
         write_fetch_result(&context(2).unwrap(), hits, true, &mut out, es());
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/fetch_response.bin").to_vec());
+    }
+
+    #[test]
+    fn a_fetch_result_sends_its_hits_in_doc_id_order_each_after_its_place() {
+        // an Elasticsearch 9.6.0 data node's fetch of three highlighted hits
+        let golden = include_bytes!("../testdata/fetch_response_highlight.bin");
+        let mut input = StreamIn::new(golden);
+        let context_id = ContextId::read(&mut input).unwrap();
+        assert!(SearchHits::read(&mut input, es()).unwrap().hits.is_empty());
+        // no profile, the last chunk from the first hit
+        assert!(!input.read_bool().unwrap());
+        assert_eq!(input.read_long().unwrap(), 0);
+        let count = input.read_int().unwrap();
+        let chunk = input.read_byte_array().unwrap();
+        let mut chunk_in = StreamIn::new(&chunk);
+        let mut hits = Vec::new();
+        for doc in 0..count {
+            let place = chunk_in.read_vint().unwrap();
+            hits.push((place, doc, SearchHit::read(&mut chunk_in, es()).unwrap()));
+        }
+        assert!(hits.iter().all(|h| !h.2.highlight_fields.is_empty()));
+        assert!(hits.windows(2).any(|w| w[0].0 > w[1].0), "the places come out of order");
+        // the request names the documents in score order
+        hits.sort_by_key(|h| h.0);
+        let mut out = StreamOut::new();
+        write_fetch_result(&context_id, hits.into_iter().map(|(_, doc, hit)| (doc, hit)).collect(), true, &mut out, es());
+        assert_eq!(out.into_bytes(), golden.to_vec());
     }
 
     #[test]

@@ -1622,6 +1622,7 @@ mod tests {
                     })
                     .collect(),
                 sort_raw: value.iter().cloned().collect(),
+                highlight_fields: Vec::new(),
             })
             .collect();
         let max_score = if sort.is_some() { f32::NAN } else { docs.first().map_or(f32::NAN, |d| d.1) };

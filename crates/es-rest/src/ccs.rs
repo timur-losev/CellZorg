@@ -1770,6 +1770,7 @@ mod tests {
             }),
             sort_formatted: Vec::new(),
             sort_raw: Vec::new(),
+            highlight_fields: Vec::new(),
         }
     }
 
