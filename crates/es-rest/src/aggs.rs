@@ -2568,7 +2568,7 @@ pub fn collect(
     profile::adapt_filters(reader, specs, &resolved, types)?;
     let cx = profile::Cx { reader, types, match_all, match_none, time_series: queries.time_series, query: None };
     profile::describe_tree(&cx, specs, &resolved)?;
-    collect_level(reader, matching, specs, &resolved, types, Top { match_all, points: match_all })
+    collect_level(reader, matching, specs, &resolved, types, Top { match_all, points: match_all, shape: Some(&queries.top) })
 }
 
 /// The queries a shard's aggregations run (aggs/single_bucket.rs): those
@@ -2590,6 +2590,52 @@ pub struct AggQueries {
     /// AggregationContext.isInSortOrderExecutionRequired: the request
     /// holds a time_series aggregation (aggs/time_series.rs)
     pub time_series: bool,
+    /// the shard's top-level query as a composite's leading source looks
+    /// at it (TopShape::of); Other where no query ran
+    pub top: TopShape,
+}
+
+/// The shard's top-level query, as far as a composite's leading source
+/// asks whether it may visit each segment in its own order
+/// (createSortedDocsProducerOrNull): MatchAllDocsQuery, or a
+/// PointRangeQuery or FieldExistsQuery on one field once
+/// LongValuesSource.extractQuery has looked through boosts and constant
+/// scores
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum TopShape {
+    #[default]
+    Other,
+    MatchAll,
+    OnField(String),
+}
+
+impl TopShape {
+    pub fn of(query: &Query) -> TopShape {
+        if query.rewrites_to_match_all() {
+            return TopShape::MatchAll;
+        }
+        // BooleanQuery.rewrite: a lone required clause is the query itself,
+        // a lone filter a constant score over it
+        fn extract(q: &Query) -> &Query {
+            match q {
+                Query::Boost { query, .. } => extract(query),
+                Query::ConstantScore(inner) => extract(inner),
+                Query::Bool { must, should, must_not, filter, minimum_should_match: 0 }
+                    if should.is_empty() && must_not.is_empty() && must.len() + filter.len() == 1 =>
+                {
+                    extract(must.first().or(filter.first()).expect("one clause"))
+                }
+                _ => q,
+            }
+        }
+        match extract(query) {
+            Query::LongRange { field, .. }
+            | Query::IntRange { field, .. }
+            | Query::PointRange { field, .. }
+            | Query::FieldExists { field } => TopShape::OnField(field.clone()),
+            _ => TopShape::Other,
+        }
+    }
 }
 
 pub use random_sampler::shard_random_seed;
@@ -2801,7 +2847,7 @@ fn load_global_ordinals(
 /// Where a level of aggregations sits (AggregatorBase's parent and the
 /// top level query).
 #[derive(Clone, Copy, Default)]
-struct Top {
+struct Top<'a> {
     /// the top level, under a match_all query (a terms aggregation's
     /// filter by filter)
     match_all: bool,
@@ -2809,6 +2855,8 @@ struct Top {
     /// query: min and max read their segments' points
     /// (AggregatorBase.pointReaderIfAvailable)
     points: bool,
+    /// the top level (AggregatorBase's parent null): its query's shape
+    shape: Option<&'a TopShape>,
 }
 
 fn collect_level(
@@ -2834,7 +2882,7 @@ fn collect_level(
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint), r.runtime.as_deref())?
             }
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
-            AggKind::Composite(c) => composite::collect(reader, matching, spec, c, r, types)?,
+            AggKind::Composite(c) => composite::collect(reader, matching, spec, c, r, types, top.shape)?,
             AggKind::MatrixStats(m) => {
                 matrix_stats::collect(reader, matching, m, r.matrix.as_ref().expect("resolved sources"))?
             }

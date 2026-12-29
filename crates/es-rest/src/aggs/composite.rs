@@ -27,7 +27,12 @@
 // are kept in a map and sorted here), the roaring doc id sets of the
 // deferred collection (each bucket keeps its docs), the global ordinal
 // lookups and their caching, the sorted-docs producers and the early
-// termination over an index sort (shortcuts that collect the same keys).
+// termination over an index sort (shortcuts that collect the same keys;
+// whether a segment would take the sorted-docs path is a contract, since
+// the shard result's earlyTerminated flag says it: sorted_docs).
+// CompositeAggregator.java (getLeafCollector, buildIndexSortPrefix),
+// SingleDimensionValuesSource.java (checkIfSortedDocsIsApplicable) and the
+// values sources' createSortedDocsProducerOrNull give that rule.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -1021,9 +1026,22 @@ pub struct ShardComposite {
     formats: Vec<PartFormat>,
     /// the shard's `size` smallest keys past the after key, in order
     buckets: Vec<Bucket<Vec<Part>>>,
+    /// the leading source visited a segment in its own order (sorted_docs)
+    early_terminated: bool,
 }
 
 impl ShardComposite {
+    /// Each source's key format and the buckets, in order (what the
+    /// transport form of the shard result is made of)
+    pub(crate) fn parts(&self) -> (&[PartFormat], &[Bucket<Vec<Part>>]) {
+        (&self.formats, &self.buckets)
+    }
+
+    /// InternalComposite.earlyTerminated
+    pub(crate) fn early_terminated(&self) -> bool {
+        self.early_terminated
+    }
+
     /// Each bucket's sub-aggregation results.
     pub(super) fn sub_lists_mut(&mut self) -> Vec<&mut Vec<ShardAgg>> {
         self.buckets.iter_mut().map(|b| &mut b.subs).collect()
@@ -1040,8 +1058,10 @@ pub(super) fn collect(
     c: &CompositeSpec,
     r: &Resolved,
     types: &FieldTypes,
+    top: Option<&super::TopShape>,
 ) -> Result<ShardAgg, DslError> {
     let built = r.composite.as_ref().expect("a composite's factory");
+    let early_terminated = top.is_some_and(|shape| sorted_docs(reader, c, built, types, shape));
     let leaves = reader.leaves.len();
     let with_subs = !spec.subs.is_empty();
     let tiles: Vec<Option<Cells>> = c
@@ -1134,7 +1154,65 @@ pub(super) fn collect(
         buckets.push(Bucket { key, count, subs });
     }
     let formats = built.sources.iter().map(|b| b.format).collect();
-    Ok(ShardAgg::Composite(Box::new(ShardComposite { formats, buckets })))
+    Ok(ShardAgg::Composite(Box::new(ShardComposite { formats, buckets, early_terminated })))
+}
+
+/// CompositeAggregator.getLeafCollector: whether some segment is one the
+/// leading source visits in its own order
+/// (createSortedDocsProducerOrNull), which ends that segment's collection
+/// early and sets earlyTerminated. Only the top-level composite does
+/// (`shape`: its query's), outside an index sorted by the leading
+/// source's field (buildIndexSortPrefix), for:
+/// - the terms of a string field (GlobalOrdinalValuesSource) under a
+///   MatchAllDocsQuery;
+/// - the longs of a long, short, byte (the check names "int", which no
+///   number type is called: an integer field never is) or date field
+///   (LongValuesSource, rounded or not) under a MatchAllDocsQuery or a
+///   range or exists query on that field.
+///
+/// The source must be ascending, indexed, and not a missing bucket
+/// without an after value; the segment has under half its docs deleted
+/// (checkIfSortedDocsIsApplicable). Over an index sorted by the source's
+/// field the aggregator collects in that order and stops once no later
+/// doc competes, which sets earlyTerminated too: that path is not
+/// modeled, the flag stays false (DIVERGENCES D-0135).
+fn sorted_docs(reader: &IndexReader, c: &CompositeSpec, built: &Built, types: &FieldTypes, shape: &super::TopShape) -> bool {
+    let (Some(s), Some(b)) = (c.sources.first(), built.sources.first()) else { return false };
+    let Some(field) = s.field.as_deref() else { return false };
+    let Some(mapped) = types.mapped(field).filter(|_| b.mapped) else { return false };
+    let after_is_null = built.after.as_ref().is_none_or(|after| matches!(after.first(), Some(Part::Missing) | None));
+    if (s.missing_bucket && after_is_null) || !mapped.indexed || s.desc {
+        return false;
+    }
+    let query_fits = match b.reads {
+        // StringFieldType: keyword, text, match_only_text, flattened and
+        // the analysis-icu collation keyword
+        Reads::Terms => {
+            matches!(mapped.type_name, "keyword" | "text" | "match_only_text" | "flattened" | "icu_collation_keyword")
+                && *shape == super::TopShape::MatchAll
+        }
+        Reads::Longs | Reads::Rounded(_) => {
+            matches!(mapped.type_name, "long" | "short" | "byte" | "date" | "date_nanos")
+                && match shape {
+                    super::TopShape::MatchAll => true,
+                    super::TopShape::OnField(f) => f == field,
+                    super::TopShape::Other => false,
+                }
+        }
+        _ => false,
+    };
+    query_fits
+        && reader.leaves.iter().any(|leaf| {
+            let sorted_by_source = leaf.seg.index_sort.first().is_some_and(|f| f.field() == field && !s.missing_bucket);
+            let mostly_live = match &leaf.live {
+                None => true,
+                Some(bits) => {
+                    let live = bits.iter().filter(|b| **b).count();
+                    live > 0 && live as f64 / leaf.seg.max_doc as f64 >= 0.5
+                }
+            };
+            !sorted_by_source && mostly_live
+        })
 }
 
 // --------------------------------------------------------------- reduce

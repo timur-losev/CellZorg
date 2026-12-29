@@ -414,6 +414,12 @@ pub fn from_es_exception(e: &es_index::errors::EsException) -> WireException {
         }
         _ => (62, ClassFields::Wrapper { name: e.error_type.clone(), status }),
     };
+    // NotSerializableExceptionWrapper(Throwable): the wrapped exception's
+    // name before its message
+    let message = match (id, e.is_elasticsearch) {
+        (62, false) => Some(format!("{}: {}", e.error_type, e.reason)),
+        _ => message,
+    };
     let metadata = e.metadata.iter().map(|(k, v)| (format!("es.{k}"), v.clone())).collect();
     WireException { kind: Kind::Es(EsKind::Named { id, headers: Vec::new(), metadata, fields }), message, cause }
 }

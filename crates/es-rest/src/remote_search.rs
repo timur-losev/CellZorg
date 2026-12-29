@@ -975,6 +975,68 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                 }
                 body.insert("weighted_avg".into(), Value::Object(o));
             }
+            // CompositeAggregationBuilder.doXContentBody: the size, each
+            // source under its name and type, the after key
+            BuilderKind::Composite(c) => {
+                use es_transport::aggregations::{CompositeSourceKind, IntervalType, MISSING_ORDERS};
+                let mut sources = Vec::new();
+                for src in &c.sources {
+                    // CompositeValuesSourceBuilder.toXContent
+                    let mut t = Map::new();
+                    if let Some(f) = &src.field {
+                        t.insert("field".into(), Value::String(f.clone()));
+                    }
+                    t.insert("missing_bucket".into(), Value::Bool(src.missing_bucket));
+                    if src.missing_order != 0 {
+                        t.insert("missing_order".into(), Value::from(MISSING_ORDERS[src.missing_order]));
+                    }
+                    if let Some(id) = src.value_type {
+                        t.insert("value_type".into(), Value::from(es_transport::aggregations::value_type_name(id).unwrap_or("")));
+                    }
+                    if let Some(format) = &src.format {
+                        t.insert("format".into(), Value::String(format.clone()));
+                    }
+                    t.insert("order".into(), Value::from(if src.order == 1 { "desc" } else { "asc" }));
+                    match &src.kind {
+                        CompositeSourceKind::Terms => {}
+                        CompositeSourceKind::Histogram { interval } => {
+                            t.insert("interval".into(), generic_json(&Generic::Double(*interval))?);
+                        }
+                        // the offset, which the builder's own XContent
+                        // leaves out, goes too: this JSON is the search
+                        // this node runs
+                        CompositeSourceKind::DateHistogram { interval, interval_type, time_zone, offset } => {
+                            match (interval_type, interval) {
+                                (IntervalType::Fixed, Some(i)) => {
+                                    t.insert("fixed_interval".into(), Value::String(i.clone()));
+                                }
+                                (IntervalType::Calendar, Some(i)) => {
+                                    t.insert("calendar_interval".into(), Value::String(i.clone()));
+                                }
+                                _ => {}
+                            }
+                            if let Some(z) = time_zone {
+                                t.insert("time_zone".into(), Value::String(z.clone()));
+                            }
+                            if *offset != 0 {
+                                t.insert("offset".into(), Value::from(*offset));
+                            }
+                        }
+                    }
+                    let mut typed = Map::new();
+                    typed.insert(src.kind.type_name().into(), Value::Object(t));
+                    let mut named = Map::new();
+                    named.insert(src.name.clone(), Value::Object(typed));
+                    sources.push(Value::Object(named));
+                }
+                let mut o = Map::new();
+                o.insert("size".into(), Value::from(c.size));
+                o.insert("sources".into(), Value::Array(sources));
+                if let Some(after) = &c.after {
+                    o.insert("after".into(), generic_json(after)?);
+                }
+                body.insert("composite".into(), Value::Object(o));
+            }
             // AdjacencyMatrixAggregationBuilder.internalXContent
             BuilderKind::Adjacency { filters, separator } => {
                 let mut o = Map::new();

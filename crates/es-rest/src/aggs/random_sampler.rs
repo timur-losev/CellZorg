@@ -344,7 +344,7 @@ pub(super) fn collect(
     top: Top,
 ) -> Result<ShardAgg, DslError> {
     // the sub-aggregations' level: their parent is this sampler
-    let below = Top { match_all: false, points: top.points };
+    let below = Top { match_all: false, points: top.points, shape: None };
     let hash = rs.shard_seed.unwrap_or(r.shard_seed);
     // below probability 1, the query's own matches when the query phase
     // collects fewer (min_score, terminate_after)

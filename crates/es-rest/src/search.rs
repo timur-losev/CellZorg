@@ -1281,7 +1281,7 @@ impl Translated {
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
         let global = crate::nested_helper::build_filtered_query_sliced(Query::MatchAll, self.alias_filter.clone(), slice, &types);
-        Ok(crate::aggs::AggQueries { filters, global, shard_seed: 0, main: None, time_series: false })
+        Ok(crate::aggs::AggQueries { filters, global, shard_seed: 0, main: None, time_series: false, top: Default::default() })
     }
 }
 
@@ -3017,10 +3017,11 @@ impl Node {
                         // a random_sampler below probability 1 samples the
                         // query's matches that min_score or terminate_after
                         // keep from the collector it bypasses
-                        let agg_queries = match translated.limits.none() {
+                        let mut agg_queries = match translated.limits.none() {
                             true => agg_queries.clone(),
                             false => crate::aggs::AggQueries { main: Some((*query).clone()), ..agg_queries.clone() },
                         };
+                        agg_queries.top = crate::aggs::TopShape::of(query);
                         crate::aggs::profile::shard_query(query);
                         Some(crate::aggs::collect(
                             &mut *reader,
@@ -3084,6 +3085,7 @@ impl Node {
                         };
                         let types = dsl::FieldTypes::Mapping(kinds);
                         crate::aggs::profile::shard_query(query);
+                        let agg_queries = crate::aggs::AggQueries { top: crate::aggs::TopShape::of(query), ..agg_queries.clone() };
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,

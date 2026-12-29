@@ -34,6 +34,9 @@
 //     metrics/{WeightedAvgAggregationBuilder,InternalWeightedAvg}.java, and from the repository
 //     root modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/adjacency/
 //     {AdjacencyMatrixAggregationBuilder,InternalAdjacencyMatrix}.java
+//   bucket/composite/{CompositeAggregationBuilder,CompositeValuesSourceParserHelper,
+//     CompositeValuesSourceBuilder,TermsValuesSourceBuilder,HistogramValuesSourceBuilder,
+//     DateHistogramValuesSourceBuilder,MissingOrder,InternalComposite,CompositeKey}.java
 //   InternalAggregation.java (writeTo, writeSize), InternalAggregations.java
 //   bucket/terms/{InternalTerms,InternalMappedTerms,StringTerms,LongTerms,DoubleTerms,
 //     UnmappedTerms}.java
@@ -268,6 +271,222 @@ pub enum BuilderKind {
     WeightedAvg { fields: Vec<(String, FieldConfig)>, value_type: Option<u8>, format: Option<String> },
     /// adjacency_matrix: its keyed filters and separator
     Adjacency { filters: Vec<(String, Query)>, separator: String },
+    Composite(Box<CompositeBuilder>),
+}
+
+/// CompositeAggregationBuilder: its sources, size and after key (a
+/// generic map)
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompositeBuilder {
+    pub sources: Vec<CompositeSource>,
+    pub size: i32,
+    pub after: Option<Generic>,
+}
+
+/// MissingOrder's names, by ordinal
+pub const MISSING_ORDERS: [&str; 3] = ["default", "first", "last"];
+
+/// A CompositeValuesSourceBuilder: its name, field, value type hint,
+/// missing bucket and order, sort order (SortOrder ordinal: asc 0, desc
+/// 1), format and its kind's own state. Scripts are refused, as are
+/// geotile_grid sources.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompositeSource {
+    pub name: String,
+    pub field: Option<String>,
+    pub value_type: Option<u8>,
+    pub missing_bucket: bool,
+    pub missing_order: usize,
+    pub order: usize,
+    pub format: Option<String>,
+    pub kind: CompositeSourceKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompositeSourceKind {
+    Terms,
+    /// the DateIntervalWrapper's expression and type, the time zone id
+    /// and the offset
+    DateHistogram { interval: Option<String>, interval_type: IntervalType, time_zone: Option<String>, offset: i64 },
+    Histogram { interval: f64 },
+}
+
+impl CompositeSourceKind {
+    /// CompositeValuesSourceParserHelper's codes
+    fn code(&self) -> u8 {
+        match self {
+            CompositeSourceKind::Terms => 0,
+            CompositeSourceKind::DateHistogram { .. } => 1,
+            CompositeSourceKind::Histogram { .. } => 2,
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            CompositeSourceKind::Terms => "terms",
+            CompositeSourceKind::DateHistogram { .. } => "date_histogram",
+            CompositeSourceKind::Histogram { .. } => "histogram",
+        }
+    }
+}
+
+impl CompositeBuilder {
+    fn read(input: &mut StreamIn<'_>) -> Result<CompositeBuilder> {
+        let n = input.read_vint()?;
+        let mut sources = Vec::new();
+        for _ in 0..n.max(0) {
+            let code = input.read_byte()?;
+            if code == 3 {
+                return not_supported("the geotile_grid source of a [composite] aggregation");
+            }
+            if code > 3 {
+                return Err(StreamError(format!("Invalid code {code}")).into());
+            }
+            let name = input.read_string()?;
+            let field = input.read_optional_string()?;
+            if input.read_bool()? {
+                return not_supported("the script of a [composite] aggregation's source");
+            }
+            let value_type = if input.read_bool()? { Some(read_value_type(input)?) } else { None };
+            let missing_bucket = input.read_bool()?;
+            let missing_order = input.read_enum(MISSING_ORDERS.len())?;
+            let order = input.read_enum(2)?;
+            let format = input.read_optional_string()?;
+            let kind = match code {
+                0 => CompositeSourceKind::Terms,
+                1 => {
+                    // DateIntervalWrapper(StreamInput)
+                    let interval = input.read_optional_string()?;
+                    let interval_type = match input.read_enum(5)? {
+                        0 => IntervalType::None,
+                        1 => IntervalType::Fixed,
+                        2 => IntervalType::Calendar,
+                        _ => return not_supported("a legacy date histogram interval"),
+                    };
+                    let time_zone = if input.read_bool()? { Some(input.read_string()?) } else { None };
+                    CompositeSourceKind::DateHistogram { interval, interval_type, time_zone, offset: input.read_long()? }
+                }
+                _ => CompositeSourceKind::Histogram { interval: input.read_double()? },
+            };
+            sources.push(CompositeSource { name, field, value_type, missing_bucket, missing_order, order, format, kind });
+        }
+        let size = input.read_vint()?;
+        let after = if input.read_bool()? { Some(input.read_generic()?) } else { None };
+        Ok(CompositeBuilder { sources, size, after })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_vint(self.sources.len() as i32);
+        for s in &self.sources {
+            out.write_byte(s.kind.code());
+            out.write_string(&s.name);
+            out.write_optional_string(s.field.as_deref());
+            // no script
+            out.write_bool(false);
+            out.write_bool(s.value_type.is_some());
+            if let Some(id) = s.value_type {
+                out.write_byte(id);
+            }
+            out.write_bool(s.missing_bucket);
+            out.write_enum(s.missing_order);
+            out.write_enum(s.order);
+            out.write_optional_string(s.format.as_deref());
+            match &s.kind {
+                CompositeSourceKind::Terms => {}
+                CompositeSourceKind::DateHistogram { interval, interval_type, time_zone, offset } => {
+                    out.write_optional_string(interval.as_deref());
+                    out.write_enum(match interval_type {
+                        IntervalType::None => 0,
+                        IntervalType::Fixed => 1,
+                        IntervalType::Calendar => 2,
+                    });
+                    out.write_bool(time_zone.is_some());
+                    if let Some(z) = time_zone {
+                        out.write_string(z);
+                    }
+                    out.write_long(*offset);
+                }
+                CompositeSourceKind::Histogram { interval } => out.write_double(*interval),
+            }
+        }
+        out.write_vint(self.size);
+        out.write_bool(self.after.is_some());
+        if let Some(after) = &self.after {
+            out.write_generic(after);
+        }
+    }
+}
+
+/// InternalComposite: its size, sources' names and formats, sort
+/// directions (reverse muls) and missing orders, buckets, after key and
+/// whether a shard terminated early
+#[derive(Debug, Clone, PartialEq)]
+pub struct InternalComposite {
+    pub size: i32,
+    pub source_names: Vec<String>,
+    pub formats: Vec<DocValueFormat>,
+    pub reverse_muls: Vec<i32>,
+    pub missing_orders: Vec<usize>,
+    pub buckets: Vec<CompositeBucket>,
+    /// the raw key of the last bucket
+    pub after_key: Option<Vec<Generic>>,
+    pub early_terminated: bool,
+}
+
+/// An InternalComposite bucket: its raw key (null for a missing value),
+/// the formats of its key and its doc count and sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompositeBucket {
+    pub key: Vec<Generic>,
+    pub formats: Vec<DocValueFormat>,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
+}
+
+impl CompositeBucket {
+    /// InternalBucket.canUseFormats: a null key part is never formatted
+    pub fn can_use_formats(&self, formats: &[DocValueFormat]) -> bool {
+        self.key.iter().zip(&self.formats).zip(formats).all(|((k, own), other)| matches!(k, Generic::Null) || own == other)
+    }
+}
+
+impl InternalComposite {
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_vint(self.size);
+        out.write_string_collection(&self.source_names);
+        self.formats.iter().for_each(|f| f.write(out));
+        out.write_vint(self.reverse_muls.len() as i32);
+        self.reverse_muls.iter().for_each(|m| out.write_int(*m));
+        out.write_vint(self.missing_orders.len() as i32);
+        self.missing_orders.iter().for_each(|o| out.write_enum(*o));
+        if version.supports(TransportVersion::from_name("composite_per_bucket_formats")) {
+            // writeBucketFormats: the buckets that cannot use the
+            // composite's formats, by index, in the order of the HashMap
+            // that holds them (an Integer's hash is its value)
+            let own: Vec<(usize, &CompositeBucket)> =
+                self.buckets.iter().enumerate().filter(|(_, b)| !b.can_use_formats(&self.formats)).collect();
+            let hashes: Vec<i32> = own.iter().map(|(i, _)| *i as i32).collect();
+            out.write_vint(own.len() as i32);
+            for (i, b) in core_codec_lucene::java_hash::hash_code_order(&hashes).into_iter().map(|j| own[j]) {
+                out.write_vint(i as i32);
+                b.formats.iter().for_each(|f| f.write(out));
+            }
+        }
+        out.write_vint(self.buckets.len() as i32);
+        for b in &self.buckets {
+            // CompositeKey.writeTo: writeArray of generic values
+            out.write_vint(b.key.len() as i32);
+            b.key.iter().for_each(|v| out.write_generic(v));
+            out.write_vlong(b.doc_count);
+            write_aggregations(&b.aggs, out, version);
+        }
+        out.write_bool(self.after_key.is_some());
+        if let Some(key) = &self.after_key {
+            out.write_vint(key.len() as i32);
+            key.iter().for_each(|v| out.write_generic(v));
+        }
+        out.write_bool(self.early_terminated);
+    }
 }
 
 /// A MultiValuesSourceFieldConfig: its field, missing value, time zone,
@@ -495,7 +714,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 21] = [
+const BUILDER_TYPES: [&str; 22] = [
+    "composite",
     "adjacency_matrix",
     "weighted_avg",
     "nested",
@@ -543,6 +763,7 @@ impl BuilderKind {
             BuilderKind::Diversified { .. } => "diversified_sampler",
             BuilderKind::WeightedAvg { .. } => "weighted_avg",
             BuilderKind::Adjacency { .. } => "adjacency_matrix",
+            BuilderKind::Composite(_) => "composite",
         }
     }
 }
@@ -659,6 +880,7 @@ impl AggregationBuilder {
                 }
                 BuilderKind::Adjacency { filters, separator }
             }
+            (None, "composite") => BuilderKind::Composite(Box::new(CompositeBuilder::read(input)?)),
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -719,6 +941,7 @@ impl AggregationBuilder {
                 }
                 out.write_optional_string(format.as_deref());
             }
+            BuilderKind::Composite(c) => c.write(out),
             BuilderKind::Adjacency { filters, separator } => {
                 out.write_vint(filters.len() as i32);
                 out.write_string(separator);
@@ -1325,6 +1548,7 @@ pub enum InternalBody {
     Filters { keyed: bool, keyed_bucket: bool, buckets: Vec<FiltersBucket> },
     /// InternalAdjacencyMatrix: its non-empty buckets
     Adjacency(Vec<FiltersBucket>),
+    Composite(Box<InternalComposite>),
     /// InternalRange and InternalDateRange (`date`)
     Range { date: bool, format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
     /// InternalCardinality: its format (always RAW) and sketch, none when
@@ -1702,6 +1926,7 @@ impl InternalAggregation {
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
             InternalBody::Adjacency(_) => "adjacency_matrix",
+            InternalBody::Composite(_) => "composite",
             InternalBody::Range { date: false, .. } => "range",
             InternalBody::Range { date: true, .. } => "date_range",
             InternalBody::Cardinality { .. } => "cardinality",
@@ -1806,6 +2031,7 @@ impl InternalAggregation {
                     write_aggregations(&b.aggs, out, version);
                 }
             }
+            InternalBody::Composite(c) => c.write(out, version),
             InternalBody::Adjacency(buckets) => {
                 out.write_vint(buckets.len() as i32);
                 for b in buckets {
@@ -2468,6 +2694,42 @@ mod tests {
             },
         };
         assert_eq!(written(&[hdr]), include_bytes!("../testdata/aggregations_hdr_empty.bin").to_vec());
+    }
+
+    #[test]
+    fn composite_results_are_written_as_a_data_node_writes_them() {
+        // a node's reduction of three shards' composite over a
+        // `calendar_interval: 1d` date_histogram (its keys raw, the
+        // segments visited in date order: early terminated), and over an
+        // unmapped field's missing bucket and a keyword (captured from
+        // Elasticsearch)
+        let composite = |names: &[&str], keys: Vec<(Vec<Generic>, i64)>, early_terminated: bool| {
+            let formats = vec![DocValueFormat::Raw; names.len()];
+            let buckets: Vec<CompositeBucket> = keys
+                .into_iter()
+                .map(|(key, doc_count)| CompositeBucket { key, formats: formats.clone(), doc_count, aggs: Vec::new() })
+                .collect();
+            InternalAggregation {
+                name: "c".into(),
+                metadata: Generic::Null,
+                body: InternalBody::Composite(Box::new(InternalComposite {
+                    size: 10,
+                    source_names: names.iter().map(|n| n.to_string()).collect(),
+                    reverse_muls: vec![1; names.len()],
+                    missing_orders: vec![0; names.len()],
+                    after_key: buckets.last().map(|b| b.key.clone()),
+                    formats,
+                    buckets,
+                    early_terminated,
+                })),
+            }
+        };
+        let day = |d: i64| (vec![Generic::Long(1_577_836_800_000 + d * 86_400_000)], 12);
+        let dates = composite(&["t"], vec![day(0), day(1), day(2), day(3)], true);
+        assert_eq!(written(&[dates]), include_bytes!("../testdata/aggregations_composite_dates.bin").to_vec());
+        let k = |term: &str, doc_count: i64| (vec![Generic::Null, Generic::BytesRef(term.as_bytes().to_vec())], doc_count);
+        let missing = composite(&["x", "k"], vec![k("k0", 7), k("k1", 13), k("k2", 14), k("k4", 14)], false);
+        assert_eq!(written(&[missing]), include_bytes!("../testdata/aggregations_composite_missing.bin").to_vec());
     }
 
     #[test]

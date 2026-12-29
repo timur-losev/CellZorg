@@ -1337,6 +1337,57 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_composite_aggregations() {
+        use crate::aggregations::{BuilderKind, CompositeSourceKind, IntervalType};
+        let composite = |golden: &[u8]| {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            let tree = source.aggregations.unwrap();
+            let BuilderKind::Composite(c) = &tree.aggs[0].kind else { panic!("{:?}", tree.aggs[0].kind) };
+            (**c).clone()
+        };
+        // "c":{"composite":{"sources":[{"t":{"date_histogram":{"field":"t","fixed_interval":"12h",
+        // "time_zone":"+02:00","format":"yyyy-MM-dd HH:mm","offset":"1h"}}}]}}
+        let c = composite(include_bytes!("../testdata/node_query_request_aggs_composite_dates.bin"));
+        assert_eq!((c.size, c.sources.len(), &c.after), (10, 1, &None));
+        let t = &c.sources[0];
+        assert_eq!((t.name.as_str(), t.field.as_deref(), t.format.as_deref(), t.order), ("t", Some("t"), Some("yyyy-MM-dd HH:mm"), 0));
+        assert_eq!(
+            t.kind,
+            CompositeSourceKind::DateHistogram {
+                interval: Some("12h".into()),
+                interval_type: IntervalType::Fixed,
+                time_zone: Some("+02:00".into()),
+                offset: 3_600_000,
+            }
+        );
+        // "c":{"composite":{"size":2,"sources":[{"t":{"date_histogram":{"field":"t",
+        // "calendar_interval":"1M","missing_bucket":true,"missing_order":"first"}}},
+        // {"k":{"terms":{"field":"k"}}}],"after":{"t":null,"k":"a"}}}
+        let c = composite(include_bytes!("../testdata/node_query_request_aggs_composite_after.bin"));
+        assert_eq!(c.size, 2);
+        let (t, k) = (&c.sources[0], &c.sources[1]);
+        assert_eq!((t.missing_bucket, t.missing_order, k.missing_bucket, k.kind.clone()), (true, 1, false, CompositeSourceKind::Terms));
+        assert!(matches!(&t.kind, CompositeSourceKind::DateHistogram { interval: Some(i), interval_type: IntervalType::Calendar, .. } if i == "1M"));
+        let Some(Generic::Map { entries, .. }) = &c.after else { panic!("{:?}", c.after) };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.iter().find(|(key, _)| *key == Generic::String("t".into())).map(|e| &e.1), Some(&Generic::Null));
+        // "c":{"composite":{"sources":[{"h":{"histogram":{"field":"d","interval":5}}},
+        // {"b":{"terms":{"field":"b"}}}]},"aggs":{"s":{"sum":{"field":"n"}},"m":{"max":{"field":"d"}}}}
+        let golden = include_bytes!("../testdata/node_query_request_aggs_composite_histogram.bin");
+        let c = composite(golden);
+        assert_eq!(c.sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["h", "b"]);
+        assert_eq!(c.sources[0].kind, CompositeSourceKind::Histogram { interval: 5.0 });
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let tree = r.search.source.unwrap().aggregations.unwrap();
+        assert_eq!(tree.aggs[0].subs.aggs.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["s", "m"]);
+    }
+
+    #[test]
     fn a_suggest_only_node_query_response_holds_each_shards_term_suggestions() {
         // "suggest":{"s1":{"text":"fox","term":{"field":"body","suggest_mode":"popular",...,"shard_size":2}}}
         let session = || "COik_IMxQniazXYVnsvPzA".to_string();

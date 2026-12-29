@@ -48,6 +48,10 @@
 //   metrics/TopHitsAggregator.java (buildAggregation, buildEmptyAggregation),
 //     metrics/InternalTopHits.java (its reducer, extractSearchHits,
 //     buildFormattedSortValues)
+//   bucket/composite/InternalComposite.java (getLeaderReducer,
+//     InternalBucket.compareKey, formatsForBuckets),
+//     bucket/composite/MissingOrder.java (compareAnyValueToMissing),
+//     bucket/composite/CompositeAggregator.java (buildAggregations)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -70,6 +74,7 @@ use std::cmp::Ordering;
 use core_codec_lucene::java_hash::{compute_if_absent_hash_order, string_hash_code, JavaHashSet};
 use core_codec_lucene::priority_queue::PriorityQueue;
 use core_codec_lucene::segment_writer::sortable_long_to_double;
+use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_data::rounding::DateTimeUnit;
 use es_transport::aggregations::{
@@ -77,7 +82,8 @@ use es_transport::aggregations::{
     HdrState, PercentilesConfig, DateHistogramBuilder, DateHistogramEmpty,
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
-    TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource,
+    TermsBuilder, TermsKind, TopHitsBuilder, TopHitsDoc, TopHitsDocs, TopHitsResult, ValuesSource, CompositeBucket,
+    InternalComposite,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
@@ -125,6 +131,7 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
             InternalBody::Filters { buckets, .. } | InternalBody::Adjacency(buckets) => {
                 buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target))
             }
+            InternalBody::Composite(c) => c.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::Range { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             _ => {}
         }
@@ -199,6 +206,7 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
                 })
                 .collect::<Result<Vec<_>, EsException>>()?,
         ),
+        (BuilderKind::Composite(c), ShardAgg::Composite(s)) => InternalBody::Composite(Box::new(shard_composite(b, c, s, empty)?)),
         (BuilderKind::Nested(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Nested, *doc_count, aggs, empty)?,
         (BuilderKind::ReverseNested(_), ShardAgg::Single { doc_count, aggs }) => {
             single(b, SingleKind::ReverseNested, *doc_count, aggs, empty)?
@@ -441,6 +449,142 @@ fn wire_format(f: Format, requested: Option<&str>) -> Result<DocValueFormat, EsE
             None => return Err(EsException::internal("a decimal format without its pattern")),
         },
     })
+}
+
+/// CompositeAggregator.buildAggregations: the shard's buckets in key
+/// order with the sources' formats, the last bucket's key the after key,
+/// whether the collection ended early (composite::sorted_docs).
+fn shard_composite(
+    b: &AggregationBuilder,
+    c: &es_transport::aggregations::CompositeBuilder,
+    s: &super::composite::ShardComposite,
+    empty: bool,
+) -> Result<InternalComposite, EsException> {
+    use super::composite::{Part, PartFormat};
+    use es_transport::aggregations::CompositeSourceKind;
+    let (formats, buckets) = s.parts();
+    if formats.len() != c.sources.len() {
+        return Err(EsException::internal(format!("{} formats for the {} sources of [{}]", formats.len(), c.sources.len(), b.name)));
+    }
+    let formats = formats
+        .iter()
+        .zip(&c.sources)
+        .map(|(f, source)| {
+            Ok(match f {
+                PartFormat::Raw => DocValueFormat::Raw,
+                PartFormat::Boolean => DocValueFormat::Bool,
+                PartFormat::Ip => DocValueFormat::Ip,
+                PartFormat::Tsid => DocValueFormat::Tsid,
+                // DateHistogramValuesSourceBuilder: the source's time zone
+                PartFormat::Date { f, nanos, .. } => DocValueFormat::DateTime {
+                    pattern: f.pattern().to_string(),
+                    locale: es_data::date::locale_string(f.locale()).to_string(),
+                    zone: match &source.kind {
+                        CompositeSourceKind::DateHistogram { time_zone: Some(z), .. } => z.clone(),
+                        _ => "Z".to_string(),
+                    },
+                    nanos: *nanos,
+                    format_sort_values: false,
+                },
+                PartFormat::RoutingHash | PartFormat::GeoTile => {
+                    return Err(not_supported(&format!("the keys of the [{}] source of the composite [{}]", source.name, b.name)))
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, EsException>>()?;
+    let key = |k: &[Part]| -> Vec<Generic> {
+        k.iter()
+            .map(|p| match p {
+                Part::Missing => Generic::Null,
+                Part::Long(v) => Generic::Long(*v),
+                Part::Double(v) => Generic::Double(sortable_long_to_double(*v)),
+                Part::Bytes(bytes) => Generic::BytesRef(bytes.clone()),
+            })
+            .collect()
+    };
+    let buckets = buckets
+        .iter()
+        .map(|bk| {
+            Ok(CompositeBucket {
+                key: key(&bk.key),
+                formats: formats.clone(),
+                doc_count: bk.count as i64,
+                aggs: results_of(&b.subs, &bk.subs, empty)?,
+            })
+        })
+        .collect::<Result<Vec<_>, EsException>>()?;
+    Ok(InternalComposite {
+        size: c.size,
+        source_names: c.sources.iter().map(|s| s.name.clone()).collect(),
+        reverse_muls: c.sources.iter().map(|s| if s.order == 1 { -1 } else { 1 }).collect(),
+        missing_orders: c.sources.iter().map(|s| s.missing_order).collect(),
+        after_key: buckets.last().map(|b| b.key.clone()),
+        formats,
+        buckets,
+        early_terminated: s.early_terminated(),
+    })
+}
+
+/// InternalBucket.compareKey: by each part, a null one placed by its
+/// missing order, the others by compareTo times the reverse mul. Parts of
+/// different classes (one source over fields of different types in the
+/// indices searched) fail as the cast in `a`'s compareTo does.
+fn composite_key_cmp(a: &[Generic], b: &[Generic], reverse_muls: &[i32], missing_orders: &[usize]) -> Result<Ordering, EsException> {
+    // the class and, for the message, its module and loader
+    fn class(g: &Generic) -> (&'static str, &'static str) {
+        match g {
+            Generic::Long(_) => ("java.lang.Long", "java.base of loader 'bootstrap'"),
+            Generic::Double(_) => ("java.lang.Double", "java.base of loader 'bootstrap'"),
+            _ => ("org.apache.lucene.util.BytesRef", "org.apache.lucene.core@10.5.2 of loader 'app'"),
+        }
+    }
+    // MissingOrder.compareAnyValueToMissing: DEFAULT the reverse mul,
+    // FIRST 1, LAST -1
+    let any_to_missing = |i: usize| match missing_orders[i] {
+        1 => 1,
+        2 => -1,
+        _ => reverse_muls[i],
+    };
+    for i in 0..a.len() {
+        let c = match (&a[i], &b[i]) {
+            (Generic::Null, Generic::Null) => 0,
+            (Generic::Null, _) => -any_to_missing(i),
+            (_, Generic::Null) => any_to_missing(i),
+            (Generic::Long(x), Generic::Long(y)) => x.cmp(y) as i32 * reverse_muls[i],
+            (Generic::Double(x), Generic::Double(y)) => java_double_compare(*x, *y) as i32 * reverse_muls[i],
+            (Generic::BytesRef(x), Generic::BytesRef(y)) => x.cmp(y) as i32 * reverse_muls[i],
+            // Comparable.compareTo casts its argument to the receiver's class
+            (x, y) => {
+                let ((target, target_module), (other, other_module)) = (class(x), class(y));
+                let modules = if target_module == other_module {
+                    format!("{other} and {target} are in module {target_module}")
+                } else {
+                    format!("{other} is in module {other_module}; {target} is in module {target_module}")
+                };
+                return Err(EsException {
+                    status: 500,
+                    ..EsException::java("class_cast_exception", format!("class {other} cannot be cast to class {target} ({modules})"))
+                });
+            }
+        };
+        if c != 0 {
+            return Ok(c.cmp(&0));
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
+/// InternalComposite.formatsForBuckets: for each source, the format of the
+/// last bucket with a key for it (a null key is never formatted)
+fn formats_for_buckets(buckets: &[CompositeBucket], default: &[DocValueFormat]) -> Vec<DocValueFormat> {
+    let Some(last) = buckets.last() else { return default.to_vec() };
+    let mut result = last.formats.clone();
+    for (i, slot) in result.iter_mut().enumerate() {
+        if let Some(b) = buckets.iter().rev().find(|b| !matches!(b.key[i], Generic::Null)) {
+            *slot = b.formats[i].clone();
+        }
+    }
+    result
 }
 
 /// InternalSingleBucketAggregation: the bucket's doc count and
@@ -739,6 +883,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::Single { .. }
             | InternalBody::Filters { .. }
             | InternalBody::Adjacency(_)
+            | InternalBody::Composite(_)
             | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
@@ -910,6 +1055,68 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 .map(|((key, doc_count), lists)| Ok(FiltersBucket { key, doc_count, aggs: reduce_several(lists, size)? }))
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Filters { keyed, keyed_bucket, buckets }
+        }
+        // InternalComposite.getLeaderReducer: the shards' sorted buckets
+        // merged through a priority queue, each key's buckets reduced with
+        // the first one's key and formats, the first `size` kept
+        InternalBody::Composite(first) => {
+            let (size_limit, names, formats, reverse_muls, missing_orders) = (
+                first.size,
+                first.source_names.clone(),
+                first.formats.clone(),
+                first.reverse_muls.clone(),
+                first.missing_orders.clone(),
+            );
+            let mut early_terminated = false;
+            let mut lists = Vec::new();
+            for a in aggs {
+                let InternalBody::Composite(c) = a.body else { continue };
+                early_terminated |= c.early_terminated;
+                if !c.buckets.is_empty() {
+                    lists.push(c.buckets);
+                }
+            }
+            // the first comparison that fails fails the reduction, as its
+            // exception does
+            let (rm, mo) = (&reverse_muls, &missing_orders);
+            let failure: std::cell::RefCell<Option<EsException>> = std::cell::RefCell::new(None);
+            let cmp = |x: &CompositeBucket, y: &CompositeBucket| {
+                if failure.borrow().is_some() {
+                    return Ordering::Equal;
+                }
+                composite_key_cmp(&x.key, &y.key, rm, mo).unwrap_or_else(|e| {
+                    *failure.borrow_mut() = Some(e);
+                    Ordering::Equal
+                })
+            };
+            let groups = merge_groups(lists, |x, y| cmp(x, y) == Ordering::Less, |x, y| cmp(x, y) == Ordering::Equal);
+            if let Some(e) = failure.into_inner() {
+                return Err(e);
+            }
+            let mut buckets = Vec::new();
+            for group in groups.into_iter().take(size_limit.max(0) as usize) {
+                let mut group = group.into_iter();
+                let proto = group.next().expect("a group holds a bucket");
+                let (key, bucket_formats) = (proto.key, proto.formats);
+                let mut doc_count = proto.doc_count;
+                let mut lists = vec![proto.aggs];
+                for b in group {
+                    doc_count += b.doc_count;
+                    lists.push(b.aggs);
+                }
+                buckets.push(CompositeBucket { key, formats: bucket_formats, doc_count, aggs: reduce_several(lists, size)? });
+            }
+            let reduced_formats = formats_for_buckets(&buckets, &formats);
+            InternalBody::Composite(Box::new(InternalComposite {
+                size: size_limit,
+                source_names: names,
+                formats: reduced_formats,
+                reverse_muls,
+                missing_orders,
+                after_key: buckets.last().map(|b| b.key.clone()),
+                buckets,
+                early_terminated,
+            }))
         }
         // InternalAdjacencyMatrix.getLeaderReducer: the buckets of each key
         // reduced together, the non-empty ones sorted by key
@@ -1768,5 +1975,59 @@ mod tests {
         let b = top_hits(1, Some(LuceneSortType::Long), vec![(1, f32::NAN, Some(SortFieldValue::Long(9)), "b1")]);
         let e = reduce_group(vec![a, b], 2).unwrap_err();
         assert_eq!(e.reason, "Can't sort on field [f]; the field has incompatible sort types: [STRING] and [LONG] across shards!");
+    }
+
+    fn composite(size: i32, desc: bool, missing_order: usize, keys: Vec<(Generic, i64)>) -> InternalAggregation {
+        let buckets: Vec<CompositeBucket> = keys
+            .into_iter()
+            .map(|(k, doc_count)| CompositeBucket { key: vec![k], formats: vec![DocValueFormat::Raw], doc_count, aggs: Vec::new() })
+            .collect();
+        InternalAggregation {
+            name: "c".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Composite(Box::new(InternalComposite {
+                size,
+                source_names: vec!["k".into()],
+                formats: vec![DocValueFormat::Raw],
+                reverse_muls: vec![if desc { -1 } else { 1 }],
+                missing_orders: vec![missing_order],
+                after_key: buckets.last().map(|b| b.key.clone()),
+                buckets,
+                early_terminated: false,
+            })),
+        }
+    }
+
+    #[test]
+    fn composites_merge_by_key_in_their_order_and_keep_size_buckets() {
+        let b = |s: &str| Generic::BytesRef(s.as_bytes().to_vec());
+        // descending, a null last by its missing order
+        let x = composite(3, true, 2, vec![(b("c"), 1), (b("a"), 2), (Generic::Null, 4)]);
+        let y = composite(3, true, 2, vec![(b("b"), 3), (b("a"), 5)]);
+        let out = partial_reduce(vec![vec![x], vec![y]]).unwrap().unwrap();
+        let InternalBody::Composite(c) = &out[0].body else { panic!("a composite") };
+        let got: Vec<(&Generic, i64)> = c.buckets.iter().map(|b| (&b.key[0], b.doc_count)).collect();
+        assert_eq!(got, vec![(&b("c"), 1), (&b("b"), 3), (&b("a"), 7)]);
+        assert_eq!(c.after_key, Some(vec![b("a")]));
+        // ascending by default, where a null comes first
+        let x = composite(10, false, 0, vec![(Generic::Long(2), 1)]);
+        let y = composite(10, false, 0, vec![(Generic::Null, 2), (Generic::Long(1), 1)]);
+        let out = partial_reduce(vec![vec![x], vec![y]]).unwrap().unwrap();
+        let InternalBody::Composite(c) = &out[0].body else { panic!("a composite") };
+        assert_eq!(c.buckets.iter().map(|b| b.key[0].clone()).collect::<Vec<_>>(), [Generic::Null, Generic::Long(1), Generic::Long(2)]);
+    }
+
+    #[test]
+    fn composite_keys_of_different_classes_fail_the_reduction_as_their_cast_does() {
+        let x = composite(10, false, 0, vec![(Generic::Long(5), 1)]);
+        let y = composite(10, false, 0, vec![(Generic::Double(5.0), 1)]);
+        let e = partial_reduce(vec![vec![x], vec![y]]).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.status), ("class_cast_exception", 500));
+        assert!(e.reason.ends_with("(java.lang.Double and java.lang.Long are in module java.base of loader 'bootstrap')")
+            || e.reason.ends_with("(java.lang.Long and java.lang.Double are in module java.base of loader 'bootstrap')"), "{}", e.reason);
+        let x = composite(10, false, 0, vec![(Generic::BytesRef(b"a".to_vec()), 1)]);
+        let y = composite(10, false, 0, vec![(Generic::Long(5), 1)]);
+        let e = partial_reduce(vec![vec![x], vec![y]]).unwrap_err();
+        assert!(e.reason.contains("org.apache.lucene.util.BytesRef is in module org.apache.lucene.core@10.5.2 of loader 'app'"), "{}", e.reason);
     }
 }
