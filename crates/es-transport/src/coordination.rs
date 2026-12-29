@@ -22,6 +22,9 @@
 //     serializeFullClusterState: a true flag then the state, compressed)
 //   cluster/coordination/PublishResponse.java, PublishWithJoinResponse.java,
 //     ApplyCommitRequest.java, TermVersionRequest.java (wire forms)
+//   cluster/coordination/StatefulPreVoteCollector.java
+//     (REQUEST_PRE_VOTE_ACTION_NAME), PreVoteRequest.java (StreamInput
+//     constructor)
 //   cluster/coordination/FollowersChecker.java (FOLLOWER_CHECK_ACTION_NAME,
 //     FollowerCheckRequest)
 //   cluster/coordination/LeaderChecker.java (LEADER_CHECK_ACTION_NAME,
@@ -50,6 +53,8 @@ pub const JOIN_VALIDATE_ACTION_NAME: &str = "internal:cluster/coordination/join/
 pub const PUBLISH_STATE_ACTION_NAME: &str = "internal:cluster/coordination/publish_state";
 /// PublicationTransportHandler.COMMIT_STATE_ACTION_NAME
 pub const COMMIT_STATE_ACTION_NAME: &str = "internal:cluster/coordination/commit_state";
+/// StatefulPreVoteCollector.REQUEST_PRE_VOTE_ACTION_NAME
+pub const REQUEST_PRE_VOTE_ACTION_NAME: &str = "internal:cluster/request_pre_vote";
 /// FollowersChecker.FOLLOWER_CHECK_ACTION_NAME
 pub const FOLLOWER_CHECK_ACTION_NAME: &str = "internal:coordination/fault_detection/follower_check";
 /// LeaderChecker.LEADER_CHECK_ACTION_NAME
@@ -335,6 +340,16 @@ pub fn follower_check_request(term: i64, sender: &DiscoveryNode) -> Vec<u8> {
 }
 
 /// LeaderCheckRequest(StreamInput): the node checking its leader
+/// PreVoteRequest(StreamInput): the candidate and its current term
+pub fn read_pre_vote_request(body: &[u8]) -> Result<(DiscoveryNode, i64)> {
+    let mut input = StreamIn::new(body);
+    read_parent_task_id(&mut input)?;
+    let source = DiscoveryNode::read(&mut input)?;
+    let term = input.read_long()?;
+    expect_end(&input, "pre-vote request")?;
+    Ok((source, term))
+}
+
 pub fn read_leader_check_request(body: &[u8]) -> Result<DiscoveryNode> {
     let mut input = StreamIn::new(body);
     read_parent_task_id(&mut input)?;
@@ -346,6 +361,16 @@ pub fn read_leader_check_request(body: &[u8]) -> Result<DiscoveryNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 9.6.0 master-eligible node's pre-vote request (captured on the
+    /// wire, its attribute names replaced by names of the same length).
+    #[test]
+    fn a_pre_vote_request_reads() {
+        let (source, term) = read_pre_vote_request(include_bytes!("../testdata/pre_vote_request.bin")).unwrap();
+        assert_eq!(source.name, "es6");
+        assert_eq!(source.roles, ["master"]);
+        assert_eq!(term, 36);
+    }
 
     /// A 9.6.0 coordinating-only node asking a 9.6.0 master for peers, and
     /// the master's answer (captured on the wire).

@@ -1992,6 +1992,12 @@ impl IndicesService {
         self.gateway.lock().unwrap().current_term()
     }
 
+    /// The ids of the nodes excluded from the voting configuration (the
+    /// Reconfigurator's retired nodes)
+    pub fn voting_config_exclusion_ids(&self) -> Vec<String> {
+        self.gateway.lock().unwrap().voting_config_exclusions().into_iter().map(|(id, _)| id).collect()
+    }
+
     /// Tell `listener` of every cluster state published from now on.
     pub fn set_publication_listener(&self, listener: crate::master_service::PublicationListener) {
         self.gateway.set_publication_listener(listener);

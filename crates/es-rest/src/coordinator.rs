@@ -21,10 +21,15 @@
 //     timeout and retry count, the reasons a node is failed)
 //   coordination/LeaderChecker.java (handleLeaderCheck)
 //   coordination/NodeLeftExecutor.java (the node-left log line)
+//   coordination/Reconfigurator.java (reconfigure: the voting
+//     configuration a set of live master-eligible nodes would have)
+//   coordination/StatefulPreVoteCollector.java (handlePreVoteRequest: a
+//     leader refuses the pre-votes of other candidates)
 //
-// The node as the elected master of a cluster in which it alone is
-// master-eligible: other nodes join it, follow the states it publishes
-// and are checked until they leave. JVM artifact: the thread pools,
+// The node as the elected master of a cluster whose voting configuration
+// is this node alone: other nodes join it, master-eligible ones too while
+// the Reconfigurator keeps that configuration, follow the states it
+// publishes and are checked until they leave. JVM artifact: the thread pools,
 // listeners and scheduled tasks; here a transport thread waits for the
 // join it handles, a thread publishes each new state and a thread runs
 // the follower checks.
@@ -240,10 +245,23 @@ impl Coordinator {
             return Err(rejected(format!("incoming term {} does not match current term {term}", request.term())));
         }
         if joining.has_role("master") {
-            return Err(WireException::illegal_state(format!(
-                "node [{}] is master-eligible; a master-eligible node joining this node's cluster is not supported yet",
-                joining.describe_without_attributes()
-            )));
+            // the election is won: the vote does not count, then
+            // scheduleReconfigurationIfNeeded; this node publishes with a
+            // voting configuration of itself only, so a node whose
+            // joining would change it is refused
+            let live: Vec<DiscoveryNode> = std::iter::once(self.local.clone())
+                .chain(self.lock().followers.iter().map(|f| f.node.clone()))
+                .filter(|n| n.id != joining.id)
+                .chain(std::iter::once(joining.clone()))
+                .collect();
+            let current = vec![self.local.id.clone()];
+            let config = reconfigure(&live, &svc.voting_config_exclusion_ids(), &self.local.id, &current);
+            if config != current {
+                return Err(WireException::illegal_state(format!(
+                    "node [{}] is master-eligible and its joining would make the voting configuration {config:?}; a voting configuration of several nodes is not supported yet",
+                    joining.describe_without_attributes()
+                )));
+            }
         }
 
         let existing = {
@@ -390,6 +408,18 @@ impl Coordinator {
 
     /// LeaderChecker.handleLeaderCheck: a node of the cluster is answered,
     /// another refused
+    /// StatefulPreVoteCollector.handlePreVoteRequest on the elected master:
+    /// a candidate is refused, there being a leader. (updateMaxTermSeen
+    /// would bump the term of a leader that sees a higher one: an
+    /// election this node does not hold, DIVERGENCES D-0135.)
+    pub fn handle_pre_vote(&self, body: &[u8]) -> Result<Vec<u8>, WireException> {
+        let (source, term) = wire::read_pre_vote_request(body).map_err(|e| WireException::illegal_state(e.0))?;
+        Err(rejected(format!(
+            "rejecting PreVoteRequest{{sourceNode={}, currentTerm={term}}} as there is already a leader",
+            source.describe()
+        )))
+    }
+
     pub fn handle_leader_check(&self, body: &[u8]) -> Result<Vec<u8>, WireException> {
         let sender = wire::read_leader_check_request(body).map_err(|e| WireException::illegal_state(e.0))?;
         let known = self.lock().followers.iter().any(|f| f.node.id == sender.id && f.node.ephemeral_id == sender.ephemeral_id);
@@ -648,6 +678,47 @@ pub fn node_counts(node: &Node) -> (usize, usize) {
 }
 
 /// DiscoveryNodes.Builder.validateAdd against the cluster's nodes
+/// Reconfigurator.reconfigure with cluster.auto_shrink_voting_configuration
+/// (its default): the live master-eligible nodes and the absent members
+/// of the current configuration, not retired, ordered (the master, the
+/// live, the current members first, then by id), the first of them up to
+/// the largest odd number of live ones (at least one, three once the
+/// configuration has three); the current configuration kept when the new
+/// one has no quorum of live nodes. Sorted ids.
+fn reconfigure(live: &[DiscoveryNode], retired: &[String], master: &str, current: &[String]) -> Vec<String> {
+    // VotingConfigNode: id, live, currentMaster, inCurrentConfig
+    let mut candidates: Vec<(&str, bool, bool, bool)> = live
+        .iter()
+        .filter(|n| n.has_role("master") && !retired.contains(&n.id))
+        .map(|n| (n.id.as_str(), true, n.id == master, current.contains(&n.id)))
+        .collect();
+    let live_ids: Vec<&str> = live.iter().filter(|n| n.has_role("master")).map(|n| n.id.as_str()).collect();
+    for id in current {
+        if !live_ids.contains(&id.as_str()) && !retired.contains(id) && !candidates.iter().any(|c| c.0 == id) {
+            candidates.push((id.as_str(), false, false, true));
+        }
+    }
+    // VotingConfigNode.compareTo, in a TreeSet
+    candidates.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)).then(b.3.cmp(&a.3)).then(a.0.cmp(b.0)));
+    candidates.dedup_by(|a, b| a.0 == b.0);
+    let round_down_to_odd = |n: usize| if n % 2 == 0 { n.saturating_sub(1) } else { n };
+    let in_config = candidates.iter().filter(|c| c.3).count();
+    let minimum = if in_config < 3 { 1 } else { 3 };
+    let live_count = candidates.iter().filter(|c| c.1).count();
+    let target = round_down_to_odd(live_count).max(minimum);
+    let mut config: Vec<String> = candidates.iter().take(target).map(|c| c.0.to_string()).collect();
+    config.sort();
+    // VotingConfiguration.hasQuorum(liveNodeIds)
+    let voted = config.iter().filter(|id| live_ids.contains(&id.as_str())).count();
+    if voted * 2 > config.len() {
+        config
+    } else {
+        let mut current = current.to_vec();
+        current.sort();
+        current
+    }
+}
+
 fn validate_add(nodes: &[DiscoveryNode], node: &DiscoveryNode) -> Option<String> {
     for existing in nodes {
         if node.address == existing.address && node.id != existing.id {
@@ -714,6 +785,35 @@ mod tests {
             max_index_version: 9_127_000,
             external_id: name.into(),
         }
+    }
+
+    fn eligible(id: &str) -> DiscoveryNode {
+        let mut n = node(id, id, id, 9300, crate::local_node::VERSION_ID);
+        n.roles = vec!["data".into(), "master".into()];
+        n
+    }
+
+    #[test]
+    fn the_voting_configuration_grows_and_shrinks_as_the_reconfigurator_says() {
+        let me = vec!["m".to_string()];
+        // two master-eligible nodes: one voter, the master
+        assert_eq!(reconfigure(&[eligible("m"), eligible("a")], &[], "m", &me), me);
+        // a node that is not master-eligible does not count
+        assert_eq!(reconfigure(&[eligible("m"), node("c", "c", "c", 9301, 0)], &[], "m", &me), me);
+        // three: all of them
+        assert_eq!(reconfigure(&[eligible("m"), eligible("b"), eligible("a")], &[], "m", &me), ["a", "b", "m"]);
+        // four live: three, the master first, then by id
+        assert_eq!(reconfigure(&[eligible("m"), eligible("c"), eligible("b"), eligible("a")], &[], "m", &me), ["a", "b", "m"]);
+        // a retired master: the other live node alone
+        assert_eq!(reconfigure(&[eligible("m"), eligible("a")], &["m".to_string()], "m", &me), ["a"]);
+        // once three, never fewer than three: an absent member stays
+        let three = vec!["a".to_string(), "b".to_string(), "m".to_string()];
+        assert_eq!(reconfigure(&[eligible("m"), eligible("a")], &[], "m", &three), three);
+        // the master, the live, then current members: a quorum of live ones
+        let five: Vec<String> = ["a", "b", "c", "d", "m"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(reconfigure(&[eligible("m"), eligible("e")], &[], "m", &five), ["a", "e", "m"]);
+        // no quorum of live nodes in the new configuration: unchanged
+        assert_eq!(reconfigure(&[eligible("m")], &[], "m", &three), three);
     }
 
     fn cluster(nodes: Vec<DiscoveryNode>, transport_version: i32) -> NodesPart {

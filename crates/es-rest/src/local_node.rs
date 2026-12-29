@@ -159,6 +159,9 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
     let check_coordinator = coordinator.clone();
     let leader_check_handler: es_transport::server::RequestHandler =
         std::sync::Arc::new(move |body: &[u8], _version| check_coordinator.handle_leader_check(body));
+    let pre_vote_coordinator = coordinator.clone();
+    let pre_vote_handler: es_transport::server::RequestHandler =
+        std::sync::Arc::new(move |body: &[u8], _version| pre_vote_coordinator.handle_pre_vote(body));
     let peers_node = node.clone();
     let peers_local = discovery.clone();
     // PeerFinder on the elected master: this node, no peers, its term
@@ -208,6 +211,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::coordination::REQUEST_PEERS_ACTION_NAME, peers_handler),
             (es_transport::coordination::JOIN_ACTION_NAME, join_handler),
             (es_transport::coordination::LEADER_CHECK_ACTION_NAME, leader_check_handler),
+            (es_transport::coordination::REQUEST_PRE_VOTE_ACTION_NAME, pre_vote_handler),
             (es_transport::cluster_health::ACTION_NAME, crate::health::transport_handler(node.clone())),
             (es_transport::create_index::ACTION_NAME, crate::master_actions::create_index_handler(node.clone())),
             (es_transport::delete_index::ACTION_NAME, crate::master_actions::delete_index_handler(node.clone())),
