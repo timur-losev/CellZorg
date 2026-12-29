@@ -24,6 +24,10 @@
 //     (their reducers), metrics/MinAggregator.java (an empty Min)
 //   AggregationErrors.java (reduceTypeMismatch)
 //   metrics/InternalExtendedStats.java (its reducer)
+//   metrics/{AbstractInternalTDigestPercentiles,InternalMedianAbsoluteDeviation}.java
+//     (their reducers), metrics/{TDigestPercentilesAggregator,
+//     TDigestPercentileRanksAggregator,MedianAbsoluteDeviationAggregator}.java
+//     (buildAggregation), metrics/HistogramUnionState.java (EMPTY)
 //   metrics/{InternalCardinality,CardinalityAggregator}.java (the reducer, the
 //     shard's clone), metrics/AbstractHyperLogLogPlusPlus.java (clone)
 //   bucket/histogram/{AbstractHistogramAggregator,DateHistogramAggregator}.java
@@ -62,7 +66,8 @@ use core_codec_lucene::segment_writer::sortable_long_to_double;
 use es_index::errors::EsException;
 use es_data::rounding::DateTimeUnit;
 use es_transport::aggregations::{
-    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, CardinalityCounts, CardinalitySketch, DateHistogramBucket, DateHistogramBuilder, DateHistogramEmpty,
+    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, CardinalityCounts, CardinalitySketch, DateHistogramBucket, DigestState, DigestType,
+    PercentilesConfig, DateHistogramBuilder, DateHistogramEmpty,
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, ValuesSource,
@@ -186,9 +191,75 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
             format: DocValueFormat::Raw,
             counts: counts.as_deref().filter(|_| !empty).map(wire_counts),
         },
+        // TDigestPercentilesAggregator.buildAggregation (and
+        // TDigestPercentileRanksAggregator's): the shard's state, compressed
+        // by the result's constructor, none when it collected nothing
+        (BuilderKind::Percentiles(p), ShardAgg::Digest { format, digest }) => {
+            let (compression, hint) = match &p.config {
+                None => (DEFAULT_COMPRESSION, None),
+                Some(PercentilesConfig::TDigest { compression, hint }) => (*compression, *hint),
+                Some(PercentilesConfig::Hdr { .. }) => return Err(not_supported(&format!("the [hdr] method of a [{}] aggregation", p.type_name()))),
+            };
+            let state = digest
+                .as_deref()
+                .filter(|_| !empty)
+                .map(|d| DigestState { kind: digest_type(hint), compression, digest: d.clone() });
+            InternalBody::Percentiles {
+                ranks: p.ranks,
+                format: wire_format(*format, p.source.format.as_deref())?,
+                keys: p.values.clone(),
+                state,
+                keyed: p.keyed,
+            }
+        }
+        (BuilderKind::Percentiles(p), ShardAgg::Hdr { .. }) => {
+            return Err(not_supported(&format!("the [hdr] method of a [{}] aggregation", p.type_name())));
+        }
+        // MedianAbsoluteDeviationAggregator.buildAggregation: the shard's
+        // sketch, or buildEmptyAggregation's fresh one, and its deviation
+        (BuilderKind::Mad { source, compression, hint }, ShardAgg::Digest { format, digest }) => {
+            let kind = digest_type(*hint);
+            let mut sketch = match digest.as_deref().filter(|_| !empty) {
+                Some(d) => DigestState { kind, compression: *compression, digest: d.clone() },
+                None => DigestState { kind, compression: *compression, digest: fresh_digest(kind, *compression) },
+            };
+            let value = mad_value(&mut sketch)?;
+            InternalBody::Mad { format: wire_format(*format, source.format.as_deref())?, sketch, value }
+        }
         _ => return Err(EsException::internal(format!("the aggregation [{}] gave a result of another kind", b.name))),
     };
     Ok(InternalAggregation { name: b.name.clone(), metadata: b.metadata.clone(), body })
+}
+
+/// PercentilesConfig.TDigest.DEFAULT_COMPRESSION
+const DEFAULT_COMPRESSION: f64 = 100.0;
+
+/// TDigestState.create(compression, hint): HYBRID, AVL_TREE for
+/// high_accuracy (id 1); no hint reads the unregistered
+/// search.aggs.tdigest_execution_hint setting's default
+fn digest_type(hint: Option<i32>) -> DigestType {
+    if hint == Some(1) {
+        DigestType::AvlTree
+    } else {
+        DigestType::Hybrid
+    }
+}
+
+/// TDigestState's constructor: the digest of its type
+fn fresh_digest(kind: DigestType, compression: f64) -> core_codec_lucene::tdigest::TDigest {
+    use core_codec_lucene::tdigest::TDigest;
+    match kind {
+        DigestType::Hybrid => TDigest::hybrid(compression),
+        DigestType::AvlTree => TDigest::avl_tree(compression),
+        DigestType::Merging => TDigest::merging(compression),
+        DigestType::Sorting => TDigest::sorting(),
+    }
+}
+
+/// InternalMedianAbsoluteDeviation's constructor: the deviation (NaN for
+/// an empty sketch), which merges what the sketch buffered
+fn mad_value(sketch: &mut DigestState) -> Result<f64, EsException> {
+    Ok(super::percentiles::mad_of(&mut sketch.digest).map_err(|e| EsException::internal(e.reason))?.unwrap_or(f64::NAN))
 }
 
 /// AbstractHyperLogLogPlusPlus.writeTo's state of a sketch
@@ -721,6 +792,48 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 }
             }
             InternalBody::Cardinality { format, counts: reduced.as_ref().map(wire_counts) }
+        }
+        // AbstractInternalTDigestPercentiles' reducer: the states added, in
+        // order, to one made with the parameters of the first (made again
+        // from one of a higher compression, the states so far added to
+        // it); compressed by the result's constructor; with no state, the
+        // EMPTY one (an empty sorting digest of compression 1)
+        InternalBody::Percentiles { ranks, format, keys, keyed, .. } => {
+            let (ranks, format, keys, keyed) = (*ranks, format.clone(), keys.clone(), *keyed);
+            let mut merged: Option<DigestState> = None;
+            for a in aggs {
+                let InternalBody::Percentiles { state: Some(mut s), .. } = a.body else { continue };
+                if merged.as_ref().is_none_or(|m| s.compression > m.compression) {
+                    let mut seeded = DigestState { kind: s.kind, compression: s.compression, digest: fresh_digest(s.kind, s.compression) };
+                    if let Some(mut previous) = merged.take() {
+                        seeded.digest.add_digest(&mut previous.digest).map_err(EsException::internal)?;
+                    }
+                    merged = Some(seeded);
+                }
+                let m = merged.as_mut().expect("seeded");
+                m.digest.add_digest(&mut s.digest).map_err(EsException::internal)?;
+            }
+            let state = match merged {
+                Some(mut m) => {
+                    m.digest.compress().map_err(EsException::internal)?;
+                    m
+                }
+                None => DigestState { kind: DigestType::Sorting, compression: 1.0, digest: fresh_digest(DigestType::Sorting, 1.0) },
+            };
+            InternalBody::Percentiles { ranks, format, keys, state: Some(state), keyed }
+        }
+        // InternalMedianAbsoluteDeviation's reducer: the sketches added to
+        // one made with the leader's parameters
+        InternalBody::Mad { format, sketch, .. } => {
+            let format = format.clone();
+            let (kind, compression) = (sketch.kind, sketch.compression);
+            let mut merged = DigestState { kind, compression, digest: fresh_digest(kind, compression) };
+            for a in aggs {
+                let InternalBody::Mad { mut sketch, .. } = a.body else { continue };
+                merged.digest.add_digest(&mut sketch.digest).map_err(EsException::internal)?;
+            }
+            let value = mad_value(&mut merged)?;
+            InternalBody::Mad { format, sketch: merged, value }
         }
     };
     Ok(InternalAggregation { name, metadata, body })

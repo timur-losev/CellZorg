@@ -10,6 +10,8 @@
 //     (BucketCountThresholds), bucket/terms/IncludeExclude.java, Aggregator.java
 //     (SubAggCollectionMode), InternalOrder.java (Streams, isKeyOrder, isCountDesc)
 //   metrics/{Min,Max,Sum,Avg,ValueCount,Stats,ExtendedStats,Cardinality}AggregationBuilder.java
+//   metrics/{AbstractPercentilesAggregationBuilder,MedianAbsoluteDeviationAggregationBuilder,
+//     PercentilesConfig,PercentilesMethod,TDigestExecutionHint}.java
 //   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder,
 //     DateIntervalWrapper,DateHistogramInterval,DoubleBounds,LongBounds}.java
 //   bucket/filter/{FilterAggregationBuilder,FiltersAggregationBuilder,FiltersAggregator}.java
@@ -26,6 +28,9 @@
 //     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/range/{InternalRange,InternalDateRange}.java
 //   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
+//   metrics/{AbstractInternalTDigestPercentiles,InternalTDigestPercentiles,
+//     InternalTDigestPercentileRanks,InternalMedianAbsoluteDeviation,HistogramUnionState,
+//     TDigestState}.java (writeTo, write)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (the stream
 //   forms of TimeUnitRounding, TimeIntervalRounding and OffsetRounding)
 // and server/src/main/java/org/elasticsearch/common/io/stream/DelayableWriteable.java
@@ -39,6 +44,7 @@
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
 
+use core_codec_lucene::tdigest::TDigest;
 use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
 use crate::search::{not_supported, Query, Result};
@@ -120,11 +126,99 @@ pub enum BuilderKind {
     /// cardinality: its values source, precision threshold and execution
     /// hint
     Cardinality { source: ValuesSource, precision_threshold: Option<i64>, execution_hint: Option<String> },
+    /// percentiles and percentile_ranks
+    Percentiles(Box<PercentilesBuilder>),
+    /// median_absolute_deviation: its values source, compression and
+    /// execution hint (a TDigestExecutionHint id)
+    Mad { source: ValuesSource, compression: f64, hint: Option<i32> },
+}
+
+/// AbstractPercentilesAggregationBuilder: the percents (percentile ranks:
+/// the values), keyed and the method's configuration
+#[derive(Debug, Clone, PartialEq)]
+pub struct PercentilesBuilder {
+    pub ranks: bool,
+    pub source: ValuesSource,
+    pub values: Vec<f64>,
+    pub keyed: bool,
+    pub config: Option<PercentilesConfig>,
+}
+
+/// PercentilesConfig, by its PercentilesMethod ordinal
+#[derive(Debug, Clone, PartialEq)]
+pub enum PercentilesConfig {
+    /// TDIGEST (0): the compression and execution hint
+    TDigest { compression: f64, hint: Option<i32> },
+    /// HDR (1): the number of significant value digits
+    Hdr { digits: i32 },
+}
+
+impl PercentilesBuilder {
+    pub fn type_name(&self) -> &'static str {
+        if self.ranks {
+            "percentile_ranks"
+        } else {
+            "percentiles"
+        }
+    }
+
+    fn read(input: &mut StreamIn<'_>, ranks: bool) -> Result<PercentilesBuilder> {
+        let name = if ranks { "percentile_ranks" } else { "percentiles" };
+        let source = ValuesSource::read(input, false, name)?;
+        let values = read_double_array(input)?;
+        let keyed = input.read_bool()?;
+        let config = if input.read_bool()? {
+            Some(match input.read_vint()? {
+                0 => PercentilesConfig::TDigest { compression: input.read_double()?, hint: input.read_optional_vint()? },
+                1 => PercentilesConfig::Hdr { digits: input.read_vint()? },
+                n => return Err(StreamError(format!("Unknown PercentilesMethod ordinal [{n}]")).into()),
+            })
+        } else {
+            None
+        };
+        Ok(PercentilesBuilder { ranks, source, values, keyed, config })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        self.source.write(out, false);
+        write_double_array(&self.values, out);
+        out.write_bool(self.keyed);
+        out.write_bool(self.config.is_some());
+        match &self.config {
+            None => {}
+            Some(PercentilesConfig::TDigest { compression, hint }) => {
+                out.write_vint(0);
+                out.write_double(*compression);
+                out.write_optional_vint(*hint);
+            }
+            Some(PercentilesConfig::Hdr { digits }) => {
+                out.write_vint(1);
+                out.write_vint(*digits);
+            }
+        }
+    }
+}
+
+/// StreamInput.readDoubleArray
+fn read_double_array(input: &mut StreamIn<'_>) -> Result<Vec<f64>> {
+    let n = input.read_vint()?;
+    if n < 0 {
+        return Err(StreamError(format!("negative array size [{n}]")).into());
+    }
+    Ok((0..n).map(|_| input.read_double()).collect::<std::result::Result<Vec<f64>, StreamError>>()?)
+}
+
+/// StreamOutput.writeDoubleArray
+fn write_double_array(values: &[f64], out: &mut StreamOut) {
+    out.write_vint(values.len() as i32);
+    for v in values {
+        out.write_double(*v);
+    }
 }
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 11] = [
+const BUILDER_TYPES: [&str; 14] = [
     "terms",
     "extended_stats",
     "histogram",
@@ -136,6 +230,9 @@ const BUILDER_TYPES: [&str; 11] = [
     "range",
     "date_range",
     "cardinality",
+    "percentiles",
+    "percentile_ranks",
+    "median_absolute_deviation",
 ];
 
 impl BuilderKind {
@@ -153,6 +250,8 @@ impl BuilderKind {
             BuilderKind::Global => "global",
             BuilderKind::Range(r) => r.type_name(),
             BuilderKind::Cardinality { .. } => "cardinality",
+            BuilderKind::Percentiles(p) => p.type_name(),
+            BuilderKind::Mad { .. } => "median_absolute_deviation",
         }
     }
 }
@@ -231,6 +330,12 @@ impl AggregationBuilder {
                 let precision_threshold = if input.read_bool()? { Some(input.read_long()?) } else { None };
                 BuilderKind::Cardinality { source, precision_threshold, execution_hint: input.read_optional_string()? }
             }
+            (None, "percentiles") => BuilderKind::Percentiles(Box::new(PercentilesBuilder::read(input, false)?)),
+            (None, "percentile_ranks") => BuilderKind::Percentiles(Box::new(PercentilesBuilder::read(input, true)?)),
+            (None, "median_absolute_deviation") => {
+                let source = ValuesSource::read(input, false, "median_absolute_deviation")?;
+                BuilderKind::Mad { source, compression: input.read_double()?, hint: input.read_optional_vint()? }
+            }
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -262,6 +367,12 @@ impl AggregationBuilder {
                     out.write_long(*t);
                 }
                 out.write_optional_string(execution_hint.as_deref());
+            }
+            BuilderKind::Percentiles(p) => p.write(out),
+            BuilderKind::Mad { source, compression, hint } => {
+                source.write(out, false);
+                out.write_double(*compression);
+                out.write_optional_vint(*hint);
             }
         }
     }
@@ -862,6 +973,66 @@ pub enum InternalBody {
     /// InternalCardinality: its format (always RAW) and sketch, none when
     /// it counted nothing
     Cardinality { format: DocValueFormat, counts: Option<CardinalityCounts> },
+    /// InternalTDigestPercentiles and InternalTDigestPercentileRanks
+    /// (`ranks`): the keys, the state (none: no value collected) and keyed
+    Percentiles { ranks: bool, format: DocValueFormat, keys: Vec<f64>, state: Option<DigestState>, keyed: bool },
+    /// InternalMedianAbsoluteDeviation: the sketch and the deviation
+    Mad { format: DocValueFormat, sketch: DigestState, value: f64 },
+}
+
+/// TDigestState.Type
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestType {
+    Hybrid,
+    AvlTree,
+    Merging,
+    Sorting,
+}
+
+impl DigestType {
+    /// Type.toString
+    pub fn name(self) -> &'static str {
+        match self {
+            DigestType::Hybrid => "HYBRID",
+            DigestType::AvlTree => "AVL_TREE",
+            DigestType::Merging => "MERGING",
+            DigestType::Sorting => "SORTING",
+        }
+    }
+}
+
+/// A TDigestState: its type and compression, and the live digest (a data
+/// node reduces the digests it built, not their stream forms)
+#[derive(Debug, Clone)]
+pub struct DigestState {
+    pub kind: DigestType,
+    pub compression: f64,
+    pub digest: TDigest,
+}
+
+impl DigestState {
+    /// TDigestState.write: the compression, type, size and centroids (the
+    /// digest's centroids() merges what it buffered, on a copy here)
+    fn write(&self, out: &mut StreamOut) {
+        out.write_double(self.compression);
+        out.write_string(self.kind.name());
+        out.write_vlong(self.digest.size() as i64);
+        let centroids = self.digest.clone().centroids();
+        out.write_vint(centroids.len() as i32);
+        for c in centroids {
+            out.write_double(c.mean);
+            out.write_vlong(c.count as i64);
+        }
+    }
+}
+
+impl PartialEq for DigestState {
+    fn eq(&self, other: &DigestState) -> bool {
+        self.kind == other.kind
+            && self.compression == other.compression
+            && self.digest.size() == other.digest.size()
+            && self.digest.clone().centroids() == other.digest.clone().centroids()
+    }
 }
 
 /// AbstractHyperLogLogPlusPlus's stream form: the precision, then linear
@@ -1098,6 +1269,9 @@ impl InternalAggregation {
             InternalBody::Range { date: false, .. } => "range",
             InternalBody::Range { date: true, .. } => "date_range",
             InternalBody::Cardinality { .. } => "cardinality",
+            InternalBody::Percentiles { ranks: false, .. } => "tdigest_percentiles",
+            InternalBody::Percentiles { ranks: true, .. } => "tdigest_percentile_ranks",
+            InternalBody::Mad { .. } => "median_absolute_deviation",
         }
     }
 
@@ -1224,6 +1398,24 @@ impl InternalAggregation {
                         }
                     }
                 }
+            }
+            // AbstractInternalTDigestPercentiles.doWriteTo: the state as a
+            // HistogramUnionState (no exponential histogram, the t-digest)
+            InternalBody::Percentiles { format, keys, state, keyed, .. } => {
+                format.write(out);
+                write_double_array(keys, out);
+                out.write_bool(state.is_some());
+                if let Some(s) = state {
+                    out.write_bool(false);
+                    out.write_bool(true);
+                    s.write(out);
+                }
+                out.write_bool(*keyed);
+            }
+            InternalBody::Mad { format, sketch, value } => {
+                format.write(out);
+                sketch.write(out);
+                out.write_double(*value);
             }
         }
     }
@@ -1428,6 +1620,27 @@ mod tests {
                     },
                 ),
                 leaf(
+                    "p",
+                    BuilderKind::Percentiles(Box::new(PercentilesBuilder {
+                        ranks: false,
+                        source: source("n", None),
+                        values: vec![1.0, 50.0, 99.9],
+                        keyed: false,
+                        config: Some(PercentilesConfig::TDigest { compression: 200.0, hint: Some(1) }),
+                    })),
+                ),
+                leaf(
+                    "pr",
+                    BuilderKind::Percentiles(Box::new(PercentilesBuilder {
+                        ranks: true,
+                        source: source("n", None),
+                        values: vec![3.0],
+                        keyed: true,
+                        config: Some(PercentilesConfig::Hdr { digits: 2 }),
+                    })),
+                ),
+                leaf("mad", BuilderKind::Mad { source: source("d", None), compression: 1000.0, hint: None }),
+                leaf(
                     "r",
                     BuilderKind::Range(Box::new(RangeBuilder {
                         date: true,
@@ -1453,10 +1666,10 @@ mod tests {
     fn other_aggregations_and_pipelines_are_refused_by_name() {
         let mut out = StreamOut::new();
         out.write_vint(1);
-        out.write_string("percentiles");
+        out.write_string("top_hits");
         let bytes = out.into_bytes();
         let e = AggregationTree::read(&mut StreamIn::new(&bytes)).unwrap_err();
-        assert_eq!(e.to_string(), "the [percentiles] aggregation over the transport protocol is not supported yet");
+        assert_eq!(e.to_string(), "the [top_hits] aggregation over the transport protocol is not supported yet");
         let mut out = StreamOut::new();
         out.write_vint(0);
         out.write_vint(1);
@@ -1542,7 +1755,7 @@ mod tests {
     }
 
     #[test]
-    fn bucket_and_cardinality_results_are_written_as_a_data_node_writes_them() {
+    fn bucket_and_sketch_results_are_written_as_a_data_node_writes_them() {
         // a node's reduction of three shards' anonymous filters with the
         // other bucket, and of their `interval: 2` histogram with hard
         // bounds and the default min_doc_count of 0 (captured from
@@ -1602,6 +1815,29 @@ mod tests {
             60, 0, 0, 0, 0, 3, 0, 2, 0, 1, 0, 1, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 1, 0, 0, 2,
         ]));
         assert_eq!(written(&[registers]), include_bytes!("../testdata/aggregations_cardinality_registers.bin").to_vec());
+        // the reduction of shards that collected nothing: HistogramUnionState.EMPTY
+        let percentiles = InternalAggregation {
+            name: "p".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Percentiles {
+                ranks: false,
+                format: DocValueFormat::Raw,
+                keys: vec![1.0, 5.0, 25.0, 50.0, 75.0, 95.0, 99.0],
+                state: Some(DigestState { kind: DigestType::Sorting, compression: 1.0, digest: TDigest::sorting() }),
+                keyed: true,
+            },
+        };
+        assert_eq!(written(&[percentiles]), include_bytes!("../testdata/aggregations_percentiles_empty.bin").to_vec());
+        let mad = InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Mad {
+                format: DocValueFormat::Raw,
+                sketch: DigestState { kind: DigestType::Hybrid, compression: 1000.0, digest: TDigest::hybrid(1000.0) },
+                value: f64::NAN,
+            },
+        };
+        assert_eq!(written(&[mad]), include_bytes!("../testdata/aggregations_mad_empty.bin").to_vec());
     }
 
     #[test]

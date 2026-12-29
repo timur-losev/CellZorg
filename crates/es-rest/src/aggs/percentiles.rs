@@ -508,7 +508,7 @@ fn for_each_value(
 
 /// InternalMedianAbsoluteDeviation.computeMedianAbsoluteDeviation: the
 /// median of the centroids' distances from the median.
-fn mad_of(sketch: &mut TDigest) -> Result<Option<f64>, DslError> {
+pub(super) fn mad_of(sketch: &mut TDigest) -> Result<Option<f64>, DslError> {
     if sketch.size() == 0 {
         return Ok(None);
     }

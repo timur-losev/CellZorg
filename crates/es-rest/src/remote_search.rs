@@ -28,7 +28,9 @@
 //   search/aggregations/bucket/range/{AbstractRangeBuilder,RangeAggregator}.java
 //     (doXContentBody, Range.toXContent)
 //   search/aggregations/bucket/filter/{FilterAggregationBuilder,
-//     FiltersAggregationBuilder}.java, metrics/{ExtendedStats,Cardinality}AggregationBuilder.java
+//     FiltersAggregationBuilder}.java, metrics/{ExtendedStats,Cardinality}AggregationBuilder.java,
+//     metrics/{AbstractPercentilesAggregationBuilder,MedianAbsoluteDeviationAggregationBuilder,
+//     PercentilesConfig}.java
 //     (doXContentBody)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
@@ -576,6 +578,40 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                 }
                 body.insert("cardinality".into(), Value::Object(o));
             }
+            // AbstractPercentilesAggregationBuilder.doXContentBody and
+            // PercentilesConfig.toXContent
+            BuilderKind::Percentiles(p) => {
+                use es_transport::aggregations::PercentilesConfig;
+                let name = p.type_name();
+                let mut o = values_source_json(&p.source, name)?;
+                let values = Value::Array(p.values.iter().map(|v| float_json(*v)).collect());
+                o.insert(if p.ranks { "values" } else { "percents" }.into(), values);
+                o.insert("keyed".into(), Value::Bool(p.keyed));
+                match &p.config {
+                    None => {}
+                    Some(PercentilesConfig::TDigest { compression, hint }) => {
+                        let mut t = Map::new();
+                        t.insert("compression".into(), float_json(*compression));
+                        if let Some(h) = hint {
+                            t.insert("execution_hint".into(), Value::String(hint_name(*h)?.into()));
+                        }
+                        o.insert("tdigest".into(), Value::Object(t));
+                    }
+                    Some(PercentilesConfig::Hdr { .. }) => {
+                        return Err(not_supported(&format!("the [hdr] method of a [{name}] aggregation")));
+                    }
+                }
+                body.insert(name.into(), Value::Object(o));
+            }
+            // MedianAbsoluteDeviationAggregationBuilder.doXContentBody
+            BuilderKind::Mad { source, compression, hint } => {
+                let mut o = values_source_json(source, "median_absolute_deviation")?;
+                o.insert("compression".into(), float_json(*compression));
+                if let Some(h) = hint {
+                    o.insert("execution_hint".into(), Value::String(hint_name(*h)?.into()));
+                }
+                body.insert("median_absolute_deviation".into(), Value::Object(o));
+            }
         }
         if a.metadata != Generic::Null {
             body.insert("meta".into(), generic_json(&a.metadata)?);
@@ -695,6 +731,15 @@ fn range_json(r: &es_transport::aggregations::RangeBuilder) -> Result<Value, EsE
     o.insert("ranges".into(), Value::Array(ranges));
     o.insert("keyed".into(), Value::Bool(r.keyed));
     Ok(Value::Object(o))
+}
+
+/// TDigestExecutionHint's name by its id
+fn hint_name(id: i32) -> Result<&'static str, EsException> {
+    match id {
+        0 => Ok("DEFAULT"),
+        1 => Ok("HIGH_ACCURACY"),
+        _ => Err(internal(format!("no TDigestExecutionHint of id [{id}]"))),
+    }
 }
 
 /// ValuesSourceAggregationBuilder's fields as its toXContent prints them
