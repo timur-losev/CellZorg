@@ -48,6 +48,7 @@
 //   search/aggregations/bucket/histogram/VariableWidthHistogramAggregationBuilder.java
 //     (the state its stream form carries),
 //     search/aggregations/bucket/sampler/random/RandomSamplerAggregationBuilder.java
+//     and search/aggregations/metrics/ScriptedMetricAggregationBuilder.java
 //     (internalXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
@@ -978,6 +979,20 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             }
             BuilderKind::DateHistogram(d) => {
                 body.insert("date_histogram".into(), date_histogram_json(d)?);
+            }
+            // ScriptedMetricAggregationBuilder.internalXContent
+            BuilderKind::ScriptedMetric(m) => {
+                let mut o = Map::new();
+                let scripts = [("init_script", &m.init), ("map_script", &m.map), ("combine_script", &m.combine), ("reduce_script", &m.reduce)];
+                for (key, script) in scripts {
+                    if let Some(s) = script {
+                        o.insert(key.into(), script_json(s)?);
+                    }
+                }
+                if let Some(p) = &m.params {
+                    o.insert("params".into(), generic_json(p)?);
+                }
+                body.insert("scripted_metric".into(), Value::Object(o));
             }
             // RandomSamplerAggregationBuilder.internalXContent
             BuilderKind::RandomSampler { probability, seed, shard_seed } => {

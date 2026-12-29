@@ -65,6 +65,14 @@ pub enum Generic {
     Text(String),
     /// type 16
     Short(i16),
+    /// type 17: an int[]
+    IntArray(Vec<i32>),
+    /// type 18: a long[]
+    LongArray(Vec<i64>),
+    /// type 19: a float[]
+    FloatArray(Vec<f32>),
+    /// type 20: a double[]
+    DoubleArray(Vec<f64>),
     /// type 21: a BytesRef
     BytesRef(Vec<u8>),
     /// type 22: a GeoPoint (lat, lon)
@@ -345,6 +353,28 @@ impl StreamOut {
             Generic::Short(s) => {
                 self.write_byte(16);
                 self.write_short(*s);
+            }
+            // writeIntArray, writeLongArray, writeFloatArray,
+            // writeDoubleArray: the length, then each value
+            Generic::IntArray(a) => {
+                self.write_byte(17);
+                self.write_vint(a.len() as i32);
+                a.iter().for_each(|v| self.write_int(*v));
+            }
+            Generic::LongArray(a) => {
+                self.write_byte(18);
+                self.write_vint(a.len() as i32);
+                a.iter().for_each(|v| self.write_long(*v));
+            }
+            Generic::FloatArray(a) => {
+                self.write_byte(19);
+                self.write_vint(a.len() as i32);
+                a.iter().for_each(|v| self.write_float(*v));
+            }
+            Generic::DoubleArray(a) => {
+                self.write_byte(20);
+                self.write_vint(a.len() as i32);
+                a.iter().for_each(|v| self.write_double(*v));
             }
             Generic::BytesRef(b) => {
                 self.write_byte(21);
@@ -631,6 +661,22 @@ impl<'a> StreamIn<'a> {
                 Generic::Text(String::from_utf8_lossy(b).into_owned())
             }
             16 => Generic::Short(self.read_short()?),
+            17 => {
+                let n = self.read_count()?;
+                Generic::IntArray((0..n).map(|_| self.read_int()).collect::<Result<_>>()?)
+            }
+            18 => {
+                let n = self.read_count()?;
+                Generic::LongArray((0..n).map(|_| self.read_long()).collect::<Result<_>>()?)
+            }
+            19 => {
+                let n = self.read_count()?;
+                Generic::FloatArray((0..n).map(|_| self.read_float()).collect::<Result<_>>()?)
+            }
+            20 => {
+                let n = self.read_count()?;
+                Generic::DoubleArray((0..n).map(|_| self.read_double()).collect::<Result<_>>()?)
+            }
             21 => Generic::BytesRef(self.read_byte_array()?),
             22 => {
                 let lat = self.read_double()?;
@@ -646,6 +692,26 @@ impl<'a> StreamIn<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primitive_arrays_are_generic_values_of_their_own_types() {
+        let arrays = Generic::List(vec![
+            Generic::IntArray(vec![3, 0, -7]),
+            Generic::LongArray(vec![9]),
+            Generic::FloatArray(vec![0.5]),
+            Generic::DoubleArray(Vec::new()),
+        ]);
+        let mut out = StreamOut::new();
+        out.write_generic(&arrays);
+        let bytes = out.into_bytes();
+        // writeGenericValue: a list (7) of four; int[] 17, long[] 18,
+        // float[] 19, double[] 20, each its length then its values
+        let mut expected = vec![7, 4, 17, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xF9, 18, 1, 0, 0, 0, 0, 0, 0, 0, 9, 19, 1];
+        expected.extend_from_slice(&0.5f32.to_bits().to_be_bytes());
+        expected.extend_from_slice(&[20, 0]);
+        assert_eq!(bytes, expected);
+        assert_eq!(StreamIn::new(&bytes).read_generic().unwrap(), arrays);
+    }
 
     #[test]
     fn round_trips() {

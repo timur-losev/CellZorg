@@ -3244,12 +3244,25 @@ impl Node {
                 result => result,
             };
             let executed_result = match cache_entry(s, t, &reader) {
-                Some((shard, mapping, reader_key, key)) => self
-                    .request_cache
-                    .get_or_compute(&shard, &mapping, &reader_key, &key, || {
-                        checked(&mut reader).map(|r| Arc::new(r) as Arc<dyn std::any::Any + Send + Sync>)
-                    })
-                    .map(|cached| cached.downcast_ref::<QueryPhaseResult>().expect("a query phase result").clone()),
+                Some((shard, mapping, reader_key, key)) => {
+                    let mut computed = false;
+                    self.request_cache
+                        .get_or_compute(&shard, &mapping, &reader_key, &key, || {
+                            computed = true;
+                            checked(&mut reader).map(|r| Arc::new(r) as Arc<dyn std::any::Any + Send + Sync>)
+                        })
+                        .map(|cached| {
+                            let mut result = cached.downcast_ref::<QueryPhaseResult>().expect("a query phase result").clone();
+                            // loadIntoContext: a hit reads the result back
+                            // from the bytes it was cached as
+                            if !computed {
+                                if let Some(aggs) = result.aggs.as_mut() {
+                                    crate::aggs::reread_cached(aggs);
+                                }
+                            }
+                            result
+                        })
+                }
                 None => checked(&mut reader),
             };
             // SearchTimeoutException.handleTimeout

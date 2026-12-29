@@ -171,16 +171,7 @@ impl JMap {
     pub fn iteration_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.entries.len()).collect();
         if self.hashed {
-            // the length the table has once raw insertions are counted
-            let mut capacity = match (self.capacity, self.initial) {
-                (0, 0) => 16,
-                (0, initial) => initial,
-                (capacity, _) => capacity,
-            };
-            while self.entries.len() * 4 > capacity * 3 {
-                capacity *= 2;
-            }
-            let mask = capacity - 1;
+            let mask = self.table_length() - 1;
             let bucket = |k: &Value| {
                 let h = k.java_hash_code() as u32;
                 (h ^ (h >> 16)) as usize & mask
@@ -189,6 +180,20 @@ impl JMap {
             order.sort_by_key(|&i| (buckets[i], i));
         }
         order
+    }
+
+    /// A HashMap's table length, once raw insertions are counted (the
+    /// one it has, else the one its first insertion allocates)
+    pub fn table_length(&self) -> usize {
+        let mut capacity = match (self.capacity, self.initial) {
+            (0, 0) => 16,
+            (0, initial) => initial,
+            (capacity, _) => capacity,
+        };
+        while self.entries.len() * 4 > capacity * 3 {
+            capacity *= 2;
+        }
+        capacity
     }
 
     /// the entries, in iteration order

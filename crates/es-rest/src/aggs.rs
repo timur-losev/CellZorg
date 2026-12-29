@@ -1460,6 +1460,20 @@ fn empty_scripted_metrics(specs: &[AggSpec], aggs: &mut [ShardAgg]) {
     }
 }
 
+/// A shard's results as the request cache gives them back (a hit): each
+/// scripted_metric's state read from the bytes it was cached as, at every
+/// depth (scripted_metric::reread).
+pub fn reread_cached(aggs: &mut [ShardAgg]) {
+    for agg in aggs {
+        if let ShardAgg::ScriptedMetric(c) = agg {
+            scripted_metric::reread(c);
+        }
+        for subs in agg.sub_lists_mut() {
+            reread_cached(subs);
+        }
+    }
+}
+
 impl ShardAgg {
     /// The sub-aggregation results of each of its buckets.
     fn sub_lists_mut(&mut self) -> Vec<&mut Vec<ShardAgg>> {

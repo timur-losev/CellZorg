@@ -1520,6 +1520,33 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_scripted_metric_aggregations() {
+        use crate::aggregations::BuilderKind;
+        // "m":{"scripted_metric":{"params":{"z":1,"a":[1,2]},
+        // "init_script":"state.t = 0","map_script":"state.t += 1",
+        // "combine_script":"return state.t","reduce_script":{"source":
+        // "return params.a.size() + params.y","params":{"y":5}}}}
+        let golden = include_bytes!("../testdata/node_query_request_aggs_scripted_metric.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let a = source.aggregations.unwrap().aggs.remove(0);
+        let BuilderKind::ScriptedMetric(m) = a.kind else { panic!("{:?}", a.kind) };
+        let code = |s: &Option<crate::update::Script>| s.as_ref().map(|s| s.id_or_code.clone());
+        assert_eq!(code(&m.init).as_deref(), Some("state.t = 0"));
+        assert_eq!(code(&m.map).as_deref(), Some("state.t += 1"));
+        assert_eq!(code(&m.combine).as_deref(), Some("return state.t"));
+        assert_eq!(code(&m.reduce).as_deref(), Some("return params.a.size() + params.y"));
+        let Some(Generic::Map { entries, .. }) = &m.params else { panic!("{:?}", m.params) };
+        assert_eq!(entries.len(), 2);
+        let Generic::Map { entries: reduce_params, .. } = &m.reduce.as_ref().unwrap().params else { panic!() };
+        assert_eq!(reduce_params, &vec![(Generic::String("y".into()), Generic::Int(5))]);
+    }
+
+    #[test]
     fn a_node_query_request_reads_its_variable_width_histogram_aggregations() {
         use crate::aggregations::BuilderKind;
         // "v":{"variable_width_histogram":{"field":"n","buckets":3,

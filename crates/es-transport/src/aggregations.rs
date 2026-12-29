@@ -71,6 +71,8 @@
 //     InternalVariableWidthHistogram}.java (their stream forms),
 //     bucket/sampler/random/{RandomSamplerAggregationBuilder,
 //     InternalRandomSampler}.java (their stream forms),
+//     metrics/{ScriptedMetricAggregationBuilder,InternalScriptedMetric}.java
+//     (their stream forms),
 //     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/range/{InternalRange,InternalDateRange}.java
 //   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
@@ -276,6 +278,7 @@ pub enum BuilderKind {
     /// RandomSamplerAggregationBuilder: the probability, the seed and the
     /// shard seed
     RandomSampler { probability: f64, seed: i32, shard_seed: Option<i32> },
+    ScriptedMetric(Box<ScriptedMetricBuilder>),
     /// filter: its query
     Filter(Box<Query>),
     Filters(Box<FiltersBuilder>),
@@ -765,7 +768,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 36] = [
+const BUILDER_TYPES: [&str; 37] = [
+    "scripted_metric",
     "random_sampler",
     "variable_width_histogram",
     "auto_date_histogram",
@@ -816,6 +820,7 @@ impl BuilderKind {
             BuilderKind::AutoDateHistogram(_) => "auto_date_histogram",
             BuilderKind::VariableWidthHistogram { .. } => "variable_width_histogram",
             BuilderKind::RandomSampler { .. } => "random_sampler",
+            BuilderKind::ScriptedMetric(_) => "scripted_metric",
             BuilderKind::Filter(_) => "filter",
             BuilderKind::Filters(_) => "filters",
             BuilderKind::Missing(_) => "missing",
@@ -978,6 +983,14 @@ impl AggregationBuilder {
             }
             (None, "histogram") => BuilderKind::Histogram(Box::new(HistogramBuilder::read(input)?)),
             (None, "date_histogram") => BuilderKind::DateHistogram(Box::new(DateHistogramBuilder::read(input)?)),
+            (None, "scripted_metric") => {
+                let mut script = || -> Result<Option<crate::update::Script>> {
+                    Ok(if input.read_bool()? { Some(crate::update::Script::read(input)?) } else { None })
+                };
+                let (init, map, combine, reduce) = (script()?, script()?, script()?, script()?);
+                let params = if input.read_bool()? { Some(input.read_generic()?) } else { None };
+                BuilderKind::ScriptedMetric(Box::new(ScriptedMetricBuilder { init, map, combine, reduce, params }))
+            }
             (None, "random_sampler") => BuilderKind::RandomSampler {
                 probability: input.read_double()?,
                 seed: input.read_int()?,
@@ -1139,6 +1152,15 @@ impl AggregationBuilder {
             }
             BuilderKind::Histogram(h) => h.write(out),
             BuilderKind::DateHistogram(d) => d.write(out),
+            BuilderKind::ScriptedMetric(m) => {
+                for script in [&m.init, &m.map, &m.combine, &m.reduce] {
+                    write_optional_script(script.as_ref(), out);
+                }
+                out.write_bool(m.params.is_some());
+                if let Some(p) = &m.params {
+                    out.write_generic(p);
+                }
+            }
             BuilderKind::RandomSampler { probability, seed, shard_seed } => {
                 out.write_double(*probability);
                 out.write_int(*seed);
@@ -1704,6 +1726,25 @@ pub enum IntervalType {
     Calendar,
 }
 
+/// ScriptedMetricAggregationBuilder: its four scripts, each optional on
+/// the wire, and the params (a generic map)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptedMetricBuilder {
+    pub init: Option<crate::update::Script>,
+    pub map: Option<crate::update::Script>,
+    pub combine: Option<crate::update::Script>,
+    pub reduce: Option<crate::update::Script>,
+    pub params: Option<Generic>,
+}
+
+/// writeOptionalWriteable of a Script
+fn write_optional_script(script: Option<&crate::update::Script>, out: &mut StreamOut) {
+    out.write_bool(script.is_some());
+    if let Some(s) = script {
+        s.write(out);
+    }
+}
+
 /// AutoDateHistogramAggregationBuilder: the values source, the target
 /// number of buckets and the minimum interval's expression
 #[derive(Debug, Clone, PartialEq)]
@@ -2057,6 +2098,9 @@ pub enum InternalBody {
     /// InternalRandomSampler: a single bucket, then the seed, the
     /// probability and the shard seed
     RandomSampler { doc_count: i64, aggs: Vec<InternalAggregation>, seed: i32, probability: f64, shard_seed: Option<i32> },
+    /// InternalScriptedMetric: the reduce script, then the objects (each
+    /// shard's combined result, as generic values)
+    ScriptedMetric { reduce: Option<crate::update::Script>, aggregations: Vec<Generic> },
     /// InternalFilter, InternalMissing and InternalGlobal: the bucket's
     /// doc count and sub-aggregations
     Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
@@ -2674,6 +2718,7 @@ impl InternalAggregation {
             InternalBody::AutoDateHistogram(_) => "auto_date_histogram",
             InternalBody::VariableWidthHistogram(_) => "variable_width_histogram",
             InternalBody::RandomSampler { .. } => "mapped_random_sampler",
+            InternalBody::ScriptedMetric { .. } => "scripted_metric",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
             InternalBody::Adjacency(_) => "adjacency_matrix",
@@ -2785,6 +2830,11 @@ impl InternalAggregation {
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
                 }
+            }
+            InternalBody::ScriptedMetric { reduce, aggregations } => {
+                write_optional_script(reduce.as_ref(), out);
+                out.write_vint(aggregations.len() as i32);
+                aggregations.iter().for_each(|a| out.write_generic(a));
             }
             InternalBody::RandomSampler { doc_count, aggs, seed, probability, shard_seed } => {
                 out.write_vlong(*doc_count);
@@ -3388,10 +3438,10 @@ mod tests {
     fn other_aggregations_and_pipelines_are_refused_by_name() {
         let mut out = StreamOut::new();
         out.write_vint(1);
-        out.write_string("scripted_metric");
+        out.write_string("time_series");
         let bytes = out.into_bytes();
         let e = AggregationTree::read(&mut StreamIn::new(&bytes), TransportVersion::current()).unwrap_err();
-        assert_eq!(e.to_string(), "the [scripted_metric] aggregation over the transport protocol is not supported yet");
+        assert_eq!(e.to_string(), "the [time_series] aggregation over the transport protocol is not supported yet");
         let mut out = StreamOut::new();
         out.write_vint(0);
         out.write_vint(1);
@@ -3889,6 +3939,59 @@ mod tests {
         };
         let empty = sampler(0, vec![max], 5, 0.1, None);
         assert_eq!(written(&[empty]), include_bytes!("../testdata/aggregations_random_sampler_empty.bin").to_vec());
+    }
+
+    #[test]
+    fn scripted_metrics_are_written_as_a_data_node_writes_them() {
+        let map = |entries: Vec<(&str, Generic)>| Generic::Map {
+            linked: false,
+            entries: entries.into_iter().map(|(k, v)| (Generic::String(k.into()), v)).collect(),
+        };
+        let script = |code: &str, params| crate::update::Script {
+            script_type: 0,
+            lang: Some("painless".into()),
+            id_or_code: code.into(),
+            options: map(Vec::new()),
+            params,
+        };
+        let metric = |reduce, aggregations| InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::ScriptedMetric { reduce: Some(reduce), aggregations },
+        };
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): each shard's combined state, the reduce script
+        // with the aggregation's params ("params":{"f":2}) merged into its own
+        let sum = script("double t = 0; for (a in states) { t += a } return t", map(vec![("f", Generic::Int(2))]));
+        let doubles = vec![Generic::Double(7.5), Generic::Double(6.0), Generic::Double(27.0)];
+        assert_eq!(written(&[metric(sum, doubles)]), include_bytes!("../testdata/aggregations_scripted_metric.bin").to_vec());
+        // combined states that are HashMaps of counts by key, in their
+        // iteration order: as collected (a table of 16), and as a request
+        // cache hit reads them back (tables sized for their entries)
+        let merge = script(
+            "Map r = new HashMap(); for (s in states) { for (e in s.entrySet()) { r[e.getKey()] = r.getOrDefault(e.getKey(), 0) + e.getValue() } } return r",
+            map(Vec::new()),
+        );
+        let counts = |entries: &[(&str, i32)]| map(entries.iter().map(|(k, v)| (*k, Generic::Int(*v))).collect());
+        let collected = vec![
+            counts(&[("k0", 5), ("k1", 4), ("k2", 7), ("k4", 4)]),
+            counts(&[("k0", 2), ("k1", 4), ("k2", 1), ("k4", 4)]),
+            counts(&[("k1", 5), ("k2", 6), ("k4", 6)]),
+        ];
+        assert_eq!(written(&[metric(merge.clone(), collected)]), include_bytes!("../testdata/aggregations_scripted_metric_maps.bin").to_vec());
+        let cached = vec![
+            counts(&[("k4", 4), ("k0", 5), ("k1", 4), ("k2", 7)]),
+            counts(&[("k4", 4), ("k0", 2), ("k1", 4), ("k2", 1)]),
+            counts(&[("k4", 6), ("k1", 5), ("k2", 6)]),
+        ];
+        assert_eq!(written(&[metric(merge, cached)]), include_bytes!("../testdata/aggregations_scripted_metric_cached.bin").to_vec());
+        // a list of a double[] and a long[] from each shard
+        let arrays = |n: f64| Generic::List(vec![Generic::DoubleArray(vec![n / 3.0, 0.1]), Generic::LongArray(vec![9])]);
+        let pairs = script("double t = 0; for (s in states) { t += s[0][0] + s[1][0] } return t", map(Vec::new()));
+        assert_eq!(
+            written(&[metric(pairs, vec![arrays(20.0), arrays(11.0), arrays(17.0)])]),
+            include_bytes!("../testdata/aggregations_scripted_metric_arrays.bin").to_vec()
+        );
     }
 
     #[test]

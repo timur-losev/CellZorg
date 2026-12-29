@@ -85,6 +85,10 @@
 // and server/src/main/java/org/elasticsearch/search/aggregations/bucket/
 //   sampler/random/RandomSamplerAggregator.java (buildAggregations,
 //   buildEmptyAggregation), InternalRandomSampler.java (getLeaderReducer)
+// and server/src/main/java/org/elasticsearch/search/aggregations/metrics/
+//   ScriptedMetricAggregator.java (buildAggregation, buildEmptyAggregation),
+//   InternalScriptedMetric.java (getLeaderReducer, mustReduceOnSingleInternalAgg),
+//   ScriptedMetricAggregatorFactory.java (deepCopyScript, mergeParams)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -258,6 +262,13 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         (BuilderKind::Histogram(h), ShardAgg::Histogram { format, buckets, empty: empty_aggs, .. }) => {
             InternalBody::Histogram(Box::new(shard_histogram(b, h, *format, buckets, empty_aggs.as_deref(), empty)?))
         }
+        // ScriptedMetricAggregator.buildAggregation: the combined result
+        // alone (buildEmptyAggregation: a list of one null), the reduce
+        // script
+        (BuilderKind::ScriptedMetric(m), ShardAgg::ScriptedMetric(c)) => InternalBody::ScriptedMetric {
+            reduce: m.reduce.as_ref().map(|r| with_agg_params(r, m.params.as_ref())),
+            aggregations: vec![if empty { Generic::Null } else { super::scripted_metric::to_generic(c) }],
+        },
         // RandomSamplerAggregator.buildAggregations (and
         // buildEmptyAggregation): the sampled docs' count and results, the
         // request's seed, probability and shard seed
@@ -1487,6 +1498,8 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::VariableWidthHistogram(_)
             | InternalBody::Single { .. }
             | InternalBody::RandomSampler { .. }
+            // InternalScriptedMetric.mustReduceOnSingleInternalAgg
+            | InternalBody::ScriptedMetric { .. }
             | InternalBody::Filters { .. }
             | InternalBody::Adjacency(_)
             | InternalBody::Composite(_)
@@ -1750,6 +1763,19 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 }
             }
             InternalBody::Single { kind, doc_count, aggs: reduce_several(lists, size)? }
+        }
+        // InternalScriptedMetric's leader reducer, partially: every
+        // result's objects, in order (the reduce script runs at the final
+        // reduce only); the leader's reduce script
+        InternalBody::ScriptedMetric { reduce, .. } => {
+            let reduce = reduce.clone();
+            let mut aggregations = Vec::new();
+            for a in aggs {
+                if let InternalBody::ScriptedMetric { aggregations: objects, .. } = a.body {
+                    aggregations.extend(objects);
+                }
+            }
+            InternalBody::ScriptedMetric { reduce, aggregations }
         }
         // InternalRandomSampler's leader reducer, partially: the doc counts
         // summed, the sub-aggregations reduced (finalizeSampling only at
@@ -2671,6 +2697,29 @@ fn reduce_bucket(buckets: Vec<TermsBucket>, show: bool) -> Result<TermsBucket, E
     Ok(TermsBucket { doc_count, doc_count_error: error, aggs, key: key.expect("a bucket") })
 }
 
+/// ScriptedMetricAggregatorFactory.deepCopyScript: the reduce script with
+/// the aggregation's params merged into its own (mergeParams: a clash
+/// was refused when the aggregation was built), which Script.writeTo
+/// writes in key order (writeMapWithConsistentOrder)
+fn with_agg_params(script: &es_transport::update::Script, agg: Option<&Generic>) -> es_transport::update::Script {
+    let entries = |g: Option<&Generic>| match g {
+        Some(Generic::Map { entries, .. }) => entries.clone(),
+        _ => Vec::new(),
+    };
+    let mut params = entries(Some(&script.params));
+    for (k, v) in entries(agg) {
+        if !params.iter().any(|(p, _)| *p == k) {
+            params.push((k, v));
+        }
+    }
+    let key = |g: &Generic| match g {
+        Generic::String(s) => s.encode_utf16().collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    params.sort_by_key(|(k, _)| key(k));
+    es_transport::update::Script { params: Generic::Map { linked: false, entries: params }, ..script.clone() }
+}
+
 #[cfg(test)]
 mod tests {
     // Method: original.
@@ -2702,6 +2751,29 @@ mod tests {
         added.sort();
         added.push(es[3]);
         assert_eq!(java_long_set(added), es);
+    }
+
+    #[test]
+    fn a_reduce_script_carries_the_aggregations_params_in_key_order() {
+        let string = |s: &str| Generic::String(s.into());
+        let script = es_transport::update::Script {
+            script_type: 0,
+            lang: Some("painless".into()),
+            id_or_code: "return params.a.size() + params.y".into(),
+            options: Generic::Map { linked: false, entries: Vec::new() },
+            params: Generic::Map { linked: false, entries: vec![(string("y"), Generic::Int(5))] },
+        };
+        let agg = Generic::Map {
+            linked: false,
+            entries: vec![(string("z"), Generic::Int(1)), (string("a"), Generic::List(vec![Generic::Int(1), Generic::Int(2)]))],
+        };
+        let merged = with_agg_params(&script, Some(&agg));
+        let Generic::Map { linked: false, entries } = &merged.params else { panic!("{:?}", merged.params) };
+        let keys: Vec<&Generic> = entries.iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, [&string("a"), &string("y"), &string("z")]);
+        assert_eq!(merged.id_or_code, script.id_or_code);
+        // without params of the aggregation's, the script's own
+        assert_eq!(with_agg_params(&script, None), script);
     }
 
     #[test]

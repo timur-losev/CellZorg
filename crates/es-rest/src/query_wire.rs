@@ -2060,6 +2060,10 @@ fn generic_json(g: &Generic) -> Value {
             Value::Object(entries.iter().map(|(k, v)| (generic_json(k).as_str().map(str::to_string).unwrap_or_else(|| generic_json(k).to_string()), generic_json(v))).collect())
         }
         Generic::ByteArray(b) => Value::Array(b.iter().map(|x| json!(x)).collect()),
+        Generic::IntArray(a) => Value::Array(a.iter().map(|x| json!(x)).collect()),
+        Generic::LongArray(a) => Value::Array(a.iter().map(|x| json!(x)).collect()),
+        Generic::FloatArray(a) => Value::Array(a.iter().map(|x| float_json(*x)).collect()),
+        Generic::DoubleArray(a) => Value::Array(a.iter().map(|x| json!(x)).collect()),
         Generic::GeoPoint(lat, lon) => json!({"lat": lat, "lon": lon}),
         Generic::ZonedDateTime { zone, seconds, nanos } => json!(format!("{seconds}.{nanos:09}[{zone}]")),
     }

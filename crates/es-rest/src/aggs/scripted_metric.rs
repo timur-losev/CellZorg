@@ -18,6 +18,10 @@
 //     the two allow lists)
 //   common/util/CollectionUtils.java (ensureNoSelfReferences, deepCopy)
 //   common/io/stream/StreamOutput.java (checkWriteable, getGenericType, WRITERS)
+//   common/io/stream/StreamInput.java (readGenericValue: the maps and sets)
+//   common/util/Maps.java (newHashMapWithExpectedSize, capacity),
+//     common/util/set/Sets.java (newHashSetWithExpectedSize)
+//   indices/IndicesService.java (loadIntoContext: a cache hit read back)
 // and libs/x-content/src/main/java/org/elasticsearch/xcontent/XContentBuilder.java
 //   (unknownValue, map, the writers of the value types)
 //
@@ -271,11 +275,13 @@ pub enum Combined {
     Double(f64),
     Str(Arc<str>),
     List(Vec<Combined>),
-    /// the entries in insertion order, and whether a HashMap (else a
-    /// LinkedHashMap)
-    Map(Vec<(Combined, Combined)>, bool),
-    /// a map's keySet (a Set): the map's entries, and whether a HashMap
-    KeySet(Vec<(Combined, Combined)>, bool),
+    /// the entries in the map's iteration order, and a HashMap's table
+    /// length (none for a LinkedHashMap), which keeps that order when the
+    /// map is built again
+    Map(Vec<(Combined, Combined)>, Option<usize>),
+    /// a map's keySet (a Set): the map's entries, and its table length
+    /// as for a map
+    KeySet(Vec<(Combined, Combined)>, Option<usize>),
     /// a byte[], int[], long[], float[] or double[]
     Array(Prim, Vec<Combined>),
 }
@@ -313,9 +319,10 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
             return Err(super::unsupported(format!("a [{NAME}] state holding a [{}] is not supported yet", v.class_name())))
         }
         PValue::List(items) => Combined::List(items.borrow().iter().map(to_combined).collect::<Result<_, _>>()?),
+        // writeGenericValue: a map's entries in its iteration order
         PValue::Map(m) => Combined::Map(
-            m.borrow().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
-            m.borrow().hashed,
+            m.borrow().ordered().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
+            table(&m.borrow()),
         ),
         PValue::PrimArray(p @ (Prim::Byte | Prim::Int | Prim::Long | Prim::Float | Prim::Double), items) => {
             Combined::Array(*p, items.borrow().iter().map(to_combined).collect::<Result<_, _>>()?)
@@ -328,13 +335,13 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
         // checkWriteable: a Set's elements (the keys), a Collection or an
         // entry has no writer
         PValue::View(View::Keys, m) => Combined::KeySet(
-            m.borrow().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
-            m.borrow().hashed,
+            m.borrow().ordered().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
+            table(&m.borrow()),
         ),
         PValue::View(View::Entries, m) if !m.borrow().is_empty() => {
             return Err(not_writeable(&PValue::Entry(m.clone(), Box::new(PValue::Null)).class_name()))
         }
-        PValue::View(View::Entries, m) => Combined::KeySet(Vec::new(), m.borrow().hashed),
+        PValue::View(View::Entries, m) => Combined::KeySet(Vec::new(), table(&m.borrow())),
         PValue::View(View::Values, _) | PValue::Entry(..) => return Err(not_writeable(&v.class_name())),
         PValue::Host(_) | PValue::Lambda(_) => {
             return Err(super::unsupported(format!(
@@ -343,6 +350,80 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
             )))
         }
     })
+}
+
+/// A HashMap's table length, none for a LinkedHashMap
+fn table(m: &painless::value::JMap) -> Option<usize> {
+    m.hashed.then(|| m.table_length())
+}
+
+/// The value as the request cache gives it back (IndicesService
+/// loadIntoContext, a hit: the shard's result read from the bytes it was
+/// cached as): readGenericValue builds a HashMap or a Set (a HashSet,
+/// whatever map its keys were of) sized for its entries
+/// (Maps.newHashMapWithExpectedSize), putting them in the order they were
+/// written; a LinkedHashMap keeps its order.
+pub(super) fn reread(c: &mut Combined) {
+    let is_set = matches!(c, Combined::KeySet(..));
+    match c {
+        Combined::List(items) | Combined::Array(_, items) => items.iter_mut().for_each(reread),
+        Combined::Map(entries, table) | Combined::KeySet(entries, table) => {
+            for (k, v) in entries.iter_mut() {
+                reread(k);
+                reread(v);
+            }
+            if table.is_some() || is_set {
+                let n = entries.len();
+                // Maps.capacity, then HashMap's tableSizeFor
+                let capacity = if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize };
+                let length = capacity.next_power_of_two();
+                let bucket = |k: &Combined| {
+                    let h = from_combined(k).java_hash_code() as u32;
+                    (h ^ (h >> 16)) as usize & (length - 1)
+                };
+                // each bucket's entries in the order they were put
+                let mut keyed: Vec<(usize, (Combined, Combined))> = entries.drain(..).map(|e| (bucket(&e.0), e)).collect();
+                keyed.sort_by_key(|(b, _)| *b);
+                *entries = keyed.into_iter().map(|(_, e)| e).collect();
+                *table = Some(length);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The value as StreamOutput.writeGenericValue writes it: a HashMap as
+/// type 10, a LinkedHashMap as 9, a map's key set as a Set that is not a
+/// LinkedHashSet (25), each primitive array as its own type
+pub(super) fn to_generic(c: &Combined) -> es_codec::stream::Generic {
+    use es_codec::stream::Generic;
+    let items = |items: &[Combined]| items.iter().map(to_generic).collect::<Vec<_>>();
+    match c {
+        Combined::Null => Generic::Null,
+        Combined::Bool(b) => Generic::Bool(*b),
+        Combined::Byte(b) => Generic::Byte(*b),
+        Combined::Short(s) => Generic::Short(*s),
+        Combined::Int(i) => Generic::Int(*i),
+        Combined::Long(l) => Generic::Long(*l),
+        Combined::Float(f) => Generic::Float(*f),
+        Combined::Double(d) => Generic::Double(*d),
+        Combined::Str(s) => Generic::String(s.to_string()),
+        Combined::List(l) => Generic::List(items(l)),
+        Combined::Map(entries, table) => {
+            Generic::Map { linked: table.is_none(), entries: entries.iter().map(|(k, v)| (to_generic(k), to_generic(v))).collect() }
+        }
+        Combined::KeySet(entries, _) => Generic::Set { linked: false, values: entries.iter().map(|(k, _)| to_generic(k)).collect() },
+        Combined::Array(p, values) => {
+            let values = items(values);
+            match p {
+                Prim::Byte => Generic::ByteArray(values.iter().map(|v| if let Generic::Byte(b) = v { *b as u8 } else { 0 }).collect()),
+                Prim::Int => Generic::IntArray(values.iter().map(|v| if let Generic::Int(i) = v { *i } else { 0 }).collect()),
+                Prim::Long => Generic::LongArray(values.iter().map(|v| if let Generic::Long(l) = v { *l } else { 0 }).collect()),
+                Prim::Float => Generic::FloatArray(values.iter().map(|v| if let Generic::Float(f) = v { *f } else { 0.0 }).collect()),
+                _ => Generic::DoubleArray(values.iter().map(|v| if let Generic::Double(d) = v { *d } else { 0.0 }).collect()),
+            }
+        }
+    }
 }
 
 /// The value as StreamInput.readGenericValue gives it back
@@ -358,9 +439,19 @@ fn from_combined(c: &Combined) -> PValue {
         Combined::Double(d) => PValue::Double(*d),
         Combined::Str(s) => PValue::Str(s.clone()),
         Combined::List(items) => PValue::list(items.iter().map(from_combined).collect()),
-        Combined::Map(entries, hashed) | Combined::KeySet(entries, hashed) => {
-            let entries = entries.iter().map(|(k, v)| (from_combined(k), from_combined(v))).collect();
-            let map = if *hashed { PValue::map(entries) } else { PValue::linked_map(entries) };
+        Combined::Map(entries, table) | Combined::KeySet(entries, table) => {
+            let entries: Vec<_> = entries.iter().map(|(k, v)| (from_combined(k), from_combined(v))).collect();
+            // a HashMap of the table it had, so that it iterates as it did
+            let map = match table {
+                Some(length) => {
+                    let mut m = painless::value::JMap::hash_with_capacity(*length);
+                    for (k, v) in entries {
+                        m.put(k, v);
+                    }
+                    PValue::Map(Rc::new(std::cell::RefCell::new(m)))
+                }
+                None => PValue::linked_map(entries),
+            };
             match (c, map) {
                 (Combined::KeySet(..), PValue::Map(m)) => PValue::View(View::Keys, m),
                 (_, map) => map,
@@ -714,6 +805,42 @@ mod tests {
         let mut out = String::new();
         write_xcontent(&back, &mut out).unwrap();
         assert_eq!(out, r#"{"a":[1,2.5,"x",null]}"#);
+    }
+
+    #[test]
+    fn a_request_cache_hit_reads_hash_maps_back_sized_for_their_entries() {
+        let keys = |c: &Combined| match c {
+            Combined::Map(entries, _) | Combined::KeySet(entries, _) => {
+                entries.iter().map(|(k, _)| if let Combined::Str(s) = k { s.to_string() } else { String::new() }).collect::<Vec<_>>()
+            }
+            _ => Vec::new(),
+        };
+        let entries = |names: &[&str]| names.iter().map(|k| (PValue::Str((*k).into()), PValue::Int(1))).collect::<Vec<_>>();
+        // String.hashCode: k0 3365, k1 3366, k2 3367, k4 3369; a table of
+        // 16 puts them in buckets 5, 6, 7 and 9, one of 8 (four entries:
+        // Maps.capacity 6) puts k4 in bucket 1
+        let mut c = to_combined(&PValue::map(entries(&["k0", "k1", "k2", "k4"]))).unwrap();
+        assert_eq!(keys(&c), ["k0", "k1", "k2", "k4"]);
+        assert!(matches!(c, Combined::Map(_, Some(16))));
+        reread(&mut c);
+        assert_eq!(keys(&c), ["k4", "k0", "k1", "k2"]);
+        assert!(matches!(c, Combined::Map(_, Some(8))));
+        // and the map built from it iterates so
+        let PValue::Map(m) = from_combined(&c) else { panic!() };
+        let order: Vec<String> =
+            m.borrow().ordered().iter().map(|(k, _)| if let PValue::Str(s) = k { s.to_string() } else { String::new() }).collect();
+        assert_eq!(order, ["k4", "k0", "k1", "k2"]);
+        // a LinkedHashMap keeps its order; its key set comes back a HashSet
+        // (three entries: Maps.capacity 5, a table of 8)
+        let linked = PValue::linked_map(entries(&["k4", "k2", "k0"]));
+        let mut c = to_combined(&linked).unwrap();
+        reread(&mut c);
+        assert_eq!(keys(&c), ["k4", "k2", "k0"]);
+        let PValue::Map(m) = linked else { panic!() };
+        let mut set = to_combined(&PValue::View(View::Keys, m)).unwrap();
+        reread(&mut set);
+        assert_eq!(keys(&set), ["k4", "k0", "k2"]);
+        assert!(matches!(set, Combined::KeySet(_, Some(8))));
     }
 
     #[test]

@@ -13,7 +13,8 @@
 //     each reads; ElasticsearchException(StreamInput): message, cause;
 //     getExceptionName)
 //   ElasticsearchStatusException.java, common/ParsingException.java,
-//     common/io/stream/NotSerializableExceptionWrapper.java (their fields)
+//     common/io/stream/NotSerializableExceptionWrapper.java,
+//     script/ScriptException.java (their fields)
 //
 // The wire form of an exception: a boolean (present), then either one of
 // the JDK exceptions with a fixed code (6 IllegalArgumentException, 14
@@ -130,6 +131,9 @@ pub enum ClassFields {
     /// NotSerializableExceptionWrapper: the name it renders as and its
     /// RestStatus's name
     Wrapper { name: String, status: String },
+    /// ScriptException: the script stack, the script, its language and
+    /// the position (offset, start, end)
+    Script { stack: Vec<String>, script: String, lang: String, position: Option<(i32, i32, i32)> },
 }
 
 impl EsKind {
@@ -245,11 +249,39 @@ impl WireException {
                             out.write_string(name);
                             out.write_string(status);
                         }
+                        ClassFields::Script { stack, script, lang, position } => {
+                            out.write_string_collection(stack);
+                            out.write_string(script);
+                            out.write_string(lang);
+                            out.write_bool(position.is_some());
+                            if let Some((offset, start, end)) = position {
+                                out.write_int(*offset);
+                                out.write_int(*start);
+                                out.write_int(*end);
+                            }
+                        }
                     },
                 }
             }
         }
     }
+}
+
+/// A ScriptException's own fields, from the members it renders
+/// (script_stack, script, lang and position)
+fn script_fields(e: &es_index::errors::EsException) -> Option<ClassFields> {
+    let own: serde_json::Value = serde_json::from_str(&format!("{{{}}}", e.own_xcontent.as_deref()?)).ok()?;
+    let stack = own.get("script_stack")?.as_array()?.iter().map(|f| f.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
+    let script = own.get("script")?.as_str()?.to_string();
+    let lang = own.get("lang")?.as_str()?.to_string();
+    let position = match own.get("position") {
+        None => None,
+        Some(p) => {
+            let int = |k: &str| p.get(k).and_then(serde_json::Value::as_i64).map(|v| v as i32);
+            Some((int("offset")?, int("start")?, int("end")?))
+        }
+    };
+    Some(ClassFields::Script { stack, script, lang, position })
 }
 
 /// An exception as read from the wire, as far as its chain of classes and
@@ -412,6 +444,11 @@ pub fn from_es_exception(e: &es_index::errors::EsException) -> WireException {
             let (line, column) = e.parse_location.map(|(l, c)| (l as i32, c as i32)).unwrap_or((-1, -1));
             (40, ClassFields::Parsing(line, column))
         }
+        // ScriptException: its fields as it renders them
+        Some((143, ..)) => match script_fields(e) {
+            Some(fields) => (143, fields),
+            None => (62, ClassFields::Wrapper { name: e.error_type.clone(), status }),
+        },
         _ => (62, ClassFields::Wrapper { name: e.error_type.clone(), status }),
     };
     // NotSerializableExceptionWrapper(Throwable): the wrapped exception's
@@ -758,6 +795,30 @@ mod tests {
         assert_eq!(r.class, "RemoteTransportException");
         assert_eq!(r.root().class, "IllegalStateException");
         assert_eq!(r.describe(), "RemoteTransportException: [n1][127.0.0.1:9300][x:y]; nested: IllegalStateException: bad");
+    }
+
+    #[test]
+    fn a_script_exception_writes_its_script_stack_script_language_and_position() {
+        let mut e = es_index::errors::EsException::new("script_exception", "runtime error", 400);
+        e.own_xcontent = Some(
+            r#""script_stack":["state.t.add(doc[\"n\"].value)","                    ^---- HERE"],"script":"state.t.add(doc[\"n\"].value)","lang":"painless","position":{"offset":20,"start":0,"end":27}"#.into(),
+        );
+        let w = from_es_exception(&e);
+        let Kind::Es(EsKind::Named { id: 143, fields: ClassFields::Script { stack, script, lang, position }, .. }) = &w.kind else {
+            panic!("{:?}", w.kind)
+        };
+        assert_eq!(stack.len(), 2);
+        assert_eq!((script.as_str(), lang.as_str(), *position), ("state.t.add(doc[\"n\"].value)", "painless", Some((20, 0, 27))));
+        // the stream reads it back to its end
+        let mut out = StreamOut::new();
+        w.write(&mut out);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(read_full_exception(&mut input).unwrap().unwrap().class, "ScriptException");
+        assert_eq!(input.remaining(), 0);
+        // without the fields it renders, the exception is wrapped
+        e.own_xcontent = None;
+        assert!(matches!(from_es_exception(&e).kind, Kind::Es(EsKind::Named { id: 62, .. })));
     }
 
     #[test]
