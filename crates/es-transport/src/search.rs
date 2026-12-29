@@ -1017,22 +1017,25 @@ impl SortBuilder {
     pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<SortBuilder> {
         let name = input.read_string()?;
         match name.as_str() {
-            "field_sort" => {
-                let field = input.read_string()?;
-                let missing = input.read_generic()?;
-                let order = if input.read_bool()? { Some(SortOrder::read(input)?) } else { None };
-                let mode = if input.read_bool()? { Some(SORT_MODES[input.read_enum(SORT_MODES.len())?]) } else { None };
-                let unmapped_type = input.read_optional_string()?;
-                if input.read_bool()? {
-                    return not_supported("the nested sort of a field sort");
-                }
-                let numeric_type = input.read_optional_string()?;
-                let format = input.read_optional_string()?;
-                Ok(SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format })
-            }
+            "field_sort" => SortBuilder::read_field_sort(input),
             "_score" => Ok(SortBuilder::Score { order: SortOrder::read(input)? }),
             other => not_supported(format!("the [{other}] sort of a search source")),
         }
+    }
+
+    /// FieldSortBuilder(StreamInput)
+    pub(crate) fn read_field_sort(input: &mut StreamIn<'_>) -> Result<SortBuilder> {
+        let field = input.read_string()?;
+        let missing = input.read_generic()?;
+        let order = if input.read_bool()? { Some(SortOrder::read(input)?) } else { None };
+        let mode = if input.read_bool()? { Some(SORT_MODES[input.read_enum(SORT_MODES.len())?]) } else { None };
+        let unmapped_type = input.read_optional_string()?;
+        if input.read_bool()? {
+            return not_supported("the nested sort of a field sort");
+        }
+        let numeric_type = input.read_optional_string()?;
+        let format = input.read_optional_string()?;
+        Ok(SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format })
     }
 
     /// StreamOutput.writeNamedWriteable

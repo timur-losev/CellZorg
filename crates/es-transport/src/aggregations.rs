@@ -4,6 +4,14 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/search/aggregations/:
 //   AggregatorFactories.java (Builder: its stream form)
+//   pipeline/{AbstractPipelineAggregationBuilder,BucketMetricsPipelineAggregationBuilder,
+//     AvgBucket,MaxBucket,MinBucket,SumBucket,StatsBucket,ExtendedStatsBucket,
+//     PercentilesBucket,CumulativeSum,SerialDiff,BucketScript}PipelineAggregationBuilder.java
+//     (the names after the first carry the PipelineAggregationBuilder suffix),
+//     pipeline/BucketHelpers.java (GapPolicy), and from the repository root
+//     modules/aggregations/src/main/java/org/elasticsearch/aggregations/pipeline/
+//     {BucketSelector,BucketSort,Derivative,MovFn}PipelineAggregationBuilder.java
+//     (their stream forms)
 //   AbstractAggregationBuilder.java, support/ValuesSourceAggregationBuilder.java,
 //     support/ValueType.java (ids and preferred names)
 //   bucket/terms/TermsAggregationBuilder.java, bucket/terms/TermsAggregator.java
@@ -78,28 +86,129 @@ const COLLECT_MODES: [&str; 2] = ["depth_first", "breadth_first"];
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AggregationTree {
     pub aggs: Vec<AggregationBuilder>,
+    pub pipelines: Vec<PipelineBuilder>,
+}
+
+/// A pipeline aggregation builder as a data node carries it: pipelines run
+/// in the final reduction only, which is the coordinator's, so the node
+/// keeps each one's stream form as it was read
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineBuilder {
+    /// its writeable name (the pipeline's type)
+    pub ty: String,
+    pub name: String,
+    pub buckets_paths: Vec<String>,
+    /// its writeTo, after the writeable name
+    pub body: Vec<u8>,
+}
+
+impl PipelineBuilder {
+    /// readNamedWriteable(PipelineAggregationBuilder.class): the
+    /// AbstractPipelineAggregationBuilder fields (name, buckets paths,
+    /// metadata), then each builder's own
+    fn read(input: &mut StreamIn<'_>) -> Result<PipelineBuilder> {
+        let ty = input.read_string()?;
+        let start = input.clone();
+        let name = input.read_string()?;
+        let buckets_paths = crate::search::read_strings(input)?;
+        input.read_generic()?;
+        // GapPolicy: its id byte
+        match ty.as_str() {
+            // BucketMetricsPipelineAggregationBuilder: format, gap policy,
+            // then the builder's own
+            "avg_bucket" | "max_bucket" | "min_bucket" | "sum_bucket" | "stats_bucket" => {
+                input.read_optional_string()?;
+                input.read_byte()?;
+            }
+            "extended_stats_bucket" => {
+                input.read_optional_string()?;
+                input.read_byte()?;
+                input.read_double()?;
+            }
+            "percentiles_bucket" => {
+                input.read_optional_string()?;
+                input.read_byte()?;
+                let n = input.read_vint()?;
+                for _ in 0..n.max(0) {
+                    input.read_double()?;
+                }
+                input.read_bool()?;
+            }
+            "cumulative_sum" => {
+                input.read_optional_string()?;
+            }
+            "serial_diff" => {
+                input.read_optional_string()?;
+                input.read_byte()?;
+                input.read_vint()?;
+            }
+            "bucket_script" | "bucket_selector" => {
+                let n = input.read_vint()?;
+                for _ in 0..n.max(0) {
+                    input.read_string()?;
+                    input.read_string()?;
+                }
+                crate::update::Script::read(input)?;
+                if ty == "bucket_script" {
+                    input.read_optional_string()?;
+                }
+                input.read_byte()?;
+            }
+            "bucket_sort" => {
+                let n = input.read_vint()?;
+                for _ in 0..n.max(0) {
+                    crate::search::SortBuilder::read_field_sort(input)?;
+                }
+                input.read_vint()?;
+                input.read_optional_vint()?;
+                input.read_byte()?;
+            }
+            "derivative" => {
+                input.read_optional_string()?;
+                if input.read_bool()? {
+                    input.read_byte()?;
+                }
+                input.read_optional_string()?;
+            }
+            "moving_fn" => {
+                input.read_string()?;
+                crate::update::Script::read(input)?;
+                input.read_optional_string()?;
+                input.read_byte()?;
+                input.read_int()?;
+                input.read_int()?;
+            }
+            other => return not_supported(format!("the [{other}] pipeline aggregation")),
+        }
+        let body = start.clone().read_bytes(input.position() - start.position())?.to_vec();
+        Ok(PipelineBuilder { ty, name, buckets_paths, body })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.ty);
+        out.write_bytes(&self.body);
+    }
 }
 
 impl AggregationTree {
-    /// Builder(StreamInput), refusing pipeline aggregations
+    /// Builder(StreamInput): the aggregations, then the pipeline
+    /// aggregations
     pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<AggregationTree> {
         let n = input.read_vint()?;
         let mut aggs = Vec::new();
         for _ in 0..n.max(0) {
             aggs.push(AggregationBuilder::read(input, version)?);
         }
-        if input.read_vint()? > 0 {
-            let name = input.read_string()?;
-            return not_supported(format!("the [{name}] pipeline aggregation"));
-        }
-        Ok(AggregationTree { aggs })
+        let n = input.read_vint()?;
+        let pipelines = (0..n.max(0)).map(|_| PipelineBuilder::read(input)).collect::<Result<Vec<_>>>()?;
+        Ok(AggregationTree { aggs, pipelines })
     }
 
     pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         out.write_vint(self.aggs.len() as i32);
         self.aggs.iter().for_each(|a| a.write(out, version));
-        // no pipeline aggregations
-        out.write_vint(0);
+        out.write_vint(self.pipelines.len() as i32);
+        self.pipelines.iter().for_each(|p| p.write(out));
     }
 }
 
@@ -1703,7 +1812,7 @@ mod tests {
         let tree = AggregationTree {
             aggs: vec![AggregationBuilder {
                 name: "t".into(),
-                subs: AggregationTree { aggs: vec![metric(MetricType::ValueCount, "c"), metric(MetricType::Stats, "s")] },
+                subs: AggregationTree { aggs: vec![metric(MetricType::ValueCount, "c"), metric(MetricType::Stats, "s")], pipelines: Vec::new() },
                 metadata: Generic::Null,
                 kind: BuilderKind::Terms(Box::new(TermsBuilder {
                     source: ValuesSource {
@@ -1731,6 +1840,7 @@ mod tests {
                     exclude_deleted_docs: false,
                 })),
             }],
+            pipelines: Vec::new(),
         };
         let read = round_trip(&tree);
         let BuilderKind::Terms(t) = &read.aggs[0].kind else { panic!("terms") };
@@ -1763,6 +1873,7 @@ mod tests {
                     name: "h".into(),
                     subs: AggregationTree {
                         aggs: vec![leaf("x", BuilderKind::ExtendedStats { source: source("d", None), sigma: 3.0 })],
+                        pipelines: Vec::new(),
                     },
                     metadata: Generic::Null,
                     kind: BuilderKind::Histogram(Box::new(HistogramBuilder {
@@ -1893,6 +2004,24 @@ mod tests {
                     })),
                 ),
             ],
+            pipelines: vec![{
+                // max_bucket: name, buckets paths, metadata, format, gap
+                // policy (SKIP, 0)
+                let mut body = StreamOut::new();
+                body.write_string("m");
+                body.write_string_collection(&["h>x.avg".to_string()]);
+                body.write_generic(&Generic::Null);
+                body.write_optional_string(None);
+                body.write_byte(0);
+                let mut named = StreamOut::new();
+                named.write_string("max_bucket");
+                let body = body.into_bytes();
+                named.write_bytes(&body);
+                let named = named.into_bytes();
+                let p = PipelineBuilder::read(&mut StreamIn::new(&named)).unwrap();
+                assert_eq!((p.ty.as_str(), p.name.as_str(), p.buckets_paths.as_slice(), p.body.as_slice()), ("max_bucket", "m", &["h>x.avg".to_string()][..], &body[..]));
+                p
+            }],
         };
         assert_eq!(round_trip(&tree), tree);
     }
@@ -1908,10 +2037,14 @@ mod tests {
         let mut out = StreamOut::new();
         out.write_vint(0);
         out.write_vint(1);
-        out.write_string("max_bucket");
+        out.write_string("cumulative_cardinality");
+        out.write_string("c");
+        out.write_vint(1);
+        out.write_string("h>u");
+        out.write_generic(&Generic::Null);
         let bytes = out.into_bytes();
         let e = AggregationTree::read(&mut StreamIn::new(&bytes), TransportVersion::current()).unwrap_err();
-        assert_eq!(e.to_string(), "the [max_bucket] pipeline aggregation over the transport protocol is not supported yet");
+        assert_eq!(e.to_string(), "the [cumulative_cardinality] pipeline aggregation over the transport protocol is not supported yet");
     }
 
     #[allow(clippy::too_many_arguments)]
