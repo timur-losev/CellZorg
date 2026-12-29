@@ -1982,6 +1982,11 @@ impl IndicesService {
 
     /// The data streams of the cluster state (this node creates none; an
     /// adopted state may hold some, over indices served read-only).
+    /// The node's current term (CoordinationState.getCurrentTerm)
+    pub fn current_term(&self) -> i64 {
+        self.gateway.lock().unwrap().current_term()
+    }
+
     pub fn data_streams(&self) -> Result<crate::gateway::DataStreams, EsException> {
         self.gateway.lock().unwrap().data_streams().map_err(|e| EsException::internal(e.to_string()))
     }

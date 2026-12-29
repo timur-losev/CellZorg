@@ -150,6 +150,14 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
     };
     let state_node = node.clone();
     let state_local = discovery.clone();
+    let peers_node = node.clone();
+    let peers_local = discovery.clone();
+    // PeerFinder on the elected master: this node, no peers, its term
+    let peers_handler: es_transport::server::RequestHandler = std::sync::Arc::new(move |body: &[u8], _version| {
+        let term = peers_node.indices_service().map_err(|e| es_transport::exception::from_es_exception(&e))?.current_term();
+        es_transport::coordination::handle_peers_request(body, &peers_local, term)
+            .map_err(|e| es_transport::exception::WireException::illegal_state(e.0))
+    });
     es_transport::server::ServerContext {
         served_state: std::sync::Arc::new(move |request: &es_transport::cluster_state::RemoteClusterStateRequest| {
             served_state(&state_node, &state_local, request).map_err(|e| es_transport::exception::from_es_exception(&e))
@@ -162,6 +170,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         handlers: vec![
             (es_transport::search::ACTION_NAME, crate::remote_search::handler(node.clone())),
             (es_transport::remote_cluster_stats::ACTION_NAME, crate::cluster_stats::remote_stats_handler(node.clone())),
+            (es_transport::coordination::REQUEST_PEERS_ACTION_NAME, peers_handler),
         ],
     }
 }
