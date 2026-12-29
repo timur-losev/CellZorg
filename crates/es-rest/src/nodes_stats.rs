@@ -45,9 +45,10 @@
 // work done under each pool's name, DIVERGENCES D-0069), fs, transport
 // (es_transport::stats), http (D-0071), breakers (D-0070), script and
 // script_cache (all zero), discovery (the master's update statistics, D-0139), ingest,
-// indexing_pressure (D-0072), repositories and allocations. The jvm and
-// adaptive_selection metrics are accepted and their sections left out:
-// the node has no JVM and sends no search to rank (DIVERGENCES D-0034).
+// indexing_pressure (D-0072), repositories and allocations; jvm, from this
+// process's own figures (local_jvm_stats). The adaptive_selection metric
+// is accepted and its section left out: the node sends no search to rank
+// (DIVERGENCES D-0034).
 //
 // The disk watermarks of the fs section are the node's (its `-E`
 // watermark settings, else DiskThresholdSettings' defaults; the cluster
@@ -511,7 +512,7 @@ pub(crate) fn wire_node_stats_answer(
         }),
         os,
         process,
-        jvm: None,
+        jvm: wants("jvm").then(local_jvm_stats),
         thread_pool,
         fs,
         transport: wants("transport").then(es_transport::stats::stats),
@@ -803,6 +804,35 @@ fn render_joined(
 }
 
 /// JvmStats.toXContent
+/// JvmStats of this node, which runs no JVM (DIVERGENCES D-0034): the
+/// process's uptime, its resident memory as the heap used and committed,
+/// the memory the node sizes its breakers from as the heap's maximum, and
+/// its operating system threads. It has no memory pools, garbage
+/// collectors or classes, and no NIO buffers (the direct and mapped pools
+/// are empty: index files are read, not mapped).
+pub(crate) fn local_jvm_stats() -> JvmSection {
+    let r = crate::os_probe::runtime_stats();
+    let resident = r.resident_memory.max(0);
+    let pool = |name: &str| es_transport::node_stats_answer::BufferPool { name: name.into(), count: 0, total_capacity: 0, used: 0 };
+    JvmSection {
+        timestamp: r.timestamp,
+        uptime_millis: r.uptime_millis,
+        heap_committed: resident,
+        heap_used: resident,
+        non_heap_committed: 0,
+        non_heap_used: 0,
+        heap_max: crate::nodes_info::heap_basis(),
+        pools: Vec::new(),
+        threads: r.threads.max(0),
+        peak_threads: r.peak_threads.max(0),
+        collectors: Vec::new(),
+        buffer_pools: vec![pool("mapped"), pool("direct")],
+        loaded_classes: 0,
+        total_loaded_classes: 0,
+        unloaded_classes: 0,
+    }
+}
+
 fn render_jvm(b: &mut XContentBuilder, j: &JvmSection) {
     b.start_object(Some("jvm"));
     b.field_i64("timestamp", j.timestamp);

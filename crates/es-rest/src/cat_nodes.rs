@@ -13,9 +13,10 @@
 // JVM) and its node statistics (OS, process, file system, JVM, indices,
 // scripts); a joined node's are asked over the wire.
 //
-// This node has no JVM: its heap columns show zeros, its JDK column
-// nothing, and its uptime is the node's, from its start (DIVERGENCES
-// D-0054). No scripts run here, so its script counters are zeros.
+// This node has no JVM: its heap and JDK columns and its uptime come from
+// the figures it reports in place of a JVM's (nodes_info local_jvm_info,
+// nodes_stats local_jvm_stats; DIVERGENCES D-0034). No scripts run here,
+// so its script counters are zeros.
 
 use es_index::errors::EsException;
 use es_index::stats::{CommonStats, CommonStatsFlags};
@@ -213,8 +214,9 @@ pub fn cat_nodes(node: &Node, req: &RestRequest) -> Result<Response, EsException
         table.add_cell(crate::root::VERSION_NUMBER);
         table.add_cell(crate::root::BUILD_TYPE);
         table.add_cell(crate::root::BUILD_HASH);
-        // no JVM
-        table.add_cell(Value::Null);
+        let jvm_info = crate::nodes_info::local_jvm_info();
+        let jvm = crate::nodes_stats::local_jvm_stats();
+        table.add_cell(Value::Str(jvm_info.version.clone()));
 
         match fs {
             Some(fs) => {
@@ -232,10 +234,9 @@ pub fn cat_nodes(node: &Node, req: &RestRequest) -> Result<Response, EsException
             }
         }
 
-        // the heap: no JVM, zeros (D-0054)
-        table.add_cell(Value::Bytes(0));
-        table.add_cell(Value::Int(0));
-        table.add_cell(Value::Bytes(0));
+        table.add_cell(Value::Bytes(jvm.heap_used));
+        table.add_cell(Value::Int(i32::from(jvm.heap_used_percent())));
+        table.add_cell(Value::Bytes(jvm_info.mem.heap_max));
         let mem_used = used(os.mem_total, os.mem_free);
         table.add_cell(Value::Bytes(mem_used));
         table.add_cell(Value::Int(i32::from(calculate_percentage(mem_used, os.mem_total))));
@@ -250,7 +251,7 @@ pub fn cat_nodes(node: &Node, req: &RestRequest) -> Result<Response, EsException
             table.add_cell(load(load_average.map(|l| l[i])));
         }
         table.add_cell(Value::Int(os.available_processors));
-        table.add_cell(Value::millis((es_index::shard::now_millis() - local.start_millis).max(0)));
+        table.add_cell(Value::millis(jvm.uptime_millis));
 
         table.add_cell(crate::cat_allocation::role_abbreviations(&local.roles));
         // the only node is the elected master

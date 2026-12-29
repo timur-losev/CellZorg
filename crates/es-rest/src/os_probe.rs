@@ -28,7 +28,7 @@
 //   memory, -1 for loads, times and counts).
 // The first CPU sample is taken when the node starts (`prime`).
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// monitor.os.refresh_interval and monitor.process.refresh_interval
@@ -219,6 +219,39 @@ pub fn process_stats() -> ProcessStats {
     })
 }
 
+/// When this process started (the operating system's record of it; the
+/// first time asked when it keeps none), in milliseconds since the epoch.
+pub fn process_start_millis() -> i64 {
+    static START: OnceLock<i64> = OnceLock::new();
+    *START.get_or_init(|| sys::process_start_millis().unwrap_or_else(now_millis))
+}
+
+/// What the node reports in place of a JVM's runtime figures: this
+/// process's resident memory and its threads, now and at most so far
+/// (the most seen by any sample).
+#[derive(Debug, Clone, Copy)]
+pub struct RuntimeStats {
+    pub timestamp: i64,
+    pub uptime_millis: i64,
+    pub resident_memory: i64,
+    pub threads: i32,
+    pub peak_threads: i32,
+}
+
+pub fn runtime_stats() -> RuntimeStats {
+    static PEAK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    let threads = sys::thread_count().unwrap_or(-1);
+    let peak = PEAK.fetch_max(threads, std::sync::atomic::Ordering::Relaxed).max(threads);
+    let timestamp = now_millis();
+    RuntimeStats {
+        timestamp,
+        uptime_millis: (timestamp - process_start_millis()).max(0),
+        resident_memory: sys::resident_memory(),
+        threads,
+        peak_threads: peak,
+    }
+}
+
 /// The memory figures, in bytes (0 when unknown, as OsProbe reports a
 /// figure the bean does not give).
 struct Memory {
@@ -323,6 +356,77 @@ mod sys {
             user: *mut FileTime,
         ) -> i32;
         fn K32GetProcessMemoryInfo(process: isize, counters: *mut ProcessMemoryCountersEx, cb: u32) -> i32;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> isize;
+        fn Thread32First(snapshot: isize, entry: *mut ThreadEntry32) -> i32;
+        fn Thread32Next(snapshot: isize, entry: *mut ThreadEntry32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ThreadEntry32 {
+        size: u32,
+        usage: u32,
+        thread_id: u32,
+        owner_process_id: u32,
+        base_priority: i32,
+        delta_priority: i32,
+        flags: u32,
+    }
+
+    /// TH32CS_SNAPTHREAD
+    const SNAP_THREAD: u32 = 0x4;
+    const INVALID_HANDLE: isize = -1;
+    /// the FILETIME of the Unix epoch, in 100ns ticks since 1601
+    const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    fn memory_counters() -> Option<ProcessMemoryCountersEx> {
+        let mut counters =
+            ProcessMemoryCountersEx { cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32, ..Default::default() };
+        // SAFETY: the structure carries its size, as the call requires
+        if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } == 0 {
+            return None;
+        }
+        Some(counters)
+    }
+
+    pub(super) fn resident_memory() -> i64 {
+        memory_counters().map_or(-1, |c| i64::try_from(c.working_set_size).unwrap_or(i64::MAX))
+    }
+
+    pub(super) fn process_start_millis() -> Option<i64> {
+        let (mut creation, mut exit, mut kernel, mut user) =
+            (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        // SAFETY: the pseudo-handle of this process and four out-parameters
+        if unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        Some((creation.ticks().checked_sub(EPOCH_TICKS)? / 10_000) as i64)
+    }
+
+    /// The threads of this process, from a snapshot of the system's threads
+    pub(super) fn thread_count() -> Option<i32> {
+        // SAFETY: a snapshot handle, walked with a sized entry and closed
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(SNAP_THREAD, 0);
+            if snapshot == INVALID_HANDLE {
+                return None;
+            }
+            let pid = GetCurrentProcessId();
+            let mut entry = ThreadEntry32 { size: std::mem::size_of::<ThreadEntry32>() as u32, ..Default::default() };
+            let mut count = 0;
+            let mut more = Thread32First(snapshot, &mut entry) != 0;
+            while more {
+                if entry.owner_process_id == pid {
+                    count += 1;
+                }
+                entry.size = std::mem::size_of::<ThreadEntry32>() as u32;
+                more = Thread32Next(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+            Some(count)
+        }
     }
 
     fn clamp(v: u64) -> i64 {
@@ -365,13 +469,7 @@ mod sys {
     }
 
     pub(super) fn committed_virtual_memory() -> i64 {
-        let mut counters =
-            ProcessMemoryCountersEx { cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32, ..Default::default() };
-        // SAFETY: the structure carries its size, as the call requires
-        if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } == 0 {
-            return -1;
-        }
-        i64::try_from(counters.private_usage).unwrap_or(i64::MAX)
+        memory_counters().map_or(-1, |c| i64::try_from(c.private_usage).unwrap_or(i64::MAX))
     }
 
     pub(super) fn load_average() -> Option<[f64; 3]> {
@@ -423,6 +521,43 @@ mod sys {
         std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| super::parse_vsize(&s)).unwrap_or(-1)
     }
 
+    pub(super) fn resident_memory() -> i64 {
+        // /proc/self/statm: size, resident (pages)
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        std::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|s| s.split_whitespace().nth(1)?.parse::<i64>().ok())
+            .filter(|_| page_size > 0)
+            .map_or(-1, |pages| pages.saturating_mul(page_size as i64))
+    }
+
+    pub(super) fn process_start_millis() -> Option<i64> {
+        // /proc/self/stat's starttime (field 22, clock ticks after boot)
+        // and /proc/stat's btime (seconds since the epoch)
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let after_name = &stat[stat.rfind(')')? + 2..];
+        let start_ticks: i64 = after_name.split_whitespace().nth(19)?.parse().ok()?;
+        let boot: i64 = std::fs::read_to_string("/proc/stat")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("btime "))?
+            .trim()
+            .parse()
+            .ok()?;
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        (hz > 0).then(|| boot * 1000 + start_ticks * 1000 / hz as i64)
+    }
+
+    pub(super) fn thread_count() -> Option<i32> {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("Threads:"))?
+            .trim()
+            .parse()
+            .ok()
+    }
+
     pub(super) fn load_average() -> Option<[f64; 3]> {
         super::parse_loadavg(&std::fs::read_to_string("/proc/loadavg").ok()?)
     }
@@ -463,6 +598,18 @@ mod sys {
 
     pub(super) fn committed_virtual_memory() -> i64 {
         -1
+    }
+
+    pub(super) fn resident_memory() -> i64 {
+        -1
+    }
+
+    pub(super) fn process_start_millis() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn thread_count() -> Option<i32> {
+        None
     }
 
     pub(super) fn load_average() -> Option<[f64; 3]> {

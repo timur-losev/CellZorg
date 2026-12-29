@@ -34,8 +34,9 @@
 // - thread_pool: the pools as Elasticsearch sizes them for the node's
 //   processors (crate::thread_pool; DIVERGENCES D-0069).
 // - transport: the transport layer's addresses (crate::network).
-// There is no jvm section and no total_indexing_buffer: the node has no
-// JVM and no indexing buffer controller yet (DIVERGENCES D-0034).
+// - jvm: this process's own figures in place of a JVM's (local_jvm_info).
+// There is no total_indexing_buffer: the node has no indexing buffer
+// controller yet (DIVERGENCES D-0034).
 
 use es_index::errors::EsException;
 
@@ -983,7 +984,7 @@ pub(crate) fn wire_node_info(
         settings: wants("settings").then(|| node.settings.given.clone()),
         os,
         process,
-        jvm: None,
+        jvm: wants("jvm").then(local_jvm_info),
         thread_pool,
         transport,
         http,
@@ -1095,6 +1096,50 @@ fn os_info() -> OsNames {
         other => other.to_string(),
     };
     OsNames { pretty_name: name.clone(), name, arch: java_arch(), version: String::new() }
+}
+
+
+/// The heap a JVM would report, as this node counts it: the memory its
+/// circuit breakers and request cache are sized from (DIVERGENCES D-0070)
+pub(crate) fn heap_basis() -> i64 {
+    es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total)
+}
+
+/// JvmInfo of this node, which runs no JVM (DIVERGENCES D-0034): the
+/// process's id and start time, the compiler that built it in place of
+/// the VM, and as the heap the memory the node sizes its breakers from.
+/// It has no JVM arguments, class path, system properties, garbage
+/// collectors or memory pools.
+pub(crate) fn local_jvm_info() -> es_transport::node_info::JvmInfo {
+    const COMPILER: &str = env!("CZ_RUSTC_VERSION");
+    // "rustc 1.93.0 (hash date)": the release, then the whole version
+    let release = COMPILER.split_whitespace().nth(1).unwrap_or(COMPILER).to_string();
+    let vm_version = COMPILER.strip_prefix("rustc ").unwrap_or(COMPILER).to_string();
+    let heap = heap_basis();
+    es_transport::node_info::JvmInfo {
+        pid: i64::from(std::process::id()),
+        version: release,
+        vm_name: "rustc".into(),
+        vm_version,
+        vm_vendor: "The Rust Project".into(),
+        using_bundled_jdk: None,
+        start_time: crate::os_probe::process_start_millis(),
+        input_arguments: Vec::new(),
+        boot_class_path: String::new(),
+        class_path: String::new(),
+        system_properties: Vec::new(),
+        mem: es_transport::node_info::JvmMem {
+            heap_init: heap,
+            heap_max: heap,
+            non_heap_init: 0,
+            non_heap_max: 0,
+            direct_memory_max: 0,
+        },
+        gc_collectors: Vec::new(),
+        memory_pools: Vec::new(),
+        // JvmInfo's value when the VM does not tell
+        use_compressed_oops: "unknown".into(),
+    }
 }
 
 #[cfg(test)]

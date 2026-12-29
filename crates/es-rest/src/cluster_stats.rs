@@ -439,7 +439,8 @@ fn remote_stats(node: &Node) -> Result<es_transport::remote_cluster_stats::Remot
         shards_count: shards,
         indices_count: index_count,
         indices_bytes: store.size_in_bytes,
-        heap_bytes: 0,
+        // ClusterStatsNodes.JvmStats heapMax over this node
+        heap_bytes: crate::nodes_info::heap_basis(),
         mem_bytes: crate::os_probe::os_stats().mem_total.max(0),
     })
 }
