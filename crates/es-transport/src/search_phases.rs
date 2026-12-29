@@ -1184,6 +1184,7 @@ mod tests {
             sort_formatted: Vec::new(),
             sort_raw: Vec::new(),
             highlight_fields: Vec::new(),
+            explanation: None,
         }
     }
 
@@ -1195,10 +1196,10 @@ mod tests {
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/fetch_response.bin").to_vec());
     }
 
-    #[test]
-    fn a_fetch_result_sends_its_hits_in_doc_id_order_each_after_its_place() {
-        // an Elasticsearch 9.6.0 data node's fetch of three highlighted hits
-        let golden = include_bytes!("../testdata/fetch_response_highlight.bin");
+    /// An Elasticsearch data node's chunked fetch result: its hits by their
+    /// place in the request, each given its doc id by its place in the
+    /// chunk, and the result written again from them
+    fn fetch_rebuilt(golden: &[u8]) -> (Vec<SearchHit>, Vec<u8>) {
         let mut input = StreamIn::new(golden);
         let context_id = ContextId::read(&mut input).unwrap();
         assert!(SearchHits::read(&mut input, es()).unwrap().hits.is_empty());
@@ -1213,13 +1214,36 @@ mod tests {
             let place = chunk_in.read_vint().unwrap();
             hits.push((place, doc, SearchHit::read(&mut chunk_in, es()).unwrap()));
         }
-        assert!(hits.iter().all(|h| !h.2.highlight_fields.is_empty()));
         assert!(hits.windows(2).any(|w| w[0].0 > w[1].0), "the places come out of order");
         // the request names the documents in score order
         hits.sort_by_key(|h| h.0);
+        let read = hits.iter().map(|h| h.2.clone()).collect();
         let mut out = StreamOut::new();
         write_fetch_result(&context_id, hits.into_iter().map(|(_, doc, hit)| (doc, hit)).collect(), true, &mut out, es());
-        assert_eq!(out.into_bytes(), golden.to_vec());
+        (read, out.into_bytes())
+    }
+
+    #[test]
+    fn a_fetch_result_sends_its_hits_in_doc_id_order_each_after_its_place() {
+        // an Elasticsearch 9.6.0 data node's fetch of three highlighted hits
+        let golden = include_bytes!("../testdata/fetch_response_highlight.bin");
+        let (hits, rebuilt) = fetch_rebuilt(golden);
+        assert!(hits.iter().all(|h| !h.highlight_fields.is_empty()));
+        assert_eq!(rebuilt, golden.to_vec());
+    }
+
+    #[test]
+    fn a_fetch_result_sends_each_hits_explanation() {
+        // an Elasticsearch 9.6.0 data node's fetch of four hits of an
+        // explained function_score query
+        let golden = include_bytes!("../testdata/fetch_response_explain.bin");
+        let (hits, rebuilt) = fetch_rebuilt(golden);
+        for h in &hits {
+            let e = h.explanation.as_ref().expect("an explanation");
+            assert!(e.matched && e.description.starts_with("function score"), "{e:?}");
+            assert!(matches!(e.value, crate::search::ExplanationValue::Float(_)));
+        }
+        assert_eq!(rebuilt, golden.to_vec());
     }
 
     #[test]

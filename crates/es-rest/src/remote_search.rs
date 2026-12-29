@@ -130,9 +130,23 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
     let sort = Arc::new(std::sync::Mutex::new(None));
     let aggs = Arc::new(std::sync::Mutex::new(None));
     let docs = Arc::new(std::sync::Mutex::new(None));
-    let slots = Slots { sort: Some(sort.clone()), can_match: None, aggs: Some(aggs.clone()), docs: Some(docs.clone()) };
+    let explanations = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let slots = Slots {
+        sort: Some(sort.clone()),
+        can_match: None,
+        aggs: Some(aggs.clone()),
+        docs: Some(docs.clone()),
+        explanations: Some(explanations.clone()),
+    };
     let response = execute(node, request, slots)?;
-    let response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
+    let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
+    // ExplainPhase: each explained hit's explanation, as the search made it
+    for (place, e) in std::mem::take(&mut *explanations.lock().unwrap()) {
+        let Some(hit) = response.hits.hits.get_mut(place) else {
+            return Err(EsException::internal(format!("an explanation for hit {place} of {}", response.hits.hits.len())));
+        };
+        hit.explanation = Some(wire_explanation(&e));
+    }
     let sorted = sort.lock().unwrap().take();
     let aggs = aggs.lock().unwrap().take();
     let docs = docs.lock().unwrap().take().unwrap_or_default();
@@ -158,6 +172,25 @@ struct Slots {
     can_match: Option<Arc<std::sync::Mutex<Option<crate::sort::CanMatch>>>>,
     aggs: Option<Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>>,
     docs: Option<Arc<std::sync::Mutex<Option<Vec<i32>>>>>,
+    explanations: Option<Arc<std::sync::Mutex<Vec<(usize, core_codec_lucene::explain::Explanation)>>>>,
+}
+
+/// An explanation in its wire form: its value's Number type kept (an int
+/// value goes as a long, as writeExplanationValue writes any other Number)
+fn wire_explanation(e: &core_codec_lucene::explain::Explanation) -> search::Explanation {
+    use core_codec_lucene::explain::ExplValue;
+    let value = match e.value {
+        ExplValue::Float(v) => search::ExplanationValue::Float(v),
+        ExplValue::Double(v) => search::ExplanationValue::Double(v),
+        ExplValue::Long(v) => search::ExplanationValue::Long(v),
+        ExplValue::Int(v) => search::ExplanationValue::Long(i64::from(v)),
+    };
+    search::Explanation {
+        matched: e.matched,
+        description: e.description.clone(),
+        details: e.details.iter().map(wire_explanation).collect(),
+        value,
+    }
 }
 
 /// The search of a request, run as this node runs a REST search
@@ -197,6 +230,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_can_match = slots.can_match;
     params.wire_aggs = slots.aggs;
     params.wire_docs = slots.docs;
+    params.wire_explanations = slots.explanations;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -1151,6 +1185,7 @@ fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<
         sort_formatted: Vec::new(),
         sort_raw: Vec::new(),
         highlight_fields: Vec::new(),
+        explanation: None,
     };
     let (mut index, mut shard, mut node_id) = (None, None, None);
     for (key, value) in &map {
@@ -1203,6 +1238,9 @@ fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<
                 }
                 other => return Err(internal(format!("matched_queries of {other}"))),
             },
+            // a joined node's shard search takes each explanation as the
+            // search made it (run_shard), not as it printed it
+            "_explanation" if sorted => {}
             // the metadata fields: `_ignored` as its values, the others as
             // their one value
             meta if meta.starts_with('_') && !matches!(meta, "_explanation" | "_nested" | "_rank") => {

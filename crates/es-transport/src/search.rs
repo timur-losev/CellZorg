@@ -28,7 +28,7 @@
 //   search/SearchHits.java, search/SearchHit.java (writeTo, readFrom)
 //   search/SearchShardTarget.java, index/shard/ShardId.java, index/Index.java
 //   search/SearchSortValues.java, common/lucene/Lucene.java (writeTotalHits,
-//     writeSortValue)
+//     writeSortValue, readExplanation, writeExplanation)
 //   common/document/DocumentField.java (writeTo)
 //   action/search/ShardSearchFailure.java (writeTo)
 //   tasks/TaskId.java (readFromStream, writeTo)
@@ -1650,6 +1650,73 @@ pub struct SearchHit {
     /// HighlightField: each field's name and fragments (none: null), in
     /// the order of the map that holds them
     pub highlight_fields: Vec<(String, Option<Vec<String>>)>,
+    /// the hit's explanation (ExplainPhase)
+    pub explanation: Option<Explanation>,
+}
+
+/// Lucene's Explanation, as Lucene.writeExplanation writes it: whether it
+/// matches, its description, its details, then a match's value
+#[derive(Debug, Clone, PartialEq)]
+pub struct Explanation {
+    pub matched: bool,
+    pub description: String,
+    pub details: Vec<Explanation>,
+    /// a match's value (a no match's is 0f, not written)
+    pub value: ExplanationValue,
+}
+
+/// An explanation's Number: a Float (0), a Double (1), any other as its
+/// long value (2)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExplanationValue {
+    Float(f32),
+    Double(f64),
+    Long(i64),
+}
+
+impl Explanation {
+    /// Lucene.readExplanation
+    pub fn read(input: &mut StreamIn<'_>) -> Result<Explanation> {
+        let matched = input.read_bool()?;
+        let description = input.read_string()?;
+        let n = input.read_vint()?;
+        let details = (0..n.max(0)).map(|_| Explanation::read(input)).collect::<Result<Vec<_>>>()?;
+        let value = if matched {
+            match input.read_byte()? {
+                0 => ExplanationValue::Float(input.read_float()?),
+                1 => ExplanationValue::Double(input.read_double()?),
+                2 => ExplanationValue::Long(input.read_zlong()?),
+                other => return Err(StreamError(format!("Unexpected number type: {other}")).into()),
+            }
+        } else {
+            ExplanationValue::Float(0.0)
+        };
+        Ok(Explanation { matched, description, details, value })
+    }
+
+    /// Lucene.writeExplanation
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_bool(self.matched);
+        out.write_string(&self.description);
+        out.write_vint(self.details.len() as i32);
+        self.details.iter().for_each(|d| d.write(out));
+        if self.matched {
+            match self.value {
+                ExplanationValue::Float(v) => {
+                    out.write_byte(0);
+                    out.write_float(v);
+                }
+                ExplanationValue::Double(v) => {
+                    out.write_byte(1);
+                    out.write_double(v);
+                }
+                ExplanationValue::Long(v) => {
+                    out.write_byte(2);
+                    out.write_zlong(v);
+                }
+            }
+        }
+    }
 }
 
 impl SearchHit {
@@ -1672,9 +1739,7 @@ impl SearchHit {
         let primary_term = input.read_vlong()?;
         let source = input.read_byte_array()?;
         let source = if source.is_empty() { None } else { Some(source) };
-        if input.read_bool()? {
-            return not_supported("the explanation of a hit");
-        }
+        let explanation = if input.read_bool()? { Some(Explanation::read(input)?) } else { None };
         let document_fields = read_document_fields(input, version)?;
         let meta_fields = read_document_fields(input, version)?;
         let n = input.read_vint()?;
@@ -1721,6 +1786,7 @@ impl SearchHit {
             sort_formatted,
             sort_raw,
             highlight_fields,
+            explanation,
         })
     }
 
@@ -1737,8 +1803,13 @@ impl SearchHit {
         out.write_zlong(self.seq_no);
         out.write_vlong(self.primary_term);
         out.write_byte_array(self.source.as_deref().unwrap_or_default());
-        // no explanation
-        out.write_bool(false);
+        match &self.explanation {
+            Some(e) => {
+                out.write_bool(true);
+                e.write(out);
+            }
+            None => out.write_bool(false),
+        }
         write_document_fields(&self.document_fields, out, version);
         write_document_fields(&self.meta_fields, out, version);
         out.write_vint(self.highlight_fields.len() as i32);

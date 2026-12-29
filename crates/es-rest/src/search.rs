@@ -3661,7 +3661,12 @@ impl Node {
                     );
                     results[i].explain = Some(state);
                     let shard = crate::explain::shard_id(&targets[shards[i].1].name, shards[i].0);
-                    e.map(|e| Some((shard, self.local.id.clone(), crate::explain::render(&e))))
+                    e.map(|e| {
+                        if let Some(slot) = &outer_params.wire_explanations {
+                            slot.lock().unwrap().push((k, e.clone()));
+                        }
+                        Some((shard, self.local.id.clone(), crate::explain::render(&e)))
+                    })
                 }
                 state => {
                     results[i].explain = state;

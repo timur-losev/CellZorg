@@ -160,6 +160,10 @@ pub struct SearchParams {
     /// the query phase of a node that joined this one, searching one shard:
     /// where the search leaves the Lucene doc ids of its window's hits
     pub(crate) wire_docs: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<i32>>>>>,
+    /// the query phase of a node that joined this one, searching one shard:
+    /// where the fetch leaves each explained hit's explanation, by its
+    /// place in the window
+    pub(crate) wire_explanations: Option<std::sync::Arc<std::sync::Mutex<Vec<(usize, core_codec_lucene::explain::Explanation)>>>>,
 }
 
 impl SearchParams {

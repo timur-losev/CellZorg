@@ -2017,6 +2017,7 @@ mod tests {
             sort_formatted: sort,
             sort_raw: raw,
             highlight_fields: Vec::new(),
+            explanation: None,
         };
         let top_hits = |top_docs: TopHitsDocs, size: i32, hits: Vec<SearchHit>| InternalAggregation {
             name: "h".into(),
