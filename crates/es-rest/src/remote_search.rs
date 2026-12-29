@@ -46,7 +46,9 @@
 //     elasticsearch/aggregations/bucket/histogram/AutoDateHistogramAggregationBuilder.java
 //     (doXContentBody), search/aggregations/bucket/terms/IncludeExclude.java (toXContent)
 //   search/aggregations/bucket/histogram/VariableWidthHistogramAggregationBuilder.java
-//     (the state its stream form carries)
+//     (the state its stream form carries),
+//     search/aggregations/bucket/sampler/random/RandomSamplerAggregationBuilder.java
+//     (internalXContent)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
@@ -976,6 +978,16 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             }
             BuilderKind::DateHistogram(d) => {
                 body.insert("date_histogram".into(), date_histogram_json(d)?);
+            }
+            // RandomSamplerAggregationBuilder.internalXContent
+            BuilderKind::RandomSampler { probability, seed, shard_seed } => {
+                let mut o = Map::new();
+                o.insert("probability".into(), float_json(*probability));
+                o.insert("seed".into(), Value::from(*seed));
+                if let Some(s) = shard_seed {
+                    o.insert("shard_seed".into(), Value::from(*s));
+                }
+                body.insert("random_sampler".into(), Value::Object(o));
             }
             // VariableWidthHistogramAggregationBuilder: the target number of
             // buckets alone (the shard size and initial buffer are not sent,

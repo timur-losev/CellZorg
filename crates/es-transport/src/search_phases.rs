@@ -1502,6 +1502,24 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_random_sampler_aggregations() {
+        use crate::aggregations::BuilderKind;
+        // "r":{"random_sampler":{"probability":0.3,"seed":100,"shard_seed":-4},
+        // "aggs":{"t":{"terms":{"field":"k"}}}}
+        let golden = include_bytes!("../testdata/node_query_request_aggs_random_sampler.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let a = source.aggregations.unwrap().aggs.remove(0);
+        assert_eq!(a.subs.aggs.len(), 1);
+        let BuilderKind::RandomSampler { probability, seed, shard_seed } = a.kind else { panic!("{:?}", a.kind) };
+        assert_eq!((probability, seed, shard_seed), (0.3, 100, Some(-4)));
+    }
+
+    #[test]
     fn a_node_query_request_reads_its_variable_width_histogram_aggregations() {
         use crate::aggregations::BuilderKind;
         // "v":{"variable_width_histogram":{"field":"n","buckets":3,

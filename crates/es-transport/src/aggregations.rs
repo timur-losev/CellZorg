@@ -69,6 +69,8 @@
 //   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java,
 //     bucket/histogram/{VariableWidthHistogramAggregationBuilder,
 //     InternalVariableWidthHistogram}.java (their stream forms),
+//     bucket/sampler/random/{RandomSamplerAggregationBuilder,
+//     InternalRandomSampler}.java (their stream forms),
 //     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/range/{InternalRange,InternalDateRange}.java
 //   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
@@ -271,6 +273,9 @@ pub enum BuilderKind {
     /// target number of buckets (its shard_size and initial_buffer are not
     /// sent: a data node uses their defaults)
     VariableWidthHistogram { source: ValuesSource, num_buckets: i32 },
+    /// RandomSamplerAggregationBuilder: the probability, the seed and the
+    /// shard seed
+    RandomSampler { probability: f64, seed: i32, shard_seed: Option<i32> },
     /// filter: its query
     Filter(Box<Query>),
     Filters(Box<FiltersBuilder>),
@@ -760,7 +765,8 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 35] = [
+const BUILDER_TYPES: [&str; 36] = [
+    "random_sampler",
     "variable_width_histogram",
     "auto_date_histogram",
     "matrix_stats",
@@ -809,6 +815,7 @@ impl BuilderKind {
             BuilderKind::DateHistogram(_) => "date_histogram",
             BuilderKind::AutoDateHistogram(_) => "auto_date_histogram",
             BuilderKind::VariableWidthHistogram { .. } => "variable_width_histogram",
+            BuilderKind::RandomSampler { .. } => "random_sampler",
             BuilderKind::Filter(_) => "filter",
             BuilderKind::Filters(_) => "filters",
             BuilderKind::Missing(_) => "missing",
@@ -971,6 +978,11 @@ impl AggregationBuilder {
             }
             (None, "histogram") => BuilderKind::Histogram(Box::new(HistogramBuilder::read(input)?)),
             (None, "date_histogram") => BuilderKind::DateHistogram(Box::new(DateHistogramBuilder::read(input)?)),
+            (None, "random_sampler") => BuilderKind::RandomSampler {
+                probability: input.read_double()?,
+                seed: input.read_int()?,
+                shard_seed: input.read_optional_int()?,
+            },
             (None, "variable_width_histogram") => BuilderKind::VariableWidthHistogram {
                 source: ValuesSource::read(input, false, "variable_width_histogram")?,
                 num_buckets: input.read_vint()?,
@@ -1127,6 +1139,11 @@ impl AggregationBuilder {
             }
             BuilderKind::Histogram(h) => h.write(out),
             BuilderKind::DateHistogram(d) => d.write(out),
+            BuilderKind::RandomSampler { probability, seed, shard_seed } => {
+                out.write_double(*probability);
+                out.write_int(*seed);
+                out.write_optional_int(*shard_seed);
+            }
             BuilderKind::VariableWidthHistogram { source, num_buckets } => {
                 source.write(out, false);
                 out.write_vint(*num_buckets);
@@ -2037,6 +2054,9 @@ pub enum InternalBody {
     AutoDateHistogram(Box<InternalAutoDateHistogram>),
     /// InternalVariableWidthHistogram
     VariableWidthHistogram(Box<InternalVariableWidthHistogram>),
+    /// InternalRandomSampler: a single bucket, then the seed, the
+    /// probability and the shard seed
+    RandomSampler { doc_count: i64, aggs: Vec<InternalAggregation>, seed: i32, probability: f64, shard_seed: Option<i32> },
     /// InternalFilter, InternalMissing and InternalGlobal: the bucket's
     /// doc count and sub-aggregations
     Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
@@ -2653,6 +2673,7 @@ impl InternalAggregation {
             InternalBody::DateHistogram(_) => "date_histogram",
             InternalBody::AutoDateHistogram(_) => "auto_date_histogram",
             InternalBody::VariableWidthHistogram(_) => "variable_width_histogram",
+            InternalBody::RandomSampler { .. } => "mapped_random_sampler",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
             InternalBody::Adjacency(_) => "adjacency_matrix",
@@ -2764,6 +2785,13 @@ impl InternalAggregation {
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out, version);
                 }
+            }
+            InternalBody::RandomSampler { doc_count, aggs, seed, probability, shard_seed } => {
+                out.write_vlong(*doc_count);
+                write_aggregations(aggs, out, version);
+                out.write_int(*seed);
+                out.write_double(*probability);
+                out.write_optional_int(*shard_seed);
             }
             InternalBody::VariableWidthHistogram(h) => {
                 write_aggregations(&h.empty_aggs, out, version);
@@ -3837,6 +3865,30 @@ mod tests {
         assert_eq!(written(&[rare(Some(long), 1)]), include_bytes!("../testdata/aggregations_rare_terms_long.bin").to_vec());
         // an unmapped field's UnmappedRareTerms
         assert_eq!(written(&[rare(None, 0)]), include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin").to_vec());
+    }
+
+    #[test]
+    fn random_samplers_are_written_as_a_data_node_writes_them() {
+        let sampler = |doc_count, aggs, seed, probability, shard_seed| InternalAggregation {
+            name: "r".into(),
+            metadata: Generic::Null,
+            body: InternalBody::RandomSampler { doc_count, aggs, seed, probability, shard_seed },
+        };
+        // a node's reduction of zz-g's three shards (captured from
+        // Elasticsearch): "random_sampler":{"probability":0.5,"seed":42,
+        // "shard_seed":3}, "aggs":{"c":{"value_count":{"field":"n"}}}; the
+        // counts are not scaled up before the final reduce
+        let count = InternalAggregation { name: "c".into(), metadata: Generic::Null, body: InternalBody::ValueCount(27) };
+        let sampled = sampler(30, vec![count], 42, 0.5, Some(3));
+        assert_eq!(written(&[sampled]), include_bytes!("../testdata/aggregations_random_sampler.bin").to_vec());
+        // no matching document, no shard seed: "aggs":{"m":{"max":{"field":"d"}}}
+        let max = InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Max { format: DocValueFormat::Raw, value: f64::NEG_INFINITY, non_empty: false },
+        };
+        let empty = sampler(0, vec![max], 5, 0.1, None);
+        assert_eq!(written(&[empty]), include_bytes!("../testdata/aggregations_random_sampler_empty.bin").to_vec());
     }
 
     #[test]

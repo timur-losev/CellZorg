@@ -82,6 +82,9 @@
 //   buildEmptyAggregation), InternalVariableWidthHistogram.java
 //   (getLeaderReducer: reduceBuckets, reduceBucket, mergeBucketsIfNeeded,
 //   mergeBucketsWithPlan)
+// and server/src/main/java/org/elasticsearch/search/aggregations/bucket/
+//   sampler/random/RandomSamplerAggregator.java (buildAggregations,
+//   buildEmptyAggregation), InternalRandomSampler.java (getLeaderReducer)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -169,7 +172,7 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
                 h.buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target));
                 set_targets(&mut h.empty_aggs, target);
             }
-            InternalBody::Single { aggs, .. } => set_targets(aggs, target),
+            InternalBody::Single { aggs, .. } | InternalBody::RandomSampler { aggs, .. } => set_targets(aggs, target),
             InternalBody::Filters { buckets, .. } | InternalBody::Adjacency(buckets) => {
                 buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target))
             }
@@ -255,6 +258,16 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         (BuilderKind::Histogram(h), ShardAgg::Histogram { format, buckets, empty: empty_aggs, .. }) => {
             InternalBody::Histogram(Box::new(shard_histogram(b, h, *format, buckets, empty_aggs.as_deref(), empty)?))
         }
+        // RandomSamplerAggregator.buildAggregations (and
+        // buildEmptyAggregation): the sampled docs' count and results, the
+        // request's seed, probability and shard seed
+        (BuilderKind::RandomSampler { probability, seed, shard_seed }, ShardAgg::Single { doc_count, aggs }) => InternalBody::RandomSampler {
+            doc_count: if empty { 0 } else { *doc_count as i64 },
+            aggs: results_of(&b.subs, aggs, empty)?,
+            seed: *seed,
+            probability: *probability,
+            shard_seed: *shard_seed,
+        },
         // VariableWidthHistogramAggregator.buildAggregations (and
         // buildEmptyAggregation, `empty`: no bucket): the clusters by
         // centroid, the sub-aggregations' empty results, the target
@@ -1473,6 +1486,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::AutoDateHistogram(_)
             | InternalBody::VariableWidthHistogram(_)
             | InternalBody::Single { .. }
+            | InternalBody::RandomSampler { .. }
             | InternalBody::Filters { .. }
             | InternalBody::Adjacency(_)
             | InternalBody::Composite(_)
@@ -1736,6 +1750,21 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 }
             }
             InternalBody::Single { kind, doc_count, aggs: reduce_several(lists, size)? }
+        }
+        // InternalRandomSampler's leader reducer, partially: the doc counts
+        // summed, the sub-aggregations reduced (finalizeSampling only at
+        // the final reduce); the leader's seed, probability and shard seed
+        InternalBody::RandomSampler { seed, probability, shard_seed, .. } => {
+            let (seed, probability, shard_seed) = (*seed, *probability, *shard_seed);
+            let mut doc_count = 0i64;
+            let mut lists = Vec::with_capacity(aggs.len());
+            for a in aggs {
+                if let InternalBody::RandomSampler { doc_count: c, aggs, .. } = a.body {
+                    doc_count += c;
+                    lists.push(aggs);
+                }
+            }
+            InternalBody::RandomSampler { doc_count, aggs: reduce_several(lists, size)?, seed, probability, shard_seed }
         }
         InternalBody::Filters { keyed, keyed_bucket, buckets } => {
             // FixedMultiBucketAggregatorsReducer: each position's buckets,
