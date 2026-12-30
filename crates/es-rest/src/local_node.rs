@@ -220,6 +220,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
                 es_transport::started_shards::NODE_ACTION_NAME,
                 crate::shard_stores::started_shards_handler(node.clone(), discovery.clone()),
             ),
+            (es_transport::shard_stores::ACTION_NAME, crate::shard_stores::master_handler(node.clone(), discovery.clone())),
             (es_transport::coordination::REQUEST_PEERS_ACTION_NAME, peers_handler),
             (es_transport::coordination::JOIN_ACTION_NAME, join_handler),
             (es_transport::coordination::LEADER_CHECK_ACTION_NAME, leader_check_handler),

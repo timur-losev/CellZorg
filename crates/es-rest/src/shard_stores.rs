@@ -51,10 +51,26 @@ enum Allocation {
 /// StoreStatus: the node (its toXContent), the allocation id of the copy
 /// on its disk, the copy's allocation status, the failure reading it
 struct Store {
-    node: String,
+    /// a node that joined this one; none for this node
+    node: Option<es_transport::discovery::DiscoveryNode>,
     allocation_id: Option<String>,
     allocation: Allocation,
     exception: Option<EsException>,
+}
+
+/// IndicesShardStoresResponse.Failure: a node that failed to answer, the
+/// shard asked about and the FailedNodeException's cause
+struct Failure {
+    node_id: String,
+    index: String,
+    shard: u32,
+    cause: EsException,
+}
+
+/// The response: per index, per shard, the stores; then the failures
+struct Collected {
+    indices: Vec<(String, Vec<(u32, Vec<Store>)>)>,
+    failures: Vec<Failure>,
 }
 
 impl Store {
@@ -78,8 +94,12 @@ impl Store {
     }
 
     /// StoreStatus.toXContent
-    fn xcontent(&self) -> String {
-        let mut out = format!("{{{}", self.node);
+    fn xcontent(&self, local: &str) -> String {
+        let node = match &self.node {
+            Some(n) => crate::cluster_state::discovery_node_xcontent(n),
+            None => local.to_string(),
+        };
+        let mut out = format!("{{{node}");
         if let Some(id) = &self.allocation_id {
             out.push_str(&format!(r#","allocation_id":{}"#, string(id)));
         }
@@ -129,16 +149,56 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     req.param_as_int("max_concurrent_shard_requests")?;
     let options = IndicesOptions::from_request(req, STRICT_EXPAND_HIDDEN)?;
     req.finish_prepare()?;
+    let c = collect(node, &expressions, options, &wanted)?;
+    let local = node.local.to_xcontent();
+    let indices: Vec<String> = c
+        .indices
+        .iter()
+        .map(|(name, shards)| {
+            let shards: Vec<String> = shards
+                .iter()
+                .map(|(shard, stores)| {
+                    let rendered: Vec<String> = stores.iter().map(|s| s.xcontent(&local)).collect();
+                    format!(r#""{shard}":{{"stores":[{}]}}"#, rendered.join(","))
+                })
+                .collect();
+            format!(r#"{}:{{"shards":{{{}}}}}"#, string(name), shards.join(","))
+        })
+        .collect();
+    if c.failures.is_empty() {
+        return Ok(Response::json(200, format!(r#"{{"indices":{{{}}}}}"#, indices.join(","))));
+    }
+    // Failure.innerToXContent: the node, then the shard failure's fields
+    let failures: Vec<String> = c
+        .failures
+        .iter()
+        .map(|f| {
+            format!(
+                r#"{{"node":{},"shard":{},"index":{},"status":"{}","reason":{{{}}}}}"#,
+                string(&f.node_id),
+                f.shard,
+                string(&f.index),
+                es_index::errors::status_name(f.cause.status),
+                crate::rest::exception_fields(&f.cause, false)
+            )
+        })
+        .collect();
+    Ok(Response::json(200, format!(r#"{{"failures":[{}],"indices":{{{}}}}}"#, failures.join(","), indices.join(","))))
+}
+
+/// TransportIndicesShardStoresAction: the concrete indices (METADATA_READ
+/// blocks), then for each shard of the statuses asked for the stores the
+/// data nodes report
+fn collect(node: &Node, expressions: &[String], options: IndicesOptions, wanted: &[Health]) -> Result<Collected, EsException> {
     let project = Project::from_node(node)?;
-    let names = concrete_index_names(&project, options, true, &expressions)?;
+    let names = concrete_index_names(&project, options, true, expressions)?;
     project.check_blocks(BlockLevel::MetadataRead, &names)?;
     // the data nodes asked: this one, then the data nodes that joined it
     let followers: Vec<_> = crate::node_fanout::followers(node)
         .into_iter()
         .filter(|(n, _)| n.roles.iter().any(|r| crate::cat_allocation::is_data_role(r)))
         .collect();
-    let mut indices = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
+    let mut c = Collected { indices: Vec::new(), failures: Vec::new() };
     // the response's maps are Map.copyOf, of no fixed order: names and
     // shard ids in order here
     for routing in crate::cluster_state::routing_entries(node, &project, Some(&names))? {
@@ -164,12 +224,8 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
                 continue;
             }
             // StoreStatus: this node's copy, the primary
-            let mut stores: Vec<Store> = vec![Store {
-                node: node.local.to_xcontent(),
-                allocation_id: Some(allocation_id.clone()),
-                allocation: Allocation::Primary,
-                exception: None,
-            }];
+            let mut stores: Vec<Store> =
+                vec![Store { node: None, allocation_id: Some(allocation_id.clone()), allocation: Allocation::Primary, exception: None }];
             // TransportNodesListGatewayStartedShards on the joined data
             // nodes: the copies they hold on disk
             if !followers.is_empty() {
@@ -202,7 +258,7 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
                                 Allocation::Unused
                             };
                             stores.push(Store {
-                                node: crate::cluster_state::discovery_node_xcontent(n),
+                                node: Some(n.clone()),
                                 allocation_id: a.allocation_id,
                                 allocation,
                                 exception: a.store_exception.as_ref().map(crate::ccs::es_exception),
@@ -212,32 +268,85 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
                         // Failure: the FailedNodeException's cause
                         Err(e) => {
                             let cause = e.caused_by.as_deref().cloned().unwrap_or(e);
-                            failures.push(format!(
-                                r#"{{"node":{},"shard":{shard},"index":{},"status":"{}","reason":{{{}}}}}"#,
-                                string(&n.id),
-                                string(&routing.name),
-                                es_index::errors::status_name(cause.status),
-                                crate::rest::exception_fields(&cause, false)
-                            ));
+                            c.failures.push(Failure { node_id: n.id.clone(), index: routing.name.clone(), shard: shard as u32, cause });
                         }
                     }
                 }
             }
             stores.sort_by(Store::compare);
-            let rendered: Vec<String> = stores.iter().map(Store::xcontent).collect();
-            shards.push(format!(r#""{shard}":{{"stores":[{}]}}"#, rendered.join(",")));
+            shards.push((shard as u32, stores));
         }
         if !shards.is_empty() {
-            indices.push(format!(r#"{}:{{"shards":{{{}}}}}"#, string(&routing.name), shards.join(",")));
+            c.indices.push((routing.name.clone(), shards));
         }
     }
-    if !failures.is_empty() {
-        return Ok(Response::json(
-            200,
-            format!(r#"{{"failures":[{}],"indices":{{{}}}}}"#, failures.join(","), indices.join(",")),
-        ));
-    }
-    Ok(Response::json(200, format!(r#"{{"indices":{{{}}}}}"#, indices.join(","))))
+    Ok(c)
+}
+
+/// TransportIndicesShardStoresAction on the elected master, for a node
+/// that forwards the request
+pub fn master_handler(node: std::sync::Arc<Node>, local: es_transport::discovery::DiscoveryNode) -> es_transport::server::RequestHandler {
+    std::sync::Arc::new(move |body: &[u8], version| {
+        let r = es_transport::shard_stores::ShardStoresRequest::read(body, version)
+            .map_err(|e| es_transport::exception::WireException::illegal_state(e.0))?;
+        master_stores(&node, &local, &r).map_err(|e| es_transport::exception::from_es_exception(&e))
+    })
+}
+
+fn master_stores(
+    node: &Node,
+    local: &es_transport::discovery::DiscoveryNode,
+    r: &es_transport::shard_stores::ShardStoresRequest,
+) -> Result<Vec<u8>, EsException> {
+    use es_transport::exception::from_es_exception;
+    use es_transport::shard_stores::{StoreFailure, StoreStatus};
+    let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
+    let wanted: Vec<Health> = r
+        .statuses
+        .iter()
+        .map(|s| match s {
+            0 => Health::Green,
+            1 => Health::Yellow,
+            _ => Health::Red,
+        })
+        .collect();
+    let c = collect(node, &r.indices, options, &wanted)?;
+    let indices: Vec<(String, Vec<(i32, Vec<StoreStatus>)>)> = c
+        .indices
+        .into_iter()
+        .map(|(name, shards)| {
+            let shards = shards
+                .into_iter()
+                .map(|(shard, stores)| {
+                    let statuses = stores
+                        .into_iter()
+                        .map(|s| StoreStatus {
+                            node: s.node.unwrap_or_else(|| local.clone()),
+                            allocation_id: s.allocation_id,
+                            allocation: s.allocation as u8,
+                            store_exception: s.exception.as_ref().map(from_es_exception),
+                        })
+                        .collect();
+                    (shard as i32, statuses)
+                })
+                .collect();
+            (name, shards)
+        })
+        .collect();
+    let failures: Vec<StoreFailure> = c
+        .failures
+        .iter()
+        .map(|f| StoreFailure {
+            index: f.index.clone(),
+            shard: f.shard as i32,
+            cause: from_es_exception(&f.cause),
+            status: es_index::errors::status_name(f.cause.status).to_string(),
+            node_id: f.node_id.clone(),
+        })
+        .collect();
+    let mut out = es_codec::stream::StreamOut::new();
+    es_transport::shard_stores::write_response(&mut out, &indices, &failures);
+    Ok(out.into_bytes())
 }
 
 /// TransportNodesListGatewayStartedShards.nodeOperation on this node: the
