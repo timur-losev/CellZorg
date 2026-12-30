@@ -103,7 +103,9 @@
 // results this node answers with (InternalAggregation's named writeables),
 // some of which (terms, the numeric metrics, the single bucket ones,
 // filters, histograms, ranges, cardinality, weighted_avg, the t-digest
-// and hdr percentiles and ranks, median_absolute_deviation, composite) it also reads, as a
+// and hdr percentiles and ranks, median_absolute_deviation, composite,
+// samplers, adjacency_matrix, ip_range, ip_prefix, geo_bounds,
+// geo_centroid, the geo grids, geo_distance) it also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -3569,6 +3571,105 @@ impl InternalAggregation {
                 InternalBody::Cardinality { format, counts }
             }
             "composite" => InternalBody::Composite(Box::new(InternalComposite::read(input, version)?)),
+            "mapped_sampler" => single(SingleKind::Sampler, input)?,
+            "unmapped_sampler" => single(SingleKind::UnmappedSampler, input)?,
+            // InternalAdjacencyMatrix: the buckets with their keys
+            "adjacency_matrix" => {
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_optional_string()?;
+                    buckets.push(FiltersBucket { key, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? });
+                }
+                InternalBody::Adjacency(buckets)
+            }
+            // InternalBinaryRange: each bucket's key, encoded bounds, long
+            // doc count and sub-aggregations
+            "ip_range" => {
+                let format = DocValueFormat::read(input)?;
+                let keyed = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_optional_string()?;
+                    let from = if input.read_bool()? { Some(input.read_byte_array()?) } else { None };
+                    let to = if input.read_bool()? { Some(input.read_byte_array()?) } else { None };
+                    buckets.push(IpRangeBucket { key, from, to, doc_count: input.read_long()?, aggs: read_aggregations(input, version)? });
+                }
+                InternalBody::IpRange { format, keyed, buckets }
+            }
+            // InternalIpPrefix
+            "ip_prefix" => {
+                let format = DocValueFormat::read(input)?;
+                let keyed = input.read_bool()?;
+                let min_doc_count = input.read_vlong()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_byte_array()?;
+                    let is_ipv6 = input.read_bool()?;
+                    let prefix_length = input.read_vint()?;
+                    let append_prefix_length = input.read_bool()?;
+                    buckets.push(IpPrefixBucket {
+                        key,
+                        is_ipv6,
+                        prefix_length,
+                        append_prefix_length,
+                        doc_count: input.read_long()?,
+                        aggs: read_aggregations(input, version)?,
+                    });
+                }
+                InternalBody::IpPrefix { format, keyed, min_doc_count, buckets }
+            }
+            "geo_bounds" => InternalBody::GeoBounds {
+                top: input.read_double()?,
+                bottom: input.read_double()?,
+                pos_left: input.read_double()?,
+                pos_right: input.read_double()?,
+                neg_left: input.read_double()?,
+                neg_right: input.read_double()?,
+                wrap_longitude: input.read_bool()?,
+            },
+            // InternalCentroid(StreamInput): a shape's data, which only
+            // shape fields give, is not read here
+            "geo_centroid" => {
+                let count = input.read_vlong()?;
+                let centroid = if input.read_bool()? { Some((input.read_double()?, input.read_double()?)) } else { None };
+                if version.supports(TransportVersion::from_name("geo_centroid_shape_weighted_sums")) && input.read_bool()? {
+                    return not_supported("reading the shape data of a geo_centroid result");
+                }
+                InternalBody::GeoCentroid { centroid, count }
+            }
+            // InternalGeoGrid: the required size (0 for no limit), then
+            // each cell's id, doc count and sub-aggregations
+            "geohash_grid" | "geotile_grid" => {
+                let required_size = match input.read_vint()? {
+                    0 => i32::MAX,
+                    n => n,
+                };
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let hash = input.read_long()?;
+                    buckets.push(GeoGridBucket { hash, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? });
+                }
+                InternalBody::GeoGrid { tile: writeable == "geotile_grid", required_size, buckets }
+            }
+            "geo_distance" => {
+                let format = DocValueFormat::read(input)?;
+                let keyed = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_optional_string()?;
+                    let from = input.read_double()?;
+                    let from = read_optional_double(input)?.unwrap_or(from);
+                    let to = input.read_double()?;
+                    let to = read_optional_double(input)?.unwrap_or(to);
+                    buckets.push(RangeBucket { key, from, to, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? });
+                }
+                InternalBody::GeoDistance { format, keyed, buckets }
+            }
             // AbstractInternalTDigestPercentiles(StreamInput): the keys, the
             // state as a HistogramUnionState (an exponential histogram's
             // part, which only fields of that type give, not read here),
@@ -4258,7 +4359,7 @@ mod tests {
                 buckets: vec![range(None, Some(2)), range(Some(2), Some(4)), range(Some(4), None)],
             },
         );
-        assert_eq!(written(&[ranges]), include_bytes!("../testdata/aggregations_ip_range.bin").to_vec());
+        assert_eq!(written(&[ranges.clone()]), include_bytes!("../testdata/aggregations_ip_range.bin").to_vec());
         // "ip_prefix":{"field":"ip","prefix_length":31,"keyed":true,
         // "append_prefix_length":true,"min_doc_count":9}
         let prefix = |last: u8| IpPrefixBucket {
@@ -4273,7 +4374,7 @@ mod tests {
             "p",
             InternalBody::IpPrefix { format: DocValueFormat::Ip, keyed: true, min_doc_count: 9, buckets: vec![prefix(0), prefix(2), prefix(4)] },
         );
-        assert_eq!(written(&[prefixes]), include_bytes!("../testdata/aggregations_ip_prefix.bin").to_vec());
+        assert_eq!(written(&[prefixes.clone()]), include_bytes!("../testdata/aggregations_ip_prefix.bin").to_vec());
         // "geo_bounds":{"field":"loc","wrap_longitude":false}
         let bounds = agg(
             "b",
@@ -4287,16 +4388,16 @@ mod tests {
                 wrap_longitude: false,
             },
         );
-        assert_eq!(written(&[bounds]), include_bytes!("../testdata/aggregations_geo_bounds.bin").to_vec());
+        assert_eq!(written(&[bounds.clone()]), include_bytes!("../testdata/aggregations_geo_bounds.bin").to_vec());
         // "geo_centroid":{"field":"loc"}
         let centroid = agg("c", InternalBody::GeoCentroid { centroid: Some((17.80166663811542, 27.42666662670672)), count: 12 });
-        assert_eq!(written(&[centroid]), include_bytes!("../testdata/aggregations_geo_centroid.bin").to_vec());
+        assert_eq!(written(&[centroid.clone()]), include_bytes!("../testdata/aggregations_geo_centroid.bin").to_vec());
         // "geotile_grid":{"field":"loc","precision":3,"size":4,"shard_size":5}:
         // the partial reduction keeps every cell, by doc count then id
         let cell = |x: i64, y: i64, doc_count: i64| GeoGridBucket { hash: (3 << 58) | (x << 29) | y, doc_count, aggs: Vec::new() };
         let cells = vec![cell(7, 4, 3), cell(4, 2, 2), cell(3, 2, 2), cell(7, 3, 1), cell(6, 3, 1), cell(2, 3, 1), cell(0, 3, 1)];
         let grid = agg("g", InternalBody::GeoGrid { tile: true, required_size: 4, buckets: cells });
-        assert_eq!(written(&[grid]), include_bytes!("../testdata/aggregations_geotile_grid.bin").to_vec());
+        assert_eq!(written(&[grid.clone()]), include_bytes!("../testdata/aggregations_geotile_grid.bin").to_vec());
         // "geo_distance":{"field":"nosuch","origin":"1,2","ranges":[{"to":100},
         // {"key":"far","from":100}]}: RAW, as for a mapped field
         let bucket = |key: &str, from: f64, to: f64| RangeBucket { key: Some(key.into()), from, to, doc_count: 0, aggs: Vec::new() };
@@ -4308,7 +4409,15 @@ mod tests {
                 buckets: vec![bucket("*-100.0", 0.0, 100.0), bucket("far", 100.0, f64::INFINITY)],
             },
         );
-        assert_eq!(written(&[distance]), include_bytes!("../testdata/aggregations_geo_distance.bin").to_vec());
+        assert_eq!(written(&[distance.clone()]), include_bytes!("../testdata/aggregations_geo_distance.bin").to_vec());
+        // and read back as a coordinator reads them
+        let read = |bytes: &[u8]| read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap();
+        assert_eq!(read(include_bytes!("../testdata/aggregations_ip_range.bin")), [ranges]);
+        assert_eq!(read(include_bytes!("../testdata/aggregations_ip_prefix.bin")), [prefixes]);
+        assert_eq!(read(include_bytes!("../testdata/aggregations_geo_bounds.bin")), [bounds]);
+        assert_eq!(read(include_bytes!("../testdata/aggregations_geo_centroid.bin")), [centroid]);
+        assert_eq!(read(include_bytes!("../testdata/aggregations_geotile_grid.bin")), [grid]);
+        assert_eq!(read(include_bytes!("../testdata/aggregations_geo_distance.bin")), [distance]);
     }
 
     #[test]
@@ -4818,7 +4927,7 @@ mod tests {
         assert_eq!(read_delayable_aggregations(&mut input, version).unwrap(), aggs);
         // a result type not read here
         let mut out = StreamOut::new();
-        write_aggregations(&[agg("gb", InternalBody::GeoCentroid { centroid: None, count: 0 })], &mut out, version);
+        write_aggregations(&[agg("ms", InternalBody::MatrixStats { stats: None, results: None })], &mut out, version);
         let bytes = out.into_bytes();
         assert!(read_aggregations(&mut StreamIn::new(&bytes), version).is_err());
     }
