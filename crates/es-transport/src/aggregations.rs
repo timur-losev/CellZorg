@@ -105,7 +105,9 @@
 // filters, histograms, ranges, cardinality, weighted_avg, the t-digest
 // and hdr percentiles and ranks, median_absolute_deviation, composite,
 // samplers, adjacency_matrix, ip_range, ip_prefix, geo_bounds,
-// geo_centroid, the geo grids, geo_distance, significant and rare terms) it also reads, as a
+// geo_centroid, the geo grids, geo_distance, significant and rare terms,
+// auto_date_histogram, variable_width_histogram, matrix_stats,
+// random_sampler, time_series, children and parent) it also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -2465,7 +2467,72 @@ pub struct MatrixRunningStats {
     pub covariances: Vec<(String, Vec<(String, f64)>)>,
 }
 
+/// A generic map's string key
+fn generic_key(k: Generic) -> Result<String> {
+    match k {
+        Generic::String(s) => Ok(s),
+        other => Err(StreamError(format!("a map key {other:?}")).into()),
+    }
+}
+
+/// A generic map of doubles, in its stream order
+fn generic_doubles(m: Generic) -> Result<Vec<(String, f64)>> {
+    match m {
+        Generic::Map { entries, .. } => entries
+            .into_iter()
+            .map(|(k, v)| {
+                Ok((
+                    generic_key(k)?,
+                    match v {
+                        Generic::Double(d) => d,
+                        other => return Err(StreamError(format!("a double {other:?}")).into()),
+                    },
+                ))
+            })
+            .collect(),
+        other => Err(StreamError(format!("a map {other:?}")).into()),
+    }
+}
+
 impl MatrixRunningStats {
+    /// RunningStats(StreamInput): the doc count and the maps as generic
+    /// values, in their stream order
+    fn read(input: &mut StreamIn<'_>) -> Result<MatrixRunningStats> {
+        let doc_count = match input.read_generic()? {
+            Generic::Long(l) => l,
+            Generic::Int(i) => i64::from(i),
+            other => return Err(StreamError(format!("a doc count {other:?}")).into()),
+        };
+        let field_sum = generic_doubles(input.read_generic()?)?;
+        let counts = match input.read_generic()? {
+            Generic::Map { entries, .. } => entries
+                .into_iter()
+                .map(|(k, v)| {
+                    Ok((
+                        generic_key(k)?,
+                        match v {
+                            Generic::Long(l) => l,
+                            Generic::Int(i) => i64::from(i),
+                            other => return Err(StreamError(format!("a count {other:?}")).into()),
+                        },
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            other => return Err(StreamError(format!("a map {other:?}")).into()),
+        };
+        let means = generic_doubles(input.read_generic()?)?;
+        let variances = generic_doubles(input.read_generic()?)?;
+        let skewness = generic_doubles(input.read_generic()?)?;
+        let kurtosis = generic_doubles(input.read_generic()?)?;
+        let covariances = match input.read_generic()? {
+            Generic::Map { entries, .. } => {
+                entries.into_iter().map(|(k, row)| Ok((generic_key(k)?, generic_doubles(row)?))).collect::<Result<Vec<_>>>()?
+            }
+            other => return Err(StreamError(format!("a map {other:?}")).into()),
+        };
+        Ok(MatrixRunningStats { doc_count, field_sum, counts, means, variances, skewness, kurtosis, covariances })
+    }
+
     /// RunningStats.writeTo: each part a generic value (the doc count a
     /// Long, the maps HashMaps)
     fn write(&self, out: &mut StreamOut) {
@@ -3637,6 +3704,98 @@ impl InternalAggregation {
                 InternalBody::Significant(Box::new(InternalSignificant { required_size, min_doc_count, mapped }))
             }
             "mapped_sampler" => single(SingleKind::Sampler, input)?,
+            "children" => single(SingleKind::Children, input)?,
+            "parent" => single(SingleKind::Parent, input)?,
+            // InternalRandomSampler
+            "mapped_random_sampler" => InternalBody::RandomSampler {
+                doc_count: input.read_vlong()?,
+                aggs: read_aggregations(input, version)?,
+                seed: input.read_int()?,
+                probability: input.read_double()?,
+                shard_seed: input.read_optional_int()?,
+            },
+            // InternalTimeSeries (its size is not written)
+            "time_series" => {
+                let keyed = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_byte_array()?;
+                    buckets.push(TimeSeriesBucket { key, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? });
+                }
+                InternalBody::TimeSeries { keyed, buckets, size: 0 }
+            }
+            // InternalVariableWidthHistogram: its EmptyBucketInfo, format,
+            // buckets and target number of buckets
+            "variable_width_histogram" => {
+                let empty_aggs = read_aggregations(input, version)?;
+                let format = DocValueFormat::read(input)?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let centroid = input.read_double()?;
+                    let doc_count = input.read_vlong()?;
+                    let (min, max) = (input.read_double()?, input.read_double()?);
+                    buckets.push(VariableWidthBucket { centroid, doc_count, min, max, aggs: read_aggregations(input, version)? });
+                }
+                let target_buckets = input.read_vint()?;
+                InternalBody::VariableWidthHistogram(Box::new(InternalVariableWidthHistogram { empty_aggs, format, buckets, target_buckets }))
+            }
+            // InternalAutoDateHistogram: its BucketInfo (the roundings, the
+            // index reached, the empty sub-aggregations), the format, the
+            // buckets, the target and the inner interval
+            "auto_date_histogram" => {
+                let n = input.read_vint()?;
+                let mut roundings = Vec::new();
+                for _ in 0..n.max(0) {
+                    let rounding = Rounding::read(input)?;
+                    let rough_estimate_millis = input.read_vlong()?;
+                    let k = input.read_vint()?;
+                    let inner_intervals = (0..k.max(0)).map(|_| input.read_int()).collect::<std::result::Result<Vec<_>, _>>()?;
+                    let abbreviation = input.read_string()?;
+                    let unit = input.read_string()?;
+                    roundings.push(AutoRoundingInfo { rounding, rough_estimate_millis, inner_intervals, abbreviation, unit });
+                }
+                let rounding_idx = input.read_vint()?;
+                let empty_aggs = read_aggregations(input, version)?;
+                let format = DocValueFormat::read(input)?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_long()?;
+                    buckets.push(DateHistogramBucket { key, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? });
+                }
+                let target_buckets = input.read_vint()?;
+                let inner_interval = input.read_vlong()?;
+                InternalBody::AutoDateHistogram(Box::new(InternalAutoDateHistogram {
+                    roundings,
+                    rounding_idx,
+                    empty_aggs,
+                    format,
+                    buckets,
+                    target_buckets,
+                    inner_interval,
+                }))
+            }
+            // InternalMatrixStats: the running stats and the results, each
+            // optional (RunningStats(StreamInput): generic values)
+            "matrix_stats" => {
+                let stats = if input.read_bool()? { Some(Box::new(MatrixRunningStats::read(input)?)) } else { None };
+                let results = if input.read_bool()? {
+                    let stats = MatrixRunningStats::read(input)?;
+                    let correlation = match input.read_generic()? {
+                        Generic::Map { entries, .. } => entries
+                            .into_iter()
+                            .map(|(k, row)| Ok((generic_key(k)?, generic_doubles(row)?)))
+                            .collect::<Result<Vec<_>>>()?,
+                        other => return Err(StreamError(format!("a matrix_stats correlation of {other:?}")).into()),
+                    };
+                    Some(Box::new(MatrixResults { stats, correlation }))
+                } else {
+                    None
+                };
+                InternalBody::MatrixStats { stats, results }
+            }
             "unmapped_sampler" => single(SingleKind::UnmappedSampler, input)?,
             // InternalAdjacencyMatrix: the buckets with their keys
             "adjacency_matrix" => {
@@ -4848,6 +5007,27 @@ mod tests {
     }
 
     #[test]
+    fn histograms_samplers_series_joins_and_matrices_read_back_as_written() {
+        // as a coordinator reads them: the same bytes written again
+        for bytes in [
+            &include_bytes!("../testdata/aggregations_auto_date_histogram.bin")[..],
+            include_bytes!("../testdata/aggregations_auto_date_histogram_unmapped.bin"),
+            include_bytes!("../testdata/aggregations_variable_width_histogram.bin"),
+            include_bytes!("../testdata/aggregations_variable_width_histogram_empty.bin"),
+            include_bytes!("../testdata/aggregations_random_sampler.bin"),
+            include_bytes!("../testdata/aggregations_random_sampler_empty.bin"),
+            include_bytes!("../testdata/aggregations_time_series.bin"),
+            include_bytes!("../testdata/aggregations_time_series_empty.bin"),
+            include_bytes!("../testdata/aggregations_children.bin"),
+            include_bytes!("../testdata/aggregations_parent.bin"),
+            include_bytes!("../testdata/aggregations_matrix_stats.bin"),
+            include_bytes!("../testdata/aggregations_matrix_stats_empty.bin"),
+        ] {
+            assert_eq!(written(&read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap()), bytes);
+        }
+    }
+
+    #[test]
     fn delayable_aggregations_inflate_to_the_plain_form() {
         let aggs = vec![InternalAggregation {
             name: "m".into(),
@@ -5009,7 +5189,7 @@ mod tests {
         assert_eq!(read_delayable_aggregations(&mut input, version).unwrap(), aggs);
         // a result type not read here
         let mut out = StreamOut::new();
-        write_aggregations(&[agg("ms", InternalBody::MatrixStats { stats: None, results: None })], &mut out, version);
+        write_aggregations(&[agg("sm", InternalBody::ScriptedMetric { reduce: None, aggregations: Vec::new() })], &mut out, version);
         let bytes = out.into_bytes();
         assert!(read_aggregations(&mut StreamIn::new(&bytes), version).is_err());
     }
