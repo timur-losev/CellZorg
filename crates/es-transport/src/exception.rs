@@ -499,6 +499,18 @@ pub struct FullException {
     pub shard_failures: Vec<crate::search::ReadShardFailure>,
     /// SearchException: the shard it failed on
     pub shard_target: Option<crate::search::ShardTarget>,
+    /// ScriptException: its script stack, script, lang and position
+    pub script: Option<Box<ScriptFields>>,
+}
+
+/// ScriptException's own fields: the stack, the script, its lang and the
+/// position (offset, start, end) when known
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFields {
+    pub stack: Vec<String>,
+    pub script: String,
+    pub lang: String,
+    pub position: Option<(i32, i32, i32)>,
 }
 
 /// The generated table's row of an Elasticsearch exception class:
@@ -633,6 +645,7 @@ pub fn read_exception_body(input: &mut StreamIn<'_>, class: &str) -> es_codec::s
         phase: None,
         shard_failures: Vec::new(),
         shard_target: None,
+        script: None,
     })
 }
 
@@ -658,6 +671,7 @@ pub fn read_full_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result
         phase: None,
         shard_failures: Vec::new(),
         shard_target: None,
+        script: None,
     };
     if code != 0 {
         let Some((class, _)) = jdk_class(code) else {
@@ -728,14 +742,11 @@ pub fn read_full_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result
             input.read_byte()?;
         }
         "ScriptException" => {
-            input.read_string_collection()?;
-            input.read_string()?;
-            input.read_string()?;
-            if input.read_bool()? {
-                input.read_int()?;
-                input.read_int()?;
-                input.read_int()?;
-            }
+            let stack = input.read_string_collection()?;
+            let script = input.read_string()?;
+            let lang = input.read_string()?;
+            let position = if input.read_bool()? { Some((input.read_int()?, input.read_int()?, input.read_int()?)) } else { None };
+            e.script = Some(Box::new(ScriptFields { stack, script, lang, position }));
         }
         _ => return Err(unsupported_fields(class)),
     }
@@ -859,7 +870,10 @@ mod tests {
         w.write(&mut out);
         let bytes = out.into_bytes();
         let mut input = StreamIn::new(&bytes);
-        assert_eq!(read_full_exception(&mut input).unwrap().unwrap().class, "ScriptException");
+        let read = read_full_exception(&mut input).unwrap().unwrap();
+        assert_eq!(read.class, "ScriptException");
+        let s = read.script.expect("the script fields");
+        assert_eq!((s.stack.len(), s.script.as_str(), s.lang.as_str(), s.position), (2, "state.t.add(doc[\"n\"].value)", "painless", Some((20, 0, 27))));
         assert_eq!(input.remaining(), 0);
         // without the fields it renders, the exception is wrapped
         e.own_xcontent = None;

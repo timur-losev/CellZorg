@@ -107,7 +107,8 @@
 // samplers, adjacency_matrix, ip_range, ip_prefix, geo_bounds,
 // geo_centroid, the geo grids, geo_distance, significant and rare terms,
 // auto_date_histogram, variable_width_histogram, matrix_stats,
-// random_sampler, time_series, children and parent) it also reads, as a
+// random_sampler, time_series, children, parent and scripted_metric) it
+// also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -3704,6 +3705,13 @@ impl InternalAggregation {
                 InternalBody::Significant(Box::new(InternalSignificant { required_size, min_doc_count, mapped }))
             }
             "mapped_sampler" => single(SingleKind::Sampler, input)?,
+            // InternalScriptedMetric: the reduce script, then the objects
+            "scripted_metric" => {
+                let reduce = if input.read_bool()? { Some(crate::update::Script::read(input)?) } else { None };
+                let n = input.read_vint()?;
+                let aggregations = (0..n.max(0)).map(|_| input.read_generic()).collect::<std::result::Result<Vec<_>, _>>()?;
+                InternalBody::ScriptedMetric { reduce, aggregations }
+            }
             "children" => single(SingleKind::Children, input)?,
             "parent" => single(SingleKind::Parent, input)?,
             // InternalRandomSampler
@@ -5022,6 +5030,10 @@ mod tests {
             include_bytes!("../testdata/aggregations_parent.bin"),
             include_bytes!("../testdata/aggregations_matrix_stats.bin"),
             include_bytes!("../testdata/aggregations_matrix_stats_empty.bin"),
+            include_bytes!("../testdata/aggregations_scripted_metric.bin"),
+            include_bytes!("../testdata/aggregations_scripted_metric_arrays.bin"),
+            include_bytes!("../testdata/aggregations_scripted_metric_cached.bin"),
+            include_bytes!("../testdata/aggregations_scripted_metric_maps.bin"),
         ] {
             assert_eq!(written(&read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap()), bytes);
         }
@@ -5189,7 +5201,10 @@ mod tests {
         assert_eq!(read_delayable_aggregations(&mut input, version).unwrap(), aggs);
         // a result type not read here
         let mut out = StreamOut::new();
-        write_aggregations(&[agg("sm", InternalBody::ScriptedMetric { reduce: None, aggregations: Vec::new() })], &mut out, version);
+        out.write_vint(1);
+        out.write_string("top_hits");
+        out.write_string("th");
+        out.write_generic(&Generic::Null);
         let bytes = out.into_bytes();
         assert!(read_aggregations(&mut StreamIn::new(&bytes), version).is_err());
     }
