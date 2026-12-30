@@ -291,6 +291,17 @@ fn wait_count(r: &HealthRequest) -> usize {
     .count()
 }
 
+/// UnassignedInfo.getNumberOfDelayedUnassigned: the unassigned copies of
+/// the whole cluster whose allocation is delayed (a node left)
+fn delayed_unassigned(node: &Node) -> u64 {
+    let Some(indices) = &node.indices else { return 0 };
+    indices
+        .all()
+        .iter()
+        .map(|svc| svc.replica_copies().iter().flatten().filter(|c| c.unassigned().is_some_and(|u| u.delayed)).count() as u64)
+        .sum()
+}
+
 /// Every index of the cluster state: hidden and closed ones included
 /// (IndicesOptions.lenientExpandHidden).
 fn all_indices(node: &Node) -> Vec<IndexShards> {
@@ -497,7 +508,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
         concat!(
             r#"{{"cluster_name":{},"status":"{}","timed_out":{},"number_of_nodes":{},"number_of_data_nodes":{},"#,
             r#""active_primary_shards":{},"active_shards":{},"relocating_shards":0,"initializing_shards":{},"#,
-            r#""unassigned_shards":{},"unassigned_primary_shards":{},"delayed_unassigned_shards":0,"#,
+            r#""unassigned_shards":{},"unassigned_primary_shards":{},"delayed_unassigned_shards":{},"#,
             r#""number_of_pending_tasks":0,"number_of_in_flight_fetch":0,"#
         ),
         string(&node.settings.cluster_name),
@@ -510,6 +521,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
         health.initializing_shards,
         health.unassigned_shards,
         health.unassigned_primary_shards,
+        delayed_unassigned(node),
     );
     if human {
         s.push_str(r#""task_max_waiting_in_queue":"0s","#);
@@ -709,7 +721,7 @@ pub fn transport_handler(node: std::sync::Arc<Node>) -> es_transport::server::Re
             number_of_pending_tasks: 0,
             timed_out,
             number_of_in_flight_fetch: 0,
-            delayed_unassigned_shards: 0,
+            delayed_unassigned_shards: delayed_unassigned(&node) as i32,
             // MasterService.getMaxTaskWaitTime with no task waiting
             task_max_waiting_time: es_index::rollover::TimeValue { duration: 0, nanos_per_unit: 1_000_000 },
         };
