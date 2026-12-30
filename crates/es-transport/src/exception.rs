@@ -319,6 +319,17 @@ impl ReadException {
         text
     }
 
+    /// The chain of classes and messages of an exception read in full,
+    /// which it keeps
+    pub fn of_full(full: FullException) -> ReadException {
+        ReadException {
+            class: full.class.clone(),
+            message: full.message.clone(),
+            cause: full.cause.as_deref().cloned().map(|c| Box::new(ReadException::of_full(c))),
+            full: Some(Box::new(full)),
+        }
+    }
+
     /// The innermost exception (ExceptionsHelper.unwrapCause does it for
     /// the wrapping ones; a remote error's root is what the peer threw).
     pub fn root(&self) -> &ReadException {

@@ -106,8 +106,9 @@ pub struct FailedShardEntry {
 }
 
 impl FailedShardEntry {
-    /// The entry; its last field follows the failure, so a failure with a
-    /// class whose fields this node cannot read leaves it unread: an error
+    /// The entry; its last field follows the failure, which is read in
+    /// full (a failure with a class whose fields this node cannot read is
+    /// an error)
     pub fn read(body: &[u8]) -> Result<FailedShardEntry> {
         let mut input = StreamIn::new(body);
         let parent_task = read_parent_task(&mut input).map_err(stream)?;
@@ -115,13 +116,11 @@ impl FailedShardEntry {
         let allocation_id = input.read_string()?;
         let primary_term = input.read_vlong()?;
         let message = input.read_string()?;
-        let failure = crate::exception::read_exception(&mut input)?;
-        if failure.as_ref().is_some_and(|f| f.full.is_none()) {
-            return Err(StreamError(format!(
-                "the failure of the shard failed entry of [{}][{}] could not be read whole",
-                shard_id.index, shard_id.shard
-            )));
-        }
+        let failure = crate::exception::read_full_exception(&mut input)
+            .map_err(|e| {
+                StreamError(format!("the failure of the shard failed entry of [{}][{}] could not be read: {}", shard_id.index, shard_id.shard, e.0))
+            })?
+            .map(ReadException::of_full);
         let mark_as_stale = input.read_bool()?;
         expect_end(&input, "shard failed entry")?;
         Ok(FailedShardEntry { parent_task, shard_id, allocation_id, primary_term, message, failure, mark_as_stale })
@@ -160,6 +159,41 @@ mod tests {
         let mut out = StreamOut::new();
         entry.write(&mut out);
         assert_eq!(out.into_bytes(), body);
+    }
+
+    #[test]
+    fn a_shard_failed_entry_reads_its_failure_in_full_and_what_follows() {
+        // a recovery's failure from a remote node: RemoteTransportException
+        // (103) caused by RecoveryFailedException (44), each with its
+        // message, no stack frames, headers or metadata
+        let es = |out: &mut StreamOut, id: i32, message: &str, cause: &dyn Fn(&mut StreamOut)| {
+            out.write_bool(true);
+            out.write_vint(0);
+            out.write_vint(id);
+            out.write_optional_string(Some(message));
+            cause(out);
+            for _ in 0..4 {
+                out.write_vint(0);
+            }
+        };
+        let mut out = StreamOut::new();
+        write_parent_task(&None, &mut out);
+        ShardId { index: "zz-cq5".into(), index_uuid: "u".into(), shard: 1 }.write(&mut out);
+        out.write_string("alloc");
+        out.write_vlong(0);
+        out.write_string("failed recovery");
+        es(&mut out, 103, "[n][a][internal:index/shard/recovery/start_recovery]", &|out: &mut StreamOut| {
+            es(out, 44, "recovery failed", &|out: &mut StreamOut| out.write_bool(false))
+        });
+        out.write_bool(true);
+        let entry = FailedShardEntry::read(&out.into_bytes()).unwrap();
+        assert!(entry.mark_as_stale);
+        let failure = entry.failure.unwrap();
+        assert_eq!(
+            failure.describe(),
+            "RemoteTransportException: [n][a][internal:index/shard/recovery/start_recovery]; nested: RecoveryFailedException: recovery failed"
+        );
+        assert!(failure.full.is_some());
     }
 
     #[test]
