@@ -3,7 +3,9 @@
 //   server/src/main/java/org/elasticsearch/rest/action/cat/RestShardsAction.java
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
-// Also: cluster/routing/RoutingTable.java (allShards), cluster/routing/ShardRoutingState.java.
+// Also: cluster/routing/RoutingTable.java (allShards), cluster/routing/ShardRoutingState.java,
+//   cluster/routing/RecoverySource.java (Type), cluster/routing/UnassignedInfo.java (details),
+//   action/support/broadcast/node/TransportBroadcastByNodeAction.java (the stats of copies on other nodes).
 //
 // GET /_cat/shards[/{index}]: a row per shard copy of the routing table,
 // with its node, why it is unassigned, and its statistics.
@@ -11,6 +13,7 @@
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::stats::{CommonStatsFlags, ShardStats};
+use es_transport::routing_table::{RecoverySource, ShardState};
 
 use crate::action::Node;
 use crate::cat::{build_response, cat_request, Table, Value};
@@ -135,13 +138,16 @@ fn table_with_header(req: &RestRequest) -> Table {
     table
 }
 
-/// The UnassignedInfo and recovery source of an unassigned copy.
-struct Unassigned {
-    reason: &'static str,
-    at_millis: i64,
-    details: Option<String>,
-    /// RecoverySource.Type, lower-cased
-    source: &'static str,
+/// RecoverySource.Type, lower-cased
+fn recovery_source_type(source: &RecoverySource) -> &'static str {
+    match source {
+        RecoverySource::EmptyStore => "empty_store",
+        RecoverySource::ExistingStore { .. } => "existing_store",
+        RecoverySource::Peer => "peer",
+        RecoverySource::Snapshot { .. } => "snapshot",
+        RecoverySource::LocalShards => "local_shards",
+        RecoverySource::ReshardSplit { .. } => "reshard_split",
+    }
 }
 
 /// ShardRoutingState
@@ -173,107 +179,119 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
         names.dedup();
 
         let indices = node.indices_service()?;
-        let local = &node.local;
-        let mut table = table_with_header(req);
+        // the routing table, and the nodes it names: this one and those
+        // that joined it (their address and name)
+        let routing = crate::cluster_state::wire_routing_tables(node)?;
+        let followers = crate::node_fanout::followers(node);
+        let node_of = |id: &str| -> Option<(String, String)> {
+            if id == node.local.id {
+                return Some((node.local.host_address.clone(), node.local.name.clone()));
+            }
+            followers.iter().find(|(n, _)| n.id == id).map(|(n, _)| (n.host_address.clone(), n.name.clone()))
+        };
+        // the indices stats response: the copies on this node, then those
+        // on the nodes that joined it, by index uuid, shard and node
+        let mut stats: Vec<(String, u32, ShardStats)> = Vec::new();
         for name in &names {
             let Some(svc) = indices.get(name) else {
                 return Err(EsException::not_supported(format!(
                     "statistics of index [{name}], served read-only from its directory, are not supported yet"
                 )));
             };
-            let stats: Vec<(u32, ShardStats)> = svc.shard_stats(&CommonStatsFlags::all())?;
-            if svc.has_assigned_replicas() {
-                return Err(EsException::not_supported(format!(
-                    "the shards of index [{name}], which has copies on other nodes, are not supported yet"
-                )));
-            }
-            let primaries = svc.unassigned_primaries();
-            // IndexRoutingTable: each shard's copies, the primary (started
-            // on this node unless it is unassigned) first, then the
-            // replicas no node holds
-            for shard in 0..svc.number_of_shards() {
-                let primary = stats.iter().find(|(s, st)| *s == shard && st.shard_routing.primary).map(|(_, st)| st);
-                let row = |table: &mut Table, copy: Option<&ShardStats>, is_primary: bool, replica: Option<&Unassigned>| {
+            stats.extend(svc.shard_stats(&CommonStatsFlags::all())?.into_iter().map(|(s, st)| (svc.uuid().to_string(), s, st)));
+        }
+        let (remote, _) = crate::indices_stats::remote_shard_stats(node, &names, &expressions, STRICT_EXPAND_HIDDEN, &CommonStatsFlags::all())?;
+        stats.extend(remote);
+
+        let mut table = table_with_header(req);
+        for name in &names {
+            let svc = indices.get(name).expect("checked above");
+            let Some(table_of_index) = routing.iter().find(|r| r.index.name == *name) else { continue };
+            for (shard, copies) in table_of_index.shards.iter().enumerate() {
+                let shard = shard as u32;
+                // UnassignedInfo.details of the unassigned replicas (their
+                // failure included), in the routing table's order
+                let mut replica_details = svc.unassigned_replicas_of(shard).into_iter().map(|r| crate::cluster_state::unassigned_details(&r));
+                for copy in copies {
+                    let on_node = copy.current_node_id.as_deref();
+                    let copy_stats = on_node.and_then(|id| {
+                        stats
+                            .iter()
+                            .find(|(uuid, s, st)| {
+                                *uuid == table_of_index.index.uuid && *s == shard && st.shard_routing.current_node_id.as_deref() == Some(id)
+                            })
+                            .map(|(_, _, st)| st)
+                    });
                     table.start_row();
                     table.add_cell(name.as_str());
                     table.add_cell(shard as i32);
-                    table.add_cell(if is_primary { "p" } else { "r" });
-                    table.add_cell(state(if replica.is_none() { "STARTED" } else { "UNASSIGNED" }));
-                    let common = copy.map(|c| &c.common_stats);
+                    table.add_cell(if copy.primary { "p" } else { "r" });
+                    table.add_cell(state(copy.state.name()));
+                    let common = copy_stats.map(|c| &c.common_stats);
                     table.add_cell(long(common.and_then(|c| c.docs.as_ref()).map(|d| d.count)));
                     table.add_cell(crate::cat_indices::bytes(common.and_then(|c| c.store.as_ref()).map(|s| s.size_in_bytes)));
                     table.add_cell(crate::cat_indices::bytes(
                         common.and_then(|c| c.store.as_ref()).map(|s| s.total_data_set_size_in_bytes),
                     ));
-                    if replica.is_none() {
-                        table.add_cell(local.host_address.as_str());
-                        table.add_cell(local.id.as_str());
-                        table.add_cell(local.name.as_str());
-                    } else {
-                        table.add_cell(Value::Null);
-                        table.add_cell(Value::Null);
-                        table.add_cell(Value::Null);
+                    match on_node.and_then(|id| node_of(id).map(|n| (id, n))) {
+                        Some((id, (ip, node_name))) => {
+                            let mut shown = node_name;
+                            if let Some(to) = copy.relocating_node_id.as_deref() {
+                                let (to_ip, to_name) = node_of(to).unwrap_or_default();
+                                shown.push_str(&format!(" -> {to_ip} {to} {to_name}"));
+                            }
+                            table.add_cell(ip);
+                            table.add_cell(id);
+                            table.add_cell(shown);
+                        }
+                        None => {
+                            table.add_cell(Value::Null);
+                            table.add_cell(Value::Null);
+                            table.add_cell(Value::Null);
+                        }
                     }
                     if req.media.rest_api_version == Some(8) {
                         table.add_cell(Value::Null);
                     }
-                    match replica {
-                        Some(r) => {
-                            table.add_cell(r.reason);
+                    match &copy.unassigned_info {
+                        Some(info) => {
+                            table.add_cell(info.reason);
                             // UnassignedInfo.DATE_TIME_FORMATTER: date_optional_time, UTC
-                            table.add_cell(crate::aggs::format_date_millis(r.at_millis));
+                            table.add_cell(crate::aggs::format_date_millis(info.at_millis));
                             let now = es_index::shard::now_millis();
-                            table.add_cell(Value::millis((now - r.at_millis).max(0)));
-                            // UnassignedInfo.details (none for a copy
-                            // unassigned at creation)
-                            table.add_cell(Value::opt_str(r.details.as_deref()));
-                            // RecoverySource.Type, lower-cased
-                            table.add_cell(r.source);
+                            table.add_cell(Value::millis((now - info.at_millis).max(0)));
+                            // UnassignedInfo.details: the message, then the
+                            // failure (kept by the index's copies)
+                            let details = if copy.primary || copy.state != ShardState::Unassigned {
+                                info.message.clone()
+                            } else {
+                                replica_details.next().flatten().or_else(|| info.message.clone())
+                            };
+                            table.add_cell(Value::opt_str(details.as_deref()));
                         }
                         None => {
-                            // a started primary: no unassigned info, no
-                            // recovery source
-                            for _ in 0..5 {
+                            for _ in 0..4 {
                                 table.add_cell(Value::Null);
                             }
                         }
                     }
+                    table.add_cell(copy.recovery_source.as_ref().map_or(Value::Null, |s| Value::from(recovery_source_type(s))));
                     for (column, _) in &HEADERS[15..] {
                         let value = match *column {
-                            "seq_no.max" => long(copy.and_then(|c| c.seq_no_stats.as_ref()).map(|s| s.max_seq_no)),
+                            "seq_no.max" => long(copy_stats.and_then(|c| c.seq_no_stats.as_ref()).map(|s| s.max_seq_no)),
                             "seq_no.local_checkpoint" => {
-                                long(copy.and_then(|c| c.seq_no_stats.as_ref()).map(|s| s.local_checkpoint))
+                                long(copy_stats.and_then(|c| c.seq_no_stats.as_ref()).map(|s| s.local_checkpoint))
                             }
                             "seq_no.global_checkpoint" => {
-                                long(copy.and_then(|c| c.seq_no_stats.as_ref()).map(|s| s.global_checkpoint))
+                                long(copy_stats.and_then(|c| c.seq_no_stats.as_ref()).map(|s| s.global_checkpoint))
                             }
-                            "path.data" => Value::opt_str(copy.map(|c| c.data_path.as_str())),
-                            "path.state" => Value::opt_str(copy.map(|c| c.state_path.as_str())),
+                            "path.data" => Value::opt_str(copy_stats.map(|c| c.data_path.as_str())),
+                            "path.state" => Value::opt_str(copy_stats.map(|c| c.state_path.as_str())),
                             _ => common.map_or(Value::Null, |c| stat_cell(column, c)),
                         };
                         table.add_cell(value);
                     }
                     table.end_row();
-                };
-                let unassigned_primary = primaries[shard as usize].as_ref().map(|p| Unassigned {
-                    reason: p.reason,
-                    at_millis: p.at_millis,
-                    details: p.details.clone(),
-                    source: if p.existing_store { "existing_store" } else { "empty_store" },
-                });
-                row(&mut table, primary, true, unassigned_primary.as_ref());
-                let unassigned: Vec<Unassigned> = svc
-                    .unassigned_replicas_of(shard)
-                    .into_iter()
-                    .map(|r| Unassigned {
-                        reason: r.reason,
-                        at_millis: r.at_millis,
-                        details: crate::cluster_state::unassigned_details(&r),
-                        source: "peer",
-                    })
-                    .collect();
-                for r in &unassigned {
-                    row(&mut table, None, false, Some(r));
                 }
             }
         }
