@@ -103,6 +103,16 @@ impl ReplicationTracker {
         self.replication_group_version
     }
 
+    /// The copies on other nodes the routing table assigns
+    pub fn assigned(&self) -> &[AssignedCopy] {
+        &self.assigned
+    }
+
+    /// The version of the cluster state the copies were last taken from
+    pub fn applied_cluster_state_version(&self) -> i64 {
+        self.applied_cluster_state_version
+    }
+
     /// The tracked copies: those the primary replicates to
     pub fn tracked(&self) -> impl Iterator<Item = &String> {
         self.checkpoints.iter().filter(|(_, c)| c.tracked).map(|(id, _)| id)

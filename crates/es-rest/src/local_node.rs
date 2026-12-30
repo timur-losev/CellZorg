@@ -213,6 +213,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         handlers: vec![
             (es_transport::search::ACTION_NAME, crate::remote_search::handler(node.clone())),
             (es_transport::remote_cluster_stats::ACTION_NAME, crate::cluster_stats::remote_stats_handler(node.clone())),
+            (es_transport::recovery::START_RECOVERY, crate::recovery_source::handler(node.clone())),
             (es_transport::coordination::REQUEST_PEERS_ACTION_NAME, peers_handler),
             (es_transport::coordination::JOIN_ACTION_NAME, join_handler),
             (es_transport::coordination::LEADER_CHECK_ACTION_NAME, leader_check_handler),

@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use es_codec::state_format::{
-    self, RetentionLeases, ShardStateMetadata, RETENTION_LEASES_PREFIX, SHARD_STATE_PREFIX,
+    self, RetentionLease, RetentionLeases, ShardStateMetadata, RETENTION_LEASES_PREFIX, SHARD_STATE_PREFIX,
 };
 use core_codec_lucene::segment_infos;
 use es_data::mapping::Mapping;
@@ -84,7 +84,9 @@ pub const RETENTION_LEASE_PERIOD_MS: i64 = 12 * 60 * 60 * 1000;
 /// indices.memory.shard_inactive_time default
 pub const SHARD_INACTIVE_TIME: Duration = Duration::from_secs(5 * 60);
 pub use crate::replication_tracker::{peer_recovery_lease_id, PEER_RECOVERY_RETENTION_LEASE_SOURCE};
-use crate::replication_tracker::{add_sole_primary_lease, ReplicationTracker};
+use crate::errors::EsException;
+pub use crate::replication_tracker::{AssignedCopy, InSync, ReplicationTracker};
+use crate::replication_tracker::add_sole_primary_lease;
 
 pub fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -438,6 +440,107 @@ impl IndexShard {
         &self.leases
     }
 
+    /// The primary replicates no write to the copies it tracks on other
+    /// nodes yet: a write while one is tracked is refused, so that no copy
+    /// silently misses it.
+    fn refuse_unreplicated_write(&self) -> Result<(), EngineError> {
+        if self.tracker.tracked().next().is_some() {
+            return Err(EngineError::NotSupported(
+                "writing to a shard with a copy on another node is not supported yet: the writes are not replicated".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The primary's view of the shard's copies on other nodes
+    pub fn tracker(&self) -> &ReplicationTracker {
+        &self.tracker
+    }
+
+    /// ReplicationTracker.updateFromMaster for the copies on other nodes
+    pub fn update_copies_from_master(
+        &mut self,
+        cluster_state_version: i64,
+        in_sync_ids: &std::collections::BTreeSet<String>,
+        assigned: Vec<AssignedCopy>,
+        all_started: bool,
+    ) {
+        if self.tracker.update_from_master(cluster_state_version, in_sync_ids, assigned, all_started) {
+            self.engine.set_remote_copies_floor(self.tracker.floor());
+        }
+    }
+
+    /// The leases changed by the primary: the engine retains history for
+    /// them, and they are persisted (RetentionLeaseSyncAction on the
+    /// primary; the copies on other nodes get them with the operations they
+    /// replay)
+    fn leases_changed(&mut self) -> Result<(), EsException> {
+        self.publish_leases_to_engine();
+        persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+            .map_err(|e| EsException::internal(format!("failed to persist the retention leases: {e}")))
+    }
+
+    /// RetentionLeaseSyncAction replicates a lease change to the tracked
+    /// copies, which this port does not do yet: a change while one is
+    /// tracked is refused before it is made
+    fn ensure_no_lease_sync_needed(&self) -> Result<(), EsException> {
+        if self.tracker.tracked().next().is_some() {
+            return Err(EsException::not_supported(
+                "syncing retention leases to the copies of a shard on other nodes is not supported yet",
+            ));
+        }
+        Ok(())
+    }
+
+    /// RecoverySourceHandler.deleteRetentionLease: the peer-recovery lease
+    /// of the copy on `node_id` removed, if it holds one
+    pub fn remove_peer_recovery_lease(&mut self, node_id: &str) -> Result<(), EsException> {
+        self.ensure_no_lease_sync_needed()?;
+        let term = self.engine.primary_term();
+        match crate::replication_tracker::remove_peer_recovery_lease(&mut self.leases, node_id, term) {
+            Ok(()) => self.leases_changed(),
+            // RetentionLeaseNotFoundException: nothing to remove
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// RecoverySourceHandler.createRetentionLease: the primary's own
+    /// peer-recovery lease cloned for the copy on `node_id`, else (none to
+    /// clone) a lease retaining from `starting_seq_no`
+    pub fn create_peer_recovery_lease(&mut self, node_id: &str, starting_seq_no: i64) -> Result<RetentionLease, EsException> {
+        self.ensure_no_lease_sync_needed()?;
+        let (own, term, now) = (self.node_id.clone(), self.engine.primary_term(), now_millis());
+        let lease = match crate::replication_tracker::clone_local_peer_recovery_lease(&mut self.leases, &own, node_id, term, now) {
+            Ok(lease) => lease,
+            Err(e) if e.error_type == "retention_lease_not_found_exception" => {
+                crate::replication_tracker::add_peer_recovery_lease(&mut self.leases, node_id, starting_seq_no - 1, term, now)?
+            }
+            Err(e) => return Err(e),
+        };
+        self.leases_changed()?;
+        Ok(lease)
+    }
+
+    /// ReplicationTracker.initiateTracking
+    pub fn initiate_tracking(&mut self, allocation_id: &str) -> Result<(), EsException> {
+        self.tracker.initiate_tracking(allocation_id)?;
+        self.engine.set_remote_copies_floor(self.tracker.floor());
+        Ok(())
+    }
+
+    /// ReplicationTracker.markAllocationIdAsInSync against the primary's
+    /// global checkpoint
+    pub fn mark_allocation_in_sync(&mut self, allocation_id: &str, local_checkpoint: i64) -> Result<InSync, EsException> {
+        let outcome = self.tracker.mark_in_sync(allocation_id, local_checkpoint, self.engine.global_checkpoint())?;
+        self.engine.set_remote_copies_floor(self.tracker.floor());
+        Ok(outcome)
+    }
+
+    /// ReplicationTracker.updateGlobalCheckpointForShard
+    pub fn update_global_checkpoint_for_shard(&mut self, allocation_id: &str, global_checkpoint: i64) {
+        self.tracker.update_global_checkpoint_for_shard(allocation_id, global_checkpoint);
+    }
+
     /// IndexShard.postRecovery: make the recovered operations searchable.
     fn post_recovery(&mut self) -> Result<(), EngineError> {
         self.engine.refresh(Scope::External)?;
@@ -477,6 +580,7 @@ impl IndexShard {
 
     /// An index operation on the primary; marks the shard active.
     pub fn index(&mut self, op: &IndexOp) -> Result<IndexResult, EngineError> {
+        self.refuse_unreplicated_write()?;
         self.active = true;
         self.last_write = Instant::now();
         let metrics = self.engine.metrics().clone();
@@ -489,6 +593,7 @@ impl IndexShard {
 
     /// One bulk item on the primary; marks the shard active.
     pub fn write(&mut self, op: &WriteOp) -> Result<WriteResult, EngineError> {
+        self.refuse_unreplicated_write()?;
         self.active = true;
         self.last_write = Instant::now();
         let metrics = self.engine.metrics().clone();

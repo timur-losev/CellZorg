@@ -76,6 +76,20 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// Translog.Operation.estimateSize (a string's length in UTF-16 units)
+    pub fn estimate_size(&self) -> i64 {
+        let utf16 = |s: &str| s.encode_utf16().count() as i64;
+        match self {
+            // the timestamp, seq_no, primary_term and version
+            Operation::Index { uid, source, routing, .. } => {
+                uid.len() as i64 + source.len() as i64 + routing.as_deref().map_or(0, |r| 2 * utf16(r)) + 4 * 8
+            }
+            // seq_no, primary_term and version
+            Operation::Delete { uid, .. } => uid.len() as i64 + 3 * 8,
+            Operation::NoOp { reason, .. } => 2 * utf16(reason) + 2 * 8,
+        }
+    }
+
     pub fn seq_no(&self) -> i64 {
         match self {
             Operation::Index { seq_no, .. } | Operation::Delete { seq_no, .. } | Operation::NoOp { seq_no, .. } => *seq_no,

@@ -19,7 +19,8 @@
 //     (updateCheckPoints), index/seqno/ReplicationTracker.java (updateGlobalCheckpointOnPrimary),
 //     index/shard/IndexShard.java (maybeSyncGlobalCheckpoint, onSettingsChanged),
 //     index/seqno/GlobalCheckpointSyncAction.java (maybeSyncTranslog): async durability
-//   server/src/main/java/org/elasticsearch/index/engine/SoftDeletesPolicy.java (getMinRetainedSeqNo)
+//   server/src/main/java/org/elasticsearch/index/engine/SoftDeletesPolicy.java (getMinRetainedSeqNo,
+//     acquireRetentionLock)
 //   server/src/main/java/org/elasticsearch/index/engine/CombinedDeletionPolicy.java (onCommit,
 //     indexOfKeptCommits, updateRetentionPolicy, hasUnreferencedCommits), InternalEngine.java
 //     (syncTranslog, revisitIndexDeletionPolicyOnTranslogSynced): the safe commit;
@@ -136,7 +137,11 @@ pub enum RemoteCopiesFloor {
     At(i64),
 }
 
-fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64, safe_commit_local_checkpoint: i64) -> i64 {
+fn advance_min_retained(floor: &mut i64, global_checkpoint: i64, min_lease: i64, safe_commit_local_checkpoint: i64, locked: bool) -> i64 {
+    // not advanced while a retention lock is held
+    if locked {
+        return *floor;
+    }
     let for_changes = (1 + global_checkpoint).min(min_lease);
     let to_retain = for_changes.min(1 + safe_commit_local_checkpoint);
     *floor = (*floor).max(to_retain);
@@ -749,6 +754,13 @@ pub struct Engine {
     max_seq_no: i64,
     processed_checkpoint: i64,
     max_unsafe_auto_id_timestamp: i64,
+    /// maxSeenAutoIdTimestamp: the newest auto-generated id timestamp seen,
+    /// unsafe or not (a recovering copy takes it from the primary)
+    max_seen_auto_id_timestamp: i64,
+    /// maxSeqNoOfUpdatesOrDeletes: the newest seq_no of an operation that
+    /// replaced or deleted a document; at opening, the commit's and the
+    /// translog's max seq_no (every operation may be one)
+    max_seq_no_of_updates_or_deletes: i64,
     /// the _id the last index operation's parse derived (a time_series
     /// document's): a failure after the parse reports it
     /// (Engine.IndexResult's id)
@@ -790,6 +802,8 @@ pub struct Engine {
     clock: Instant,
     /// SoftDeletesPolicy
     min_retained_seq_no: i64,
+    /// SoftDeletesPolicy.retentionLockCount
+    history_retention_locks: usize,
     /// minimum retaining seq_no over the retention leases (set by the shard)
     min_lease_retaining_seq_no: i64,
     /// IndexShard's isTimeBasedIndex when the engine was configured (from
@@ -1086,6 +1100,8 @@ impl Engine {
             max_seq_no,
             processed_checkpoint: local_checkpoint,
             max_unsafe_auto_id_timestamp: max_unsafe,
+            max_seen_auto_id_timestamp: max_unsafe,
+            max_seq_no_of_updates_or_deletes: max_seq_no,
             last_parsed_id: None,
             global_checkpoint: local_checkpoint,
             persisted_checkpoint: local_checkpoint,
@@ -1105,6 +1121,7 @@ impl Engine {
             last_delete_prune: 0,
             clock: Instant::now(),
             min_retained_seq_no: min_retained,
+            history_retention_locks: 0,
             min_lease_retaining_seq_no: i64::MAX,
             time_based_merges,
             last_flush: Instant::now(),
@@ -1168,6 +1185,8 @@ impl Engine {
         self.translog_recovery = TranslogRecovery { total_operations, recovered_operations: ops.len() as i32 };
         for op in ops {
             let seq_no = op.seq_no();
+            // the opening's maxSeqNoOfUpdatesOrDeletes covers the translog
+            self.max_seq_no_of_updates_or_deletes = self.max_seq_no_of_updates_or_deletes.max(seq_no);
             match op {
                 Operation::Index { uid, seq_no, primary_term, version, source, routing, auto_generated_id_timestamp } => {
                     let id = es_codec::uid::decode_id(&uid);
@@ -1195,6 +1214,7 @@ impl Engine {
                     );
                     if auto_generated_id_timestamp != UNSET_AUTO_GENERATED_TIMESTAMP {
                         self.max_unsafe_auto_id_timestamp = self.max_unsafe_auto_id_timestamp.max(auto_generated_id_timestamp);
+                        self.max_seen_auto_id_timestamp = self.max_seen_auto_id_timestamp.max(auto_generated_id_timestamp);
                     }
                 }
                 Operation::Delete { uid, seq_no, primary_term, version } => {
@@ -1255,6 +1275,16 @@ impl Engine {
     /// it.
     pub fn max_unsafe_auto_id_timestamp(&self) -> i64 {
         self.max_unsafe_auto_id_timestamp
+    }
+
+    /// getMaxSeenAutoIdTimestamp
+    pub fn max_seen_auto_id_timestamp(&self) -> i64 {
+        self.max_seen_auto_id_timestamp
+    }
+
+    /// getMaxSeqNoOfUpdatesOrDeletes
+    pub fn max_seq_no_of_updates_or_deletes(&self) -> i64 {
+        self.max_seq_no_of_updates_or_deletes
     }
 
     pub fn shard_path(&self) -> &Path {
@@ -1428,6 +1458,10 @@ impl Engine {
         // skips the version lookup (optimizedAppendOnly)
         let auto_id = op.auto_generated_id_timestamp != UNSET_AUTO_GENERATED_TIMESTAMP;
         let optimize_append_only = auto_id && !self.may_have_been_indexed_before(op.auto_generated_id_timestamp);
+        if auto_id {
+            // updateAutoIdTimestamp(timestamp, unsafe: false)
+            self.max_seen_auto_id_timestamp = self.max_seen_auto_id_timestamp.max(op.auto_generated_id_timestamp);
+        }
         // planIndexingAsPrimaryWithVersion: compare-and-set is refused
         // where sequence numbers are disabled
         if !optimize_append_only && self.mapping.seq_no_disabled && op.if_seq_no.is_some() {
@@ -1454,6 +1488,10 @@ impl Engine {
         let version = if auto_id { 1 } else { op.version_type.update_version(current_version, expected) };
 
         let seq_no = self.max_seq_no + 1;
+        // advanceMaxSeqNoOfUpdatesOnPrimary unless the plan appends
+        if !not_found_or_deleted {
+            self.max_seq_no_of_updates_or_deletes = self.max_seq_no_of_updates_or_deletes.max(seq_no);
+        }
         // ParsedDocument.updateSeqID and version.setLongValue: the nested
         // documents share the root's fields
         for doc in &mut block {
@@ -1554,6 +1592,8 @@ impl Engine {
         }
         let version = op.version_type.update_version(current_version, op.version);
         let seq_no = self.max_seq_no + 1;
+        // advanceMaxSeqNoOfDeletesOnPrimary
+        self.max_seq_no_of_updates_or_deletes = self.max_seq_no_of_updates_or_deletes.max(seq_no);
 
         // deleteInLucene: the tombstone, soft-updating a live document
         let mut fields = delete_tombstone_in(&self.mapping, op.id, &SeqNos { version, seq_no, primary_term: self.primary_term })
@@ -1778,8 +1818,9 @@ impl Engine {
         let pending_checkpoint = self.processed_checkpoint;
         let mut changed = false;
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
+        let locked = self.history_retention_locks > 0;
         let floor = &mut self.min_retained_seq_no;
-        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
+        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp, locked);
         let opened = self.writer.get_reader(&self.internal_view, &mut min_retained);
         // a sorted flush renumbered the buffered documents
         self.apply_merge_remaps(&[]);
@@ -1836,8 +1877,9 @@ impl Engine {
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
+        let locked = self.history_retention_locks > 0;
         let floor = &mut self.min_retained_seq_no;
-        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
+        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp, locked);
         let mut remaps = Vec::new();
         let merged = self.writer.maybe_merge(&policy, &schema, &mut min_retained, &mut remaps, false);
         self.apply_merge_remaps(&remaps);
@@ -1943,15 +1985,28 @@ impl Engine {
         Ok(())
     }
 
-    /// SoftDeletesPolicy.getMinRetainedSeqNo (no retention locks, no
-    /// retained operations beyond the leases)
+    /// SoftDeletesPolicy.getMinRetainedSeqNo (no retained operations
+    /// beyond the leases)
     fn min_retained_seq_no(&mut self) -> i64 {
         advance_min_retained(
             &mut self.min_retained_seq_no,
             self.global_checkpoint,
             self.min_lease_retaining_seq_no,
             self.safe_commit_local_checkpoint,
+            self.history_retention_locks > 0,
         )
+    }
+
+    /// SoftDeletesPolicy.acquireRetentionLock: the history kept from now
+    /// on stays until the lock is released with
+    /// release_history_retention_lock
+    pub fn acquire_history_retention_lock(&mut self) {
+        self.history_retention_locks += 1;
+    }
+
+    pub fn release_history_retention_lock(&mut self) {
+        debug_assert!(self.history_retention_locks > 0, "no retention lock is held");
+        self.history_retention_locks = self.history_retention_locks.saturating_sub(1);
     }
 
     /// InternalEngine.flushHoldingLock. Returns whether a commit was made.
@@ -2035,8 +2090,9 @@ impl Engine {
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         // asked only when a segment's deletes call for the retention query
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
+        let locked = self.history_retention_locks > 0;
         let floor = &mut self.min_retained_seq_no;
-        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp);
+        let mut min_retained = || advance_min_retained(floor, gcp, lease, lcp, locked);
         let mut remaps = Vec::new();
         let merged = if only_expunge_deletes {
             self.writer.force_merge_deletes(&policy, &schema, &mut min_retained, &mut remaps)
@@ -2246,6 +2302,45 @@ impl Engine {
     /// than the safe one).
     pub fn acquire_safe_commit(&mut self) -> Result<Arc<index_writer::HeldCommit>, EngineError> {
         self.writer.hold_oldest_commit().ok_or_else(|| EngineError::Internal("the shard has no commit to hold".into()))
+    }
+
+    /// countChanges (LuceneChangesSnapshot.countOperations): the root
+    /// documents and tombstones with seq_no in [from, to], soft-deleted or
+    /// not (only hard deletes hide one), each copy of a seq_no counted
+    pub fn count_changes(&mut self, from_seq_no: i64, to_seq_no: i64) -> Result<i32, EngineError> {
+        if from_seq_no < 0 || to_seq_no < 0 || from_seq_no > to_seq_no {
+            return Err(EngineError::Document(DocError {
+                error_type: "illegal_argument_exception".into(),
+                reason: format!("Invalid range; from_seqno [{from_seq_no}], to_seqno [{to_seq_no}]"),
+                caused_by: None,
+                java: true,
+                parse_location: None,
+                metadata: Vec::new(),
+            }));
+        }
+        self.refresh_if_needed(to_seq_no)?;
+        let view = self.internal_view.clone();
+        let mut count = 0i32;
+        for r in &view.segments {
+            let docs = self.segment_docs(r)?;
+            let handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+            let hard_live = handle.hard_live_docs()?;
+            for d in 0..docs.seq_no.len() {
+                if docs.parent[d]
+                    && hard_live.as_ref().is_none_or(|l| l[d])
+                    && (from_seq_no..=to_seq_no).contains(&docs.seq_no[d])
+                {
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    /// hasCompleteHistoryOperations with soft deletes: the history from
+    /// `starting_seq_no` on is retained (getMinRetainedSeqNo)
+    pub fn has_complete_history_operations(&mut self, starting_seq_no: i64) -> bool {
+        self.min_retained_seq_no() <= starting_seq_no
     }
 
     /// The history operations with seq_no in [from, to], oldest first

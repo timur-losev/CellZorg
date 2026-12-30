@@ -5,7 +5,9 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   index/store/Store.java (MetadataSnapshot.loadFromIndexCommit,
 //     checksumFromLuceneFile, isReadAsHash, digestToString)
-//   index/store/StoreFileMetadata.java (toWriterUuid)
+//   index/store/StoreFileMetadata.java (toWriterUuid, isSame,
+//     hashEqualsContents)
+//   index/store/Store.java (MetadataSnapshot.recoveryDiff)
 //
 // The metadata of a shard commit's files, as a snapshot records them: each
 // file's length, its footer checksum in base 36, the Lucene version that
@@ -185,6 +187,139 @@ pub fn load_commit(dir: &Path, segments_file: &str) -> Result<CommitMetadata, Es
     Ok(CommitMetadata { segments_file, generation, files, user_data: infos.user_data.clone(), num_docs })
 }
 
+impl StoreFileMetadata {
+    /// hashEqualsContents: the hash is the file itself (a segments_N or
+    /// .si file), its footer checksum the file's
+    pub fn hash_equals_contents(&self) -> bool {
+        let n = self.hash.len();
+        if n as i64 != self.length || n < FOOTER_LENGTH {
+            return false;
+        }
+        let checksum = i64::from_be_bytes(self.hash[n - 8..].try_into().expect("8 bytes"));
+        to_base36(checksum) == self.checksum
+    }
+
+    /// isSame: the same contents when both have them, else the same
+    /// writer (when both name one), length, checksum and hash
+    pub fn is_same(&self, other: &StoreFileMetadata) -> bool {
+        if self.hash_equals_contents() {
+            return self.hash == other.hash;
+        }
+        if !self.writer_uuid.is_empty() && !other.writer_uuid.is_empty() && self.writer_uuid != other.writer_uuid {
+            return false;
+        }
+        self.length == other.length && self.checksum == other.checksum && self.hash == other.hash
+    }
+}
+
+/// The files of a snapshot in the order Elasticsearch iterates them: its
+/// file map is a java.util.HashMap keyed by name (the order is on the
+/// wire, in a recovery's file lists)
+pub fn hash_map_ordered(files: &[StoreFileMetadata]) -> Vec<StoreFileMetadata> {
+    let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    core_codec_lucene::java_hash::hash_map_order(&names).into_iter().map(|i| files[i].clone()).collect()
+}
+
+/// Store.RecoveryDiff: the source's files the target has the same, has
+/// different, and lacks
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RecoveryDiff {
+    pub identical: Vec<StoreFileMetadata>,
+    pub different: Vec<StoreFileMetadata>,
+    pub missing: Vec<StoreFileMetadata>,
+}
+
+/// MetadataSnapshot.recoveryDiff of the source's files (in their
+/// iteration order, hash_map_ordered) against the target's. A segment's
+/// files count as identical only all together, its generation files
+/// (live docs, doc values and field infos updates) only with the rest;
+/// the commit's segments_N is identical only when every segment is.
+pub fn recovery_diff(source: &[StoreFileMetadata], target: &[StoreFileMetadata]) -> RecoveryDiff {
+    let target_of = |name: &str| target.iter().find(|t| t.name == name);
+    // by segment, in the order of a HashMap filled by computeIfAbsent
+    let mut segment_names: Vec<String> = Vec::new();
+    let mut groups: Vec<(Vec<&StoreFileMetadata>, Vec<&StoreFileMetadata>)> = Vec::new();
+    let mut per_commit: Vec<&StoreFileMetadata> = Vec::new();
+    for f in source {
+        if f.name.starts_with('_') {
+            // IndexFileNames.parseSegmentName
+            let segment = segment_name(&f.name).to_string();
+            let i = match segment_names.iter().position(|s| *s == segment) {
+                Some(i) => i,
+                None => {
+                    segment_names.push(segment);
+                    groups.push((Vec::new(), Vec::new()));
+                    groups.len() - 1
+                }
+            };
+            if parse_generation(&f.name) > 0 {
+                groups[i].1.push(f);
+            } else {
+                groups[i].0.push(f);
+            }
+        } else {
+            per_commit.push(f);
+        }
+    }
+    let mut diff = RecoveryDiff::default();
+    // groupComparer: identical only as a whole
+    let compare = |group: &[&StoreFileMetadata], diff: &mut RecoveryDiff| -> bool {
+        let mut identical = true;
+        let mut tmp = Vec::new();
+        for f in group {
+            match target_of(&f.name) {
+                None => {
+                    identical = false;
+                    diff.missing.push((*f).clone());
+                }
+                Some(t) if identical && t.is_same(f) => tmp.push((*f).clone()),
+                Some(_) => {
+                    identical = false;
+                    diff.different.push((*f).clone());
+                }
+            }
+        }
+        if identical {
+            diff.identical.extend(tmp);
+        } else {
+            diff.different.extend(tmp);
+        }
+        identical
+    };
+    let all_different = |group: &[&StoreFileMetadata], diff: &mut RecoveryDiff| {
+        for f in group {
+            match target_of(&f.name) {
+                None => diff.missing.push((*f).clone()),
+                Some(_) => diff.different.push((*f).clone()),
+            }
+        }
+    };
+    let names: Vec<&str> = segment_names.iter().map(String::as_str).collect();
+    let mut segments_identical = true;
+    for i in core_codec_lucene::java_hash::compute_if_absent_order(&names) {
+        let (plain, generational) = &groups[i];
+        if compare(plain, &mut diff) {
+            segments_identical = compare(generational, &mut diff) && segments_identical;
+        } else {
+            segments_identical = false;
+            all_different(generational, &mut diff);
+        }
+    }
+    if segments_identical {
+        compare(&per_commit, &mut diff);
+    } else {
+        all_different(&per_commit, &mut diff);
+    }
+    diff
+}
+
+/// IndexFileNames.parseSegmentName: the name up to its first '_' after
+/// the leading character, else up to its first '.'
+fn segment_name(file: &str) -> &str {
+    let end = file.get(1..).and_then(|rest| rest.find('_')).map(|i| i + 1).or_else(|| file.find('.'));
+    end.map_or(file, |e| &file[..e])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +329,33 @@ mod tests {
         assert!(is_read_as_hash("_0.si") && is_read_as_hash("segments_3"));
         assert!(!is_read_as_hash("_0.cfs") && !is_read_as_hash("_0_1.liv"));
         assert_eq!((parse_generation("_0_1.liv"), parse_generation("_0.cfs"), parse_generation("_a_z.fnm")), (1, 0, 35));
+    }
+
+    fn file(name: &str, checksum: &str, writer: u8) -> StoreFileMetadata {
+        StoreFileMetadata {
+            name: name.into(),
+            length: 100,
+            checksum: checksum.into(),
+            written_by: "10.5.2".into(),
+            hash: Vec::new(),
+            writer_uuid: vec![writer],
+        }
+    }
+
+    #[test]
+    fn a_recovery_diff_compares_segments_as_a_whole() {
+        assert_eq!((segment_name("_0_1.liv"), segment_name("_a.si"), segment_name("_0_Lucene90_0.dvd")), ("_0", "_a", "_0"));
+        let source = vec![file("_0.cfs", "a", 1), file("_0.si", "b", 1), file("_1.cfs", "c", 2), file("segments_3", "d", 3)];
+        // the target has segment _0 the same, _1 written by another writer
+        let target = vec![file("_0.cfs", "a", 1), file("_0.si", "b", 1), file("_1.cfs", "c", 9)];
+        let diff = recovery_diff(&source, &target);
+        let names = |v: &[StoreFileMetadata]| v.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&diff.identical), ["_0.cfs", "_0.si"]);
+        assert_eq!(names(&diff.different), ["_1.cfs"]);
+        // a segment differs: the commit point is recovered too
+        assert_eq!(names(&diff.missing), ["segments_3"]);
+        // nothing on the target: everything is missing
+        let diff = recovery_diff(&source, &[]);
+        assert_eq!((diff.identical.len(), diff.different.len(), diff.missing.len()), (0, 0, 4));
     }
 }
