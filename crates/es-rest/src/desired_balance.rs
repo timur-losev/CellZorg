@@ -8,9 +8,9 @@
 //   action/admin/cluster/allocation/{TransportGetDesiredBalanceAction,
 //     TransportDeleteDesiredBalanceAction, DesiredBalanceResponse}.java,
 //   cluster/routing/allocation/allocator/{ClusterBalanceStats,
-//     DesiredBalanceStats, WeightFunction, BalancedShardsAllocator
-//     (collectAndRecordNodeWeightStats, getShardDiskUsageInBytes),
-//     BalancerSettings (the balance factors' defaults)}.java,
+//     DesiredBalanceStats, BalancedShardsAllocator
+//     (collectAndRecordNodeWeightStats)}.java (the weights: balancer.rs),
+//   cluster/routing/IndexShardRoutingTable.java (the copies' order),
 //   cluster/node/DiscoveryNodeRole.java (canContainData)
 //
 // GET /_internal/desired_balance: the desired balance the allocator
@@ -18,130 +18,85 @@
 // info it was computed with. DELETE /_internal/desired_balance: start the
 // desired balance again from nothing.
 //
-// Over this single node the desired balance is the routing itself: each
-// shard wants its copies on this node, which holds the primary; the
-// replica copies cannot be assigned anywhere (SameShardAllocationDecider)
-// and are ignored. So every current copy is where it is desired, nothing
-// is undesired, nothing moves. The computations counted are the reroutes
-// this node ran (es-index desired_balance.rs).
+// The data nodes are this node and the Elasticsearch data nodes that
+// joined it. This node's allocator does not compute a desired balance
+// (DIVERGENCES D-0140): each copy is desired where it is assigned, the
+// unassigned copies are unassigned and ignored, nothing is undesired and
+// nothing moves, which is the desired balance Elasticsearch reports once
+// its computation converged on a cluster in balance. The computations
+// counted are the reroutes this node ran (es-index desired_balance.rs).
 //
 // The cluster info is read at the request (DIVERGENCES D-0059), and so are
 // the node weights the computation records: Elasticsearch's are those of
 // the last computation, which saw the cluster info of its time.
 
-use core_codec_lucene::java_hash::{hash_code_order, JavaHashSet};
+use core_codec_lucene::java_hash::{hash_code_order, hash_map_order, JavaHashSet};
 use es_index::errors::EsException;
+use es_index::indices::ReplicaCopy;
 use es_index::stats::XContentBuilder;
 
 use crate::action::Node;
-use crate::allocation_explain::{cluster_info, cluster_info_xcontent, routing_indices, ClusterInfo, IndexRouting};
+use crate::allocation_explain::{
+    add_followers, cluster_info, cluster_info_xcontent, data_nodes, routing_indices, IndexRouting, Limits, Routing,
+};
 use crate::cat::text;
 use crate::http::Response;
-use crate::local_node::LocalNode;
 use crate::rest::RestRequest;
 
 const TIER_PREFERENCE: &str = "index.routing.allocation.include._tier_preference";
 
-/// BalancerSettings: cluster.routing.allocation.balance.{shard, index,
-/// write_load, disk_usage} defaults (this node takes no other values: the
-/// settings are not registered here, so setting them is refused)
-const SHARD_BALANCE_FACTOR: f32 = 0.45;
-const INDEX_BALANCE_FACTOR: f32 = 0.55;
-const WRITE_LOAD_BALANCE_FACTOR: f32 = 10.0;
-const DISK_USAGE_BALANCE_FACTOR: f32 = 2e-11;
-
-/// WeightFunction's thetas over the balance factors
-struct WeightFunction {
-    theta0: f32,
-    theta2: f32,
-    theta3: f32,
+/// DiscoveryNodeRole.canContainData: data and its tiers
+fn can_contain_data(role: &str) -> bool {
+    role == "data" || role.starts_with("data_")
 }
 
-impl WeightFunction {
-    fn new(shard: f32, index: f32, write_load: f32, disk_usage: f32) -> Self {
-        let sum = shard + index + write_load + disk_usage;
-        WeightFunction { theta0: shard / sum, theta2: write_load / sum, theta3: disk_usage / sum }
-    }
-
-    /// calculateNodeWeight, float arithmetic as Java evaluates it
-    fn node_weight(
-        &self,
-        node_shards: i32,
-        avg_shards_per_node: f32,
-        node_write_load: f64,
-        avg_write_load_per_node: f64,
-        disk_usage: f64,
-        avg_disk_usage_per_node: f64,
-    ) -> f32 {
-        let weight_shard = node_shards as f32 - avg_shards_per_node;
-        let ingest_load = (node_write_load - avg_write_load_per_node) as f32;
-        let disk = (disk_usage - avg_disk_usage_per_node) as f32;
-        self.theta0 * weight_shard + self.theta2 * ingest_load + self.theta3 * disk
-    }
-}
-
-/// WeightFunction.getIndexDiskUsageInBytes: no forecast here (an index
-/// metadata carrying one is refused at load), and the replica copies have
-/// no size (they are unassigned); an index whose copies are not all known
-/// counts the average known copy for each.
-fn index_disk_usage(index: &IndexRouting, info: &ClusterInfo) -> i64 {
-    let copies = index.primaries.len() as i64 * (1 + index.replicas as i64);
-    let mut total = 0i64;
-    let mut count = 0i64;
-    for shard in 0..index.primaries.len() as u32 {
-        if let Some(size) = info.primary_size(&index.name, shard).filter(|s| *s != -1) {
-            total += size;
-            count += 1;
-        }
-    }
-    if count == copies {
-        total
-    } else if count == 0 {
-        0
-    } else {
-        (total / count) * copies
-    }
-}
-
-/// NodeBalanceStats of this node
-struct NodeBalance {
+/// NodeBalanceStats of a data node
+struct NodeBalance<'a> {
+    name: &'a str,
+    id: &'a str,
+    roles: &'a [String],
     shards: i32,
     forecast_shard_size: i64,
     actual_shard_size: i64,
-    node_weight: f64,
+    node_weight: Option<f64>,
 }
 
-fn node_balance(indices: &[IndexRouting], info: &ClusterInfo) -> NodeBalance {
-    // the copies on this node: every primary
-    let mut shards = 0i32;
-    let mut actual = 0i64;
-    for index in indices {
-        for shard in 0..index.primaries.len() as u32 {
-            shards += 1;
-            // ClusterInfo.getShardSize(shardRouting, 0)
-            actual += info.primary_size(&index.name, shard).unwrap_or(0);
-        }
-    }
-    // Metadata.getTotalNumberOfShards over one node
-    let total_shards: i64 = indices.iter().map(|i| i.primaries.len() as i64 * (1 + i.replicas as i64)).sum();
-    let avg_shards = total_shards as f32 / 1.0;
-    // Balancer.getShardDiskUsageInBytes: max(forecast or 0, size or 0)
-    let node_disk = actual.max(0);
-    let avg_disk = indices.iter().map(|i| index_disk_usage(i, info)).sum::<i64>() as f64 / 1.0;
-    let weights = WeightFunction::new(
-        SHARD_BALANCE_FACTOR,
-        INDEX_BALANCE_FACTOR,
-        WRITE_LOAD_BALANCE_FACTOR,
-        DISK_USAGE_BALANCE_FACTOR,
-    );
-    let node_weight = weights.node_weight(shards, avg_shards, 0.0, 0.0, node_disk as f64, avg_disk);
-    NodeBalance { shards, forecast_shard_size: actual, actual_shard_size: actual, node_weight: node_weight as f64 }
+/// NodeBalanceStats.createFrom over each routing node with a data role
+fn node_balances<'a>(r: &'a Routing<'_>) -> Vec<NodeBalance<'a>> {
+    let balancer = r.balancer();
+    let weights = balancer.node_weights();
+    r.nodes
+        .iter()
+        .filter(|n| n.roles.iter().any(|role| can_contain_data(role)))
+        .map(|n| {
+            let mut shards = 0i32;
+            let mut actual = 0i64;
+            for (index, shard, replica) in r.copies_on(&n.id) {
+                shards += 1;
+                // ClusterInfo.getShardSize(shardRouting, 0); no forecast
+                actual += match replica {
+                    None => r.info.primary_size(&index.name, shard),
+                    Some(_) => r.info.replica_size(&index.name, shard),
+                }
+                .unwrap_or(0);
+            }
+            NodeBalance {
+                name: &n.name,
+                id: &n.id,
+                roles: &n.roles,
+                shards,
+                forecast_shard_size: actual,
+                actual_shard_size: actual,
+                node_weight: weights.iter().find(|(id, _)| *id == n.id).map(|(_, w)| *w as f64),
+            }
+        })
+        .collect()
 }
 
-/// ClusterBalanceStats.MetricStats.toXContent over one node's value
-fn metric_stats(b: &mut XContentBuilder, name: &str, value: f64) {
+/// ClusterBalanceStats.MetricStats.createFrom and toXContent
+fn metric_stats(b: &mut XContentBuilder, name: &str, values: impl Iterator<Item = f64>) {
     let (mut total, mut total2, mut min, mut max, mut count) = (0.0f64, 0.0f64, f64::INFINITY, f64::NEG_INFINITY, 0);
-    if !value.is_nan() {
+    for value in values.filter(|v| !v.is_nan()) {
         total += value;
         total2 += value.powi(2);
         min = min.min(value);
@@ -159,21 +114,19 @@ fn metric_stats(b: &mut XContentBuilder, name: &str, value: f64) {
     b.end_object();
 }
 
-/// ClusterBalanceStats.toXContent
-fn cluster_balance_stats(b: &mut XContentBuilder, local: &LocalNode, node: &NodeBalance) {
-    let mut roles: Vec<&str> = local.roles.to_vec();
-    roles.sort_unstable();
-    // DiscoveryNodeRole.canContainData: data and its tiers
-    let data_roles: Vec<&str> = roles.iter().copied().filter(|r| *r == "data" || r.starts_with("data_")).collect();
-    let has_data = !data_roles.is_empty();
+/// ClusterBalanceStats.createFrom and toXContent
+fn cluster_balance_stats(b: &mut XContentBuilder, nodes: &[NodeBalance]) {
     b.start_object(Some("cluster_balance_stats"));
-    b.field_i64("shard_count", if has_data { node.shards as i64 } else { 0 });
+    b.field_i64("shard_count", nodes.iter().map(|n| n.shards as i64).sum());
     b.field_i64("undesired_shard_allocation_count", 0);
-    // the tiers of a HashMap filled in role order, copied by
-    // Maps.transformValues into a map sized for them
+    // the tiers of a HashMap filled node by node, each node's data roles
+    // in their order, copied by Maps.transformValues into a map sized for
+    // them
     let mut tiers = JavaHashSet::new();
-    for r in &data_roles {
-        tiers.compute_if_absent(r);
+    for n in nodes {
+        for r in n.roles.iter().filter(|r| can_contain_data(r)) {
+            tiers.compute_if_absent(r);
+        }
     }
     let names: Vec<&str> = tiers.iter().collect();
     let capacity = if names.len() < 2 { names.len() + 1 } else { (names.len() as f64 / 0.75 + 1.0) as usize };
@@ -183,46 +136,85 @@ fn cluster_balance_stats(b: &mut XContentBuilder, local: &LocalNode, node: &Node
     }
     b.start_object(Some("tiers"));
     for tier in copy.iter() {
+        let members: Vec<&NodeBalance> = nodes.iter().filter(|n| n.roles.iter().any(|r| r == tier)).collect();
         b.start_object(Some(tier));
-        metric_stats(b, "shard_count", node.shards as f64);
-        metric_stats(b, "undesired_shard_allocation_count", 0.0);
-        metric_stats(b, "forecast_write_load", 0.0);
-        metric_stats(b, "forecast_disk_usage", node.forecast_shard_size as f64);
-        metric_stats(b, "actual_disk_usage", node.actual_shard_size as f64);
+        metric_stats(b, "shard_count", members.iter().map(|n| n.shards as f64));
+        metric_stats(b, "undesired_shard_allocation_count", members.iter().map(|_| 0.0));
+        metric_stats(b, "forecast_write_load", members.iter().map(|_| 0.0));
+        metric_stats(b, "forecast_disk_usage", members.iter().map(|n| n.forecast_shard_size as f64));
+        metric_stats(b, "actual_disk_usage", members.iter().map(|n| n.actual_shard_size as f64));
         b.end_object();
     }
     b.end_object();
+    // a HashMap of the node names
     b.start_object(Some("nodes"));
-    if has_data {
-        b.start_object(Some(&local.name));
-        b.field_str("node_id", &local.id);
+    let names: Vec<&str> = nodes.iter().map(|n| n.name).collect();
+    for i in hash_map_order(&names) {
+        let n = &nodes[i];
+        b.start_object(Some(n.name));
+        b.field_str("node_id", n.id);
         b.start_array("roles");
-        for r in &roles {
+        for r in n.roles {
             b.value_str(r);
         }
         b.end_array();
-        b.field_i64("shard_count", node.shards as i64);
+        b.field_i64("shard_count", n.shards as i64);
         b.field_i64("undesired_shard_allocation_count", 0);
         b.field_f64("forecast_write_load", 0.0);
-        b.human_readable_bytes("forecast_disk_usage_bytes", "forecast_disk_usage", node.forecast_shard_size);
-        b.human_readable_bytes("actual_disk_usage_bytes", "actual_disk_usage", node.actual_shard_size);
-        b.field_f64("node_weight", node.node_weight);
+        b.human_readable_bytes("forecast_disk_usage_bytes", "forecast_disk_usage", n.forecast_shard_size);
+        b.human_readable_bytes("actual_disk_usage_bytes", "actual_disk_usage", n.actual_shard_size);
+        match n.node_weight {
+            Some(w) => {
+                b.field_f64("node_weight", w);
+            }
+            None => {
+                b.field_null("node_weight");
+            }
+        }
         b.end_object();
     }
     b.end_object();
     b.end_object();
 }
 
+/// A copy of a shard as the routing table lists it: its state, whether it
+/// is the primary, its node
+struct ShardCopy<'a> {
+    state: &'static str,
+    primary: bool,
+    node: Option<&'a str>,
+}
+
+/// IndexShardRoutingTable's copies: those on a node, node by node in
+/// RoutingNodes' order, then the unassigned ones (the primary first)
+fn shard_copies<'a>(r: &'a Routing<'_>, index: &'a IndexRouting, shard: u32) -> Vec<ShardCopy<'a>> {
+    let primary_started = index.unassigned_primary(shard).is_none();
+    let copies = &index.copies[shard as usize];
+    let mut out = Vec::new();
+    for n in &r.nodes {
+        if n.id == r.local.id && primary_started {
+            out.push(ShardCopy { state: "STARTED", primary: true, node: Some(&n.id) });
+        } else if let Some(a) = copies.iter().filter_map(ReplicaCopy::assigned).find(|a| a.node_id == n.id) {
+            out.push(ShardCopy { state: if a.started { "STARTED" } else { "INITIALIZING" }, primary: false, node: Some(&a.node_id) });
+        }
+    }
+    if !primary_started {
+        out.push(ShardCopy { state: "UNASSIGNED", primary: true, node: None });
+    }
+    out.extend(copies.iter().filter(|c| c.unassigned().is_some()).map(|_| ShardCopy { state: "UNASSIGNED", primary: false, node: None }));
+    out
+}
+
 /// DesiredBalanceResponse.ShardView.toXContent
-fn shard_view(b: &mut XContentBuilder, index: &str, shard: u32, node: Option<&str>, tiers: &[String]) {
+fn shard_view(b: &mut XContentBuilder, index: &str, shard: u32, copy: &ShardCopy, tiers: &[String]) {
     b.start_object(None);
     b.field_str("index", index);
     b.field_i64("shard_id", shard as i64);
-    b.field_str("state", if node.is_some() { "STARTED" } else { "UNASSIGNED" });
-    b.field_bool("primary", node.is_some());
-    b.field_opt_str("node", node);
-    // the started primary is on the node its shard wants
-    b.field_bool("node_is_desired", node.is_some());
+    b.field_str("state", copy.state);
+    b.field_bool("primary", copy.primary);
+    b.field_opt_str("node", copy.node);
+    // every assigned copy is where its shard wants it
+    b.field_bool("node_is_desired", copy.node.is_some());
     b.field_null("relocating_node");
     b.field_null("relocating_node_is_desired");
     b.field_null("forecast_write_load");
@@ -241,9 +233,20 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
     req.finish_prepare()?;
     let svc = node.indices_service()?;
     let local = &node.local;
-    crate::allocation_explain::refuse_other_data_nodes(node)?;
-    let indices = routing_indices(svc, &[crate::allocation_explain::local_data_node(node)])?;
-    let info = cluster_info(svc, local)?;
+    let nodes = data_nodes(node);
+    let mut info = cluster_info(svc, local)?;
+    add_followers(node, svc, &mut info, &nodes)?;
+    let routing = Routing {
+        local,
+        indices: routing_indices(svc, &nodes)?,
+        nodes,
+        enable: svc.cluster_settings().allocation_enable(),
+        limits: Limits::of(&svc.cluster_settings()),
+        watermarks: node.settings.disk_watermarks,
+        info,
+        include_yes: false,
+        ignore_disable: false,
+    };
     let stats = svc.desired_balance_computations();
 
     let mut b = XContentBuilder::new(req.human());
@@ -267,13 +270,13 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
     b.field_f64("undesired_allocations_ratio", 0.0);
     b.end_object();
 
-    cluster_balance_stats(&mut b, local, &node_balance(&indices, &info));
+    cluster_balance_stats(&mut b, &node_balances(&routing));
 
     // TransportGetDesiredBalanceAction.createRoutingTable: a HashMap of
     // the index names (routing_indices gives that order), each a HashMap
     // of the shard numbers (ascending)
     b.start_object(Some("routing_table"));
-    for index in &indices {
+    for index in &routing.indices {
         let tiers: Vec<String> = svc
             .get(&index.name)
             .and_then(|i| i.setting_text(TIER_PREFERENCE))
@@ -284,22 +287,27 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
         b.start_object(Some(&index.name));
         for i in hash_code_order(&shards) {
             let shard = shards[i] as u32;
+            let copies = shard_copies(&routing, index, shard);
             b.start_object(Some(&shard.to_string()));
             b.start_array("current");
-            shard_view(&mut b, &index.name, shard, Some(&local.id), &tiers);
-            for _ in 0..index.replicas {
-                shard_view(&mut b, &index.name, shard, None, &tiers);
+            for copy in &copies {
+                shard_view(&mut b, &index.name, shard, copy, &tiers);
             }
             b.end_array();
-            // ShardAssignmentView: the primary's node; the replicas
+            // ShardAssignmentView: the assigned copies' nodes; the others
             // unassigned and ignored
+            let assigned: Vec<&str> = copies.iter().filter_map(|c| c.node).collect();
+            let total = 1 + index.replicas as i64;
+            let unassigned = total - assigned.len() as i64;
             b.start_object(Some("desired"));
             b.start_array("node_ids");
-            b.value_str(&local.id);
+            for id in &assigned {
+                b.value_str(id);
+            }
             b.end_array();
-            b.field_i64("total", 1 + index.replicas as i64);
-            b.field_i64("unassigned", index.replicas as i64);
-            b.field_i64("ignored", index.replicas as i64);
+            b.field_i64("total", total);
+            b.field_i64("unassigned", unassigned);
+            b.field_i64("ignored", unassigned);
             b.end_object();
             b.end_object();
         }
@@ -307,7 +315,7 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
     }
     b.end_object();
 
-    cluster_info_xcontent(&mut b, &info);
+    cluster_info_xcontent(&mut b, &routing.info);
     b.end_object();
     Ok(Response::json(200, b.into_string()))
 }
@@ -320,22 +328,4 @@ pub fn delete_desired_balance(node: &Node, req: &RestRequest) -> Result<Response
     req.finish_prepare()?;
     node.indices_service()?.reset_desired_balance();
     Ok(text(String::new()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn node_weight_matches_the_float_math() {
-        let w = WeightFunction::new(
-            SHARD_BALANCE_FACTOR,
-            INDEX_BALANCE_FACTOR,
-            WRITE_LOAD_BALANCE_FACTOR,
-            DISK_USAGE_BALANCE_FACTOR,
-        );
-        // 3 copies on the node, 5 in the metadata (Elasticsearch's answer)
-        assert_eq!(w.node_weight(3, 5.0, 0.0, 0.0, 0.0, 0.0) as f64, -0.08181817829608917);
-        assert_eq!(w.node_weight(0, 0.0, 0.0, 0.0, 0.0, 0.0) as f64, 0.0);
-    }
 }

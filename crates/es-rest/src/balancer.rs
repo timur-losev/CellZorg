@@ -176,6 +176,18 @@ impl Balancer {
         }
     }
 
+    /// collectAndRecordNodeWeightStats: each model node's
+    /// calculateNodeWeight, in the node map's order
+    pub(crate) fn node_weights(&self) -> Vec<(&str, f32)> {
+        self.nodes
+            .iter()
+            .map(|n| {
+                let w = self.function.node_weight(n.num_shards, self.avg_shards_per_node, n.disk_usage, self.avg_disk_usage_per_node);
+                (n.id.as_str(), w)
+            })
+            .collect()
+    }
+
     /// avgShardsPerNode(index)
     fn avg_shards_of(&self, index: &str) -> f32 {
         let total = self.indices.get(index).map_or(0, ModelIndexMetadata::total_shards);
@@ -291,5 +303,23 @@ mod tests {
         assert!(sorted[0].1 < sorted[1].1);
         // the shard and index terms: 0.45/11 and 0.55/11 each
         assert!((balancer.min_weight_delta("x") - 1.0 / 11.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn node_weight_matches_the_float_math() {
+        // 3 copies on the one node, 5 in the metadata, no sizes
+        // (Elasticsearch's answer)
+        let ids = vec!["a".to_string()];
+        let sized = |name: &str, replicas: u32| ModelIndexMetadata {
+            name: name.into(),
+            number_of_shards: 1,
+            number_of_replicas: replicas,
+            primary_sizes: vec![None],
+            replica_sizes: vec![None],
+        };
+        let empty = |index: &str| ModelShard { index: index.into(), shard: 0, primary: true, disk_usage: 0 };
+        let shards: Vec<(String, ModelShard)> = ["x", "y", "z"].iter().map(|i| ("a".to_string(), empty(i))).collect();
+        let balancer = Balancer::new(&ids, &shards, vec![sized("x", 2), sized("y", 0), sized("z", 0)]);
+        assert_eq!(balancer.node_weights()[0].1 as f64, -0.08181817829608917);
     }
 }

@@ -634,7 +634,7 @@ impl ClusterInfo {
     }
 
     /// ClusterInfo.getShardSize(shardId, false)
-    fn replica_size(&self, index: &str, shard: u32) -> Option<i64> {
+    pub(crate) fn replica_size(&self, index: &str, shard: u32) -> Option<i64> {
         self.shard_sizes.get(&format!("[{index}][{shard}][r]")).copied()
     }
 
@@ -780,7 +780,7 @@ impl Routing<'_> {
     }
 
     /// The copies a node holds: (index, shard, primary, the replica copy)
-    fn copies_on<'a>(&'a self, node_id: &'a str) -> impl Iterator<Item = (&'a IndexRouting, u32, Option<&'a AssignedReplica>)> + 'a {
+    pub(crate) fn copies_on<'a>(&'a self, node_id: &'a str) -> impl Iterator<Item = (&'a IndexRouting, u32, Option<&'a AssignedReplica>)> + 'a {
         let local = node_id == self.local.id;
         self.indices.iter().flat_map(move |index| {
             (0..index.primaries.len() as u32).flat_map(move |shard| {
@@ -1346,7 +1346,7 @@ impl Routing<'_> {
     // ---- the balancer
 
     /// BalancedShardsAllocator.Balancer over the routing nodes
-    fn balancer(&self) -> Balancer {
+    pub(crate) fn balancer(&self) -> Balancer {
         let ids: Vec<String> = self.nodes.iter().map(|n| n.id.clone()).collect();
         let mut shards = Vec::new();
         for n in &self.nodes {
@@ -1556,21 +1556,6 @@ enum ShardDecision<'a> {
 }
 
 // ------------------------------------------------------------ the action
-
-/// The allocation decisions of the reroute API and the desired balance
-/// weigh this node alone: with data nodes that joined it, they are refused.
-pub(crate) fn refuse_other_data_nodes(node: &crate::action::Node) -> Result<(), EsException> {
-    if let Some((data, _)) = crate::node_fanout::followers(node)
-        .into_iter()
-        .find(|(n, _)| n.roles.iter().any(|r| crate::cat_allocation::is_data_role(r)))
-    {
-        return Err(EsException::not_supported(format!(
-            "the allocation decisions of a cluster with data node [{}] besides this one are not supported yet",
-            data.name
-        )));
-    }
-    Ok(())
-}
 
 /// The routing table's indices, in RoutingTable's iteration order (a
 /// HashMap of the index names), their filters weighed on each data node.
