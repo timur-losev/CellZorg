@@ -93,6 +93,25 @@ pub(crate) fn reroute(node: &Node) -> Result<bool, EsException> {
     svc.update_replica_routing(|all| Ok(RoutingChange { routing: allocate(all, &targets, &settings, &[]) }))
 }
 
+/// AllocationService.reroute with commands: the commands' change to the
+/// replica copies, then the allocation, in one state.
+pub(crate) fn reroute_with(
+    node: &Node,
+    change: impl FnOnce(&[Arc<IndexService>]) -> Result<(), EsException>,
+) -> Result<(), EsException> {
+    let targets = targets(node);
+    let svc = node.indices_service()?;
+    let settings = svc.cluster_settings();
+    svc.update_replica_routing(|all| {
+        change(all)?;
+        allocate(all, &targets, &settings, &[]);
+        Ok(RoutingChange { routing: true })
+    })?;
+    // the master applies the state it published before it answers
+    svc.apply_copies_to_trackers();
+    Ok(())
+}
+
 /// NodeLeftExecutor and AllocationService.disassociateDeadNodes: the state
 /// without the node, its copies unassigned, then the reroute.
 pub(crate) fn node_left(node: &Node, node_id: &str) -> Result<(), EsException> {
@@ -484,7 +503,7 @@ fn decide(
 
 /// ExpectedShardSizeEstimator of a replica: its primary's size as the
 /// cluster info has it (this node's store statistics), -1 when unknown
-fn primary_sizes(index: &IndexService) -> Vec<i64> {
+pub(crate) fn primary_sizes(index: &IndexService) -> Vec<i64> {
     let flags = CommonStatsFlags::from_flags(&[Flag::Store]);
     let mut sizes = vec![-1; index.number_of_shards() as usize];
     if let Ok(stats) = index.shard_stats(&flags) {
@@ -621,6 +640,16 @@ mod tests {
         assert!(b.update_unassigned(0, at, |u| u.at_millis -= 60_000));
         assert!(allocate(&all, &[target("n1"), target("n3")], &settings, &[]));
         assert_eq!(placed(&b)[0].iter().filter(|c| c.0 == "n3").count(), 1);
+        // a cancelled copy (reroute's cancel command): unassigned after the
+        // other unassigned copies, out of the in-sync ids
+        start_all(&b);
+        let cancelled = b.replica_copies()[0].iter().filter_map(ReplicaCopy::assigned).next().unwrap().clone();
+        assert!(b.in_sync_ids(0).contains(&cancelled.allocation_id));
+        assert!(b.cancel_replica(0, &cancelled.allocation_id));
+        assert!(!b.cancel_replica(0, &cancelled.allocation_id));
+        let last = b.replica_copies()[0].last().and_then(ReplicaCopy::unassigned).cloned().unwrap();
+        assert_eq!((last.reason, last.failed_allocations, last.message), ("REROUTE_CANCELLED", 0, None));
+        assert!(!b.in_sync_ids(0).contains(&cancelled.allocation_id));
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

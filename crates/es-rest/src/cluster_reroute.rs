@@ -17,23 +17,28 @@
 //   cluster/routing/allocation/allocator/ShardsAllocator.java (execute),
 //   cluster/routing/allocation/decider/{Decision, the deciders'
 //     canAllocate for a started primary}.java,
-//   cluster/node/DiscoveryNodes.java (resolveNode),
+//   cluster/node/{DiscoveryNodes (resolveNode), DiscoveryNode (toString)}.java,
+//   cluster/routing/RoutingNodes.java (failShard),
 //   action/admin/indices/shards/TransportIndicesShardStoresAction.java
 //     (the statuses the stale primary verification reads)
 //
 // POST /_cluster/reroute: run allocation commands against the routing
 // table, explain them, retry failed allocations.
 //
-// The routing this node keeps is a single node's (allocation_explain.rs):
-// every primary started here, every replica copy unassigned. Over it the
-// commands decide as Elasticsearch's do: a replica may not go next to its
-// primary (SameShardAllocationDecider), a primary is never unassigned,
-// moving a shard can only target the node it is on, and a started primary
-// is cancelled only with allow_primary. That last command is the one that
-// would change the routing (the shard fails and recovers from its store):
-// it is explained on a dry run as the last command, and answers
-// feature_not_supported otherwise. The commands run with debug decisions
-// and allocation enabling ignored, as ShardsAllocator.execute sets them.
+// The routing is this node's and that of the data nodes that joined it
+// (allocation_explain.rs): every primary started here, each replica copy
+// assigned to a joined node or unassigned. Over it the commands decide as
+// Elasticsearch's do, with the deciders of each target node. Two of their
+// changes are carried out: allocating an unassigned replica copy to a node
+// and cancelling a replica copy (it fails with REROUTE_CANCELLED and the
+// allocation that follows may assign it again), each in one state with
+// the allocation of the replica copies that follows the commands. Moving a
+// copy (a relocation) and cancelling a started primary (it fails and
+// recovers from its store) are explained on a dry run and answer
+// feature_not_supported otherwise; a command after one that changes the
+// routing is not supported yet either. The commands run with debug
+// decisions and allocation enabling ignored, as ShardsAllocator.execute
+// sets them.
 //
 // The REST layer forces `?metric=none` (the V9 API): no cluster state in
 // the answer; a `metric` parameter only adds a critical deprecation
@@ -42,21 +47,17 @@
 use es_data::json::{parse_prefix, Node as JNode};
 use es_index::errors::EsException;
 use es_index::stats::XContentBuilder;
+use es_transport::discovery::DiscoveryNode;
 
 use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{expect_start_object, unknown_field, xcp, Cursor, Kind};
 use crate::allocation_explain::{
-    awareness, cluster_info, no, routing_indices, shards_limit, started_summary, yes, Copy, IndexRouting, Multi, Routing,
-    Single, Type,
+    add_followers, cluster_info, data_nodes, local_data_node, resolve_node, routing_indices, Copy, IndexRouting, Limits,
+    Multi, Routing, Single, Type,
 };
 use crate::http::Response;
-use crate::local_node::LocalNode;
 use crate::rest::RestRequest;
-
-/// cluster.routing.allocation.node_concurrent_{incoming,outgoing}_recoveries
-/// defaults
-const CONCURRENT_RECOVERIES: i32 = 2;
 
 // ------------------------------------------------------------ commands
 
@@ -398,28 +399,35 @@ struct Explanation<'c> {
 enum Outcome {
     /// it decided without changing the routing (a NO, explained)
     Explained(Multi),
-    /// it would change the routing: cancelling a started primary
-    WouldChange(Multi),
+    /// it changes the routing
+    Changes(Multi, Change),
+}
+
+/// A command's change to the routing
+enum Change {
+    /// a started primary cancelled: it fails and recovers from its store
+    CancelPrimary { index: String, shard: i32 },
+    /// a replica copy cancelled (RoutingNodes.failShard, REROUTE_CANCELLED)
+    CancelReplica { index: String, shard: u32, allocation_id: String },
+    /// an unassigned replica copy initialized on a node
+    AllocateReplica { index: String, shard: u32, copy: usize, node_id: String },
+    /// a started copy relocated
+    Move { index: String, shard: i32 },
 }
 
 struct Allocation<'a> {
     routing: Routing<'a>,
     explain: bool,
+    /// the cluster's nodes: this one, then those that joined it
+    cluster: Vec<DiscoveryNode>,
 }
 
 impl Allocation<'_> {
-    fn local(&self) -> &LocalNode {
-        self.routing.local
-    }
-
-    /// DiscoveryNodes.resolveNode: the node selector must select the one
-    /// node of this cluster
-    fn resolve_node(&self, node: &str) -> Result<(), EsException> {
-        if crate::nodes_info::resolve_nodes(self.local(), &[node.to_string()])? {
-            Ok(())
-        } else {
-            Err(EsException::illegal_argument(format!("failed to resolve [{node}], no matching nodes")))
-        }
+    /// DiscoveryNodes.resolveNode: the node selector must select one node
+    /// of the cluster
+    fn resolve_node(&self, selector: &str) -> Result<&DiscoveryNode, EsException> {
+        let id = resolve_node(self.routing.local, &self.cluster[1..], selector)?;
+        Ok(self.cluster.iter().find(|n| n.id == id).expect("a resolved node is a node of the cluster"))
     }
 
     fn index(&self, name: &str) -> Option<&IndexRouting> {
@@ -471,85 +479,138 @@ impl Allocation<'_> {
         Ok(routing)
     }
 
-    /// the started primary of [index][shard] on this node, if any
-    /// (RoutingNode.getByShardId)
-    fn started<'r>(&'r self, index: &str, shard: i32) -> Option<Copy<'r>> {
-        let routing = self.index(index)?;
-        let started = shard >= 0 && (shard as usize) < routing.primaries.len() && routing.unassigned_primary(shard as u32).is_none();
-        started.then(|| Copy { index: routing, shard: shard as u32, unassigned: None, primary_info: None, assigned: None })
+    /// RoutingNode.getByShardId: the copy of [index][shard] a data node
+    /// holds, if any
+    fn copy_on<'r>(&'r self, routing: &'r IndexRouting, shard: i32, node_id: &str) -> Option<Copy<'r>> {
+        if shard < 0 || shard as usize >= routing.primaries.len() {
+            return None;
+        }
+        let shard = shard as u32;
+        if node_id == self.routing.local.id && routing.unassigned_primary(shard).is_none() {
+            return Some(Copy { index: routing, shard, unassigned: None, primary_info: None, assigned: None });
+        }
+        routing
+            .assigned_replicas(shard)
+            .find(|a| a.node_id == node_id)
+            .map(|a| Copy { index: routing, shard, unassigned: None, primary_info: None, assigned: Some(a) })
     }
 
     fn execute(&self, command: &Command) -> Result<Outcome, EsException> {
-        let node_description = self.local().description();
         match command {
             Command::Cancel { index, shard, node, allow_primary } => {
-                self.resolve_node(node)?;
-                // the index metadata must exist before the node is searched
-                if self.index(index).is_none() {
-                    return Err(index_not_found(index));
-                }
+                let target = self.resolve_node(node)?;
+                let description = target.describe();
+                // the index metadata must exist before a data node is
+                // searched
+                let copy = match self.routing.node(&target.id) {
+                    Some(_) => {
+                        let Some(routing) = self.index(index) else {
+                            return Err(index_not_found(index));
+                        };
+                        self.copy_on(routing, *shard, &target.id)
+                    }
+                    None => None,
+                };
                 const LABEL: &str = "cancel_allocation_command";
-                if self.started(index, *shard).is_none() {
-                    let reason = format!("can't cancel [{index}][{shard}], failed to find it on node {node_description}");
+                let Some(copy) = copy else {
+                    let reason = format!("can't cancel [{index}][{shard}], failed to find it on node {description}");
+                    if self.explain {
+                        return Ok(Outcome::Explained(Self::single(Type::No, LABEL, reason)));
+                    }
+                    return Err(EsException::illegal_argument(format!("[cancel_allocation] {reason}")));
+                };
+                // a primary here is started: none relocates
+                if copy.primary() && !allow_primary {
+                    let reason = format!("can't cancel [{index}][{shard}] on node {description}, shard is primary and started");
                     if self.explain {
                         return Ok(Outcome::Explained(Self::single(Type::No, LABEL, reason)));
                     }
                     return Err(EsException::illegal_argument(format!("[cancel_allocation] {reason}")));
                 }
-                if !allow_primary {
-                    let reason =
-                        format!("can't cancel [{index}][{shard}] on node {node_description}, shard is primary and started");
-                    if self.explain {
-                        return Ok(Outcome::Explained(Self::single(Type::No, LABEL, reason)));
-                    }
-                    return Err(EsException::illegal_argument(format!("[cancel_allocation] {reason}")));
-                }
-                Ok(Outcome::WouldChange(Self::single(
-                    Type::Yes,
-                    LABEL,
-                    format!("shard [{index}][{shard}] on node {node_description} can be cancelled"),
-                )))
+                let change = match copy.assigned {
+                    Some(a) => Change::CancelReplica { index: index.clone(), shard: copy.shard, allocation_id: a.allocation_id.clone() },
+                    None => Change::CancelPrimary { index: index.clone(), shard: *shard },
+                };
+                Ok(Outcome::Changes(
+                    Self::single(Type::Yes, LABEL, format!("shard [{index}][{shard}] on node {description} can be cancelled")),
+                    change,
+                ))
             }
             Command::Move { index, shard, from_node, to_node } => {
-                self.resolve_node(from_node)?;
-                self.resolve_node(to_node)?;
+                let from = self.resolve_node(from_node)?;
+                let to = self.resolve_node(to_node)?;
+                let (from_description, to_description) = (from.describe(), to.describe());
+                let from_data = self.routing.node(&from.id);
+                if from_data.is_none() && !from.can_contain_data() {
+                    return Err(EsException::illegal_argument(format!(
+                        "[move_allocation] can't move [{index}][{shard}] from {from_description} to {to_description}: source [{}] \
+                         is not a data node.",
+                        from.name
+                    )));
+                }
+                let to_data = self.routing.node(&to.id);
+                if to_data.is_none() && !to.can_contain_data() {
+                    // the message names the target as the source
+                    return Err(EsException::illegal_argument(format!(
+                        "[move_allocation] can't move [{index}][{shard}] from {from_description} to {to_description}: source [{}] \
+                         is not a data node.",
+                        to.name
+                    )));
+                }
                 const LABEL: &str = "move_allocation_command";
-                let Some(copy) = self.started(index, *shard) else {
+                let copy = from_data.and_then(|_| self.index(index)).and_then(|r| self.copy_on(r, *shard, &from.id));
+                let Some(copy) = copy else {
+                    if self.explain {
+                        return Ok(Outcome::Explained(Self::single(Type::No, LABEL, format!("shard [{index}][{shard}] not found"))));
+                    }
+                    return Err(EsException::illegal_argument(format!(
+                        "[move_allocation] can't move [{index}][{shard}], failed to find it on node {from_description}"
+                    )));
+                };
+                if !copy.started() {
                     if self.explain {
                         return Ok(Outcome::Explained(Self::single(
                             Type::No,
                             LABEL,
-                            format!("shard [{index}][{shard}] not found"),
+                            format!("shard [{index}][{shard}] has not been started"),
                         )));
                     }
                     return Err(EsException::illegal_argument(format!(
-                        "[move_allocation] can't move [{index}][{shard}], failed to find it on node {node_description}"
+                        "[move_allocation] can't move [{index}][{shard}], shard is not started (state = INITIALIZING]"
                     )));
+                }
+                let Some(to_data) = to_data else {
+                    return Err(EsException::internal(format!("data node [{}] is not a routing node", to.id)));
                 };
-                // the only target is the node the shard is on
-                let decision = self.can_allocate_started(&copy);
-                if decision.ty() != Type::No {
-                    return Err(EsException::internal("a shard may not be moved to the node it is on"));
+                let decision = self.routing.can_allocate_on(&copy, to_data);
+                if decision.ty() == Type::No {
+                    if self.explain {
+                        return Ok(Outcome::Explained(decision));
+                    }
+                    return Err(EsException::illegal_argument(format!(
+                        "[move_allocation] can't move [{index}][{shard}], from {from_description}, to {to_description}, \
+                         since its not allowed, reason: {}",
+                        multi_string(&decision)
+                    )));
                 }
-                if self.explain {
-                    return Ok(Outcome::Explained(decision));
-                }
-                Err(EsException::illegal_argument(format!(
-                    "[move_allocation] can't move [{index}][{shard}], from {node_description}, to {node_description}, \
-                     since its not allowed, reason: {}",
-                    multi_string(&decision)
-                )))
+                // THROTTLE: the move runs anyway, as the user wants it
+                Ok(Outcome::Changes(decision, Change::Move { index: index.clone(), shard: *shard }))
             }
             Command::AllocateReplica { index, shard, node } => {
                 let name = command.name();
-                if let Err(e) = self.resolve_node(node) {
-                    return self.rejected_by(name, e);
-                }
+                let target = match self.resolve_node(node) {
+                    Ok(t) => t,
+                    Err(e) => return self.rejected_by(name, e),
+                };
+                let Some(data) = self.routing.node(&target.id) else {
+                    return self.rejected(name, missing_routing_node(target, node));
+                };
                 let routing = match self.shard_table(index, *shard) {
                     Ok(r) => r,
                     Err(e) => return self.rejected_by(name, e),
                 };
-                if routing.unassigned_primary(*shard as u32).is_some() {
+                let s = *shard as u32;
+                if routing.unassigned_primary(s).is_some() {
                     return self.rejected(
                         name,
                         format!(
@@ -557,8 +618,10 @@ impl Allocation<'_> {
                         ),
                     );
                 }
-                // the primary is started here; its unassigned replicas
-                let Some(unassigned) = routing.unassigned.get(*shard as usize).and_then(|u| u.first()) else {
+                // the first of the shard's unassigned replica copies
+                let Some((at, unassigned)) =
+                    routing.copies[s as usize].iter().enumerate().find_map(|(i, c)| c.unassigned().map(|u| (i, u)))
+                else {
                     return self.rejected(
                         name,
                         format!(
@@ -566,24 +629,33 @@ impl Allocation<'_> {
                         ),
                     );
                 };
-                let copy = Copy { index: routing, shard: *shard as u32, unassigned: Some(unassigned), primary_info: None, assigned: None };
-                let decision = self.routing.can_allocate(&copy);
-                if decision.ty() != Type::No {
-                    return Err(EsException::internal("a replica copy may not be allocated next to its primary"));
+                let copy = Copy { index: routing, shard: s, unassigned: Some(unassigned), primary_info: None, assigned: None };
+                let decision = self.routing.can_allocate_on(&copy, data);
+                if decision.ty() == Type::No {
+                    // the original NO decision, not a rejection
+                    if self.explain {
+                        return Ok(Outcome::Explained(decision));
+                    }
+                    return Err(EsException::illegal_argument(format!(
+                        "[{name}] allocation of [{index}][{shard}] on node {} is not allowed, reason: {}",
+                        target.describe(),
+                        multi_string(&decision)
+                    )));
                 }
-                if self.explain {
-                    return Ok(Outcome::Explained(decision));
-                }
-                Err(EsException::illegal_argument(format!(
-                    "[{name}] allocation of [{index}][{shard}] on node {node_description} is not allowed, reason: {}",
-                    multi_string(&decision)
-                )))
+                Ok(Outcome::Changes(
+                    decision,
+                    Change::AllocateReplica { index: index.clone(), shard: s, copy: at, node_id: target.id.clone() },
+                ))
             }
             Command::AllocateEmptyPrimary { index, shard, node, .. }
             | Command::AllocateStalePrimary { index, shard, node, .. } => {
                 let name = command.name();
-                if let Err(e) = self.resolve_node(node) {
-                    return self.rejected_by(name, e);
+                let target = match self.resolve_node(node) {
+                    Ok(t) => t,
+                    Err(e) => return self.rejected_by(name, e),
+                };
+                if self.routing.node(&target.id).is_none() {
+                    return self.rejected(name, missing_routing_node(target, node));
                 }
                 let routing = match self.shard_table(index, *shard) {
                     Ok(r) => r,
@@ -598,91 +670,25 @@ impl Allocation<'_> {
             }
         }
     }
+}
 
-    /// AllocationDeciders.canAllocate(shard, node) in debug mode for a
-    /// started primary on the node it is on (the move command's only
-    /// target), deciders in ClusterModule's order.
-    fn can_allocate_started(&self, copy: &Copy) -> Multi {
-        let r = &self.routing;
-        let y = true;
-        let mut m = Multi::default();
-        // MaxRetryAllocationDecider: no failed allocation or relocation
-        m.add(y, yes("max_retry", "shard has no previous failures"));
-        // ResizeAllocationDecider: not an unassigned resize target
-        // (Decision.ALWAYS)
-        m.add(y, yes("replica_after_primary_active", "shard is primary and can be allocated"));
-        // the rebalancing deciders: Decision.ALWAYS
-        m.add(y, r.enable_can_allocate(copy.index, true, false));
-        // a relocating primary: the target's versions against the source's,
-        // the same node
-        let index_version = crate::index_versions::to_release_version(crate::local_node::MAX_INDEX_VERSION);
-        m.add(
-            y,
-            yes(
-                "index_version",
-                format!(
-                    "can relocate primary shard from a node with index version [{index_version}] to a node with \
-                     equal-or-newer index version [{index_version}]"
-                ),
-            ),
-        );
-        let version = crate::root::VERSION_NUMBER;
-        m.add(
-            y,
-            yes(
-                "node_version",
-                format!(
-                    "can relocate primary shard from a node with version [{version}] to a node with equal-or-newer \
-                     version [{version}]"
-                ),
-            ),
-        );
-        // SnapshotInProgressAllocationDecider.canMove: a primary; no
-        // snapshot is ever in progress here
-        m.add(y, yes("snapshot_in_progress", "no snapshots are currently running"));
-        // RestoreInProgressAllocationDecider: a started shard has no
-        // recovery source
-        m.add(y, yes("restore_in_progress", "ignored as shard is not being recovered from a snapshot"));
-        m.add(y, yes("node_shutdown", "no nodes are shutting down"));
-        m.add(y, yes("write_load", "Decider is disabled"));
-        m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
-        m.add(y, copy.index.filter_decision());
-        // SameShardAllocationDecider: the copy itself is on the node
-        m.add(
-            y,
-            no(
-                "same_shard",
-                format!(
-                    "this shard is already allocated to this node [{}]",
-                    started_summary(copy.index, copy.shard, r.node_id())
-                ),
-            ),
-        );
-        m.add(y, r.disk_can_allocate(copy));
-        // ThrottlingAllocationDecider: a peer recovery; nothing recovers
-        m.add(
-            y,
-            yes(
-                "throttling",
-                format!(
-                    "below shard recovery limit of outgoing: [0 < {CONCURRENT_RECOVERIES}] incoming: [0 < {CONCURRENT_RECOVERIES}]"
-                ),
-            ),
-        );
-        m.add(y, shards_limit());
-        m.add(y, awareness());
-        m.add(y, yes("index_balance", "Decider is disabled."));
-        m
+/// explainOrThrowMissingRoutingNode's reason
+fn missing_routing_node(target: &DiscoveryNode, node: &str) -> String {
+    if target.can_contain_data() {
+        format!("could not find [{node}] among the routing nodes")
+    } else {
+        format!("allocation can only be done on data nodes, not [{node}]")
     }
 }
 
 /// TransportClusterRerouteAction.verifyThenSubmitUpdate: before an
 /// allocate_stale_primary command runs, the shard stores of its index
 /// (IndicesShardStoresRequest: IndicesOptions.strictExpand, the yellow and
-/// red shards) must show the shard's data on the command's node. Here each
-/// shard's one store is its primary's, on this node; an index is yellow
-/// while its replicas are unassigned, and a green index is left out of the
-/// statuses (the command then fails on its own).
+/// red shards) must show the shard's data on the command's node. Here a
+/// shard is yellow while a replica copy is unassigned, and its stores are
+/// those of the primary, on this node, and of its assigned replica copies;
+/// a green index is left out of the statuses (the command then fails on
+/// its own).
 fn verify_stale_primaries(a: &Allocation, commands: &[Command]) -> Result<(), EsException> {
     // the commands by index: a HashMap of the index names
     let mut indices: Vec<&str> = Vec::new();
@@ -709,7 +715,7 @@ fn verify_stale_primaries(a: &Allocation, commands: &[Command]) -> Result<(), Es
             return Err(EsException::index_not_found(name));
         }
     }
-    let local = a.local();
+    let local = a.routing.local;
     let mut failures = Vec::new();
     for &i in &order {
         let name = indices[i];
@@ -719,11 +725,20 @@ fn verify_stale_primaries(a: &Allocation, commands: &[Command]) -> Result<(), Es
             continue;
         };
         for &(node, shard) in &by_index[i] {
-            if shard < 0 || shard as usize >= routing.primaries.len() {
+            // the shard's statuses: none for a green shard
+            let stores: Vec<(&str, &str)> = if shard < 0 || routing.unassigned.get(shard as usize).is_none_or(|u| u.is_empty()) {
+                Vec::new()
+            } else {
+                let replicas = routing.assigned_replicas(shard as u32).filter_map(|r| {
+                    a.cluster.iter().find(|n| n.id == r.node_id).map(|n| (n.name.as_str(), n.id.as_str()))
+                });
+                std::iter::once((local.name.as_str(), local.id.as_str())).chain(replicas).collect()
+            };
+            if stores.is_empty() {
                 failures.push(EsException::illegal_argument(format!(
                     "No data for shard [{shard}] of index [{name}] found on any node"
                 )));
-            } else if node != local.name && node != local.id {
+            } else if !stores.iter().any(|(n, id)| node == *n || node == *id) {
                 failures.push(EsException::illegal_argument(format!(
                     "No data for shard [{shard}] of index [{name}] found on node [{node}]"
                 )));
@@ -740,44 +755,45 @@ pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let r = read_request(req)?;
     req.finish_prepare()?;
     let svc = node.indices_service()?;
-    crate::allocation_explain::refuse_other_data_nodes(node)?;
     let local = &node.local;
-    let nodes = vec![crate::allocation_explain::local_data_node(node)];
+    let mut nodes = data_nodes(node);
+    if !nodes.iter().any(|n| n.id == local.id) {
+        nodes.push(local_data_node(node));
+    }
+    let mut info = cluster_info(svc, local)?;
+    add_followers(node, svc, &mut info, &nodes)?;
+    let mut cluster = vec![crate::local_node::wire_discovery_node(node)];
+    cluster.extend(crate::node_fanout::followers(node).into_iter().map(|(n, _)| n));
     let allocation = Allocation {
         routing: Routing {
             local,
             indices: routing_indices(svc, &nodes)?,
             nodes,
             enable: svc.cluster_settings().allocation_enable(),
-            limits: crate::allocation_explain::Limits::of(&svc.cluster_settings()),
+            limits: Limits::of(&svc.cluster_settings()),
             watermarks: node.settings.disk_watermarks,
-            info: cluster_info(svc, local)?,
+            info,
             // ShardsAllocator.execute: debug decisions, enabling ignored
             include_yes: true,
             ignore_disable: true,
         },
         explain: r.explain,
+        cluster,
     };
     verify_stale_primaries(&allocation, &r.commands)?;
     let mut explanations = Vec::new();
-    let mut changed = false;
+    let mut change: Option<(&Command, Change)> = None;
     for command in &r.commands {
-        if changed {
-            return Err(EsException::not_supported(
-                "an allocation command after the cancellation of a started primary shard is not supported yet",
-            ));
+        if let Some((changed, _)) = change {
+            return Err(EsException::not_supported(format!(
+                "an allocation command after the [{}] command, which changes the routing, is not supported yet",
+                changed.name()
+            )));
         }
         match allocation.execute(command)? {
             Outcome::Explained(decisions) => explanations.push(Explanation { command, decisions }),
-            Outcome::WouldChange(decisions) => {
-                if !r.dry_run {
-                    if let Command::Cancel { index, shard, .. } = command {
-                        return Err(EsException::not_supported(format!(
-                            "cancelling the allocation of started primary shard [{index}][{shard}] is not supported yet"
-                        )));
-                    }
-                }
-                changed = true;
+            Outcome::Changes(decisions, c) => {
+                change = Some((command, c));
                 explanations.push(Explanation { command, decisions });
             }
         }
@@ -786,7 +802,38 @@ pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     // the task's new state (AllocationService.reroute) is published unless
     // this is a dry run
     if !r.dry_run {
-        svc.publish_reroute()?;
+        match change.map(|(_, c)| c) {
+            Some(Change::CancelPrimary { index, shard }) => {
+                return Err(EsException::not_supported(format!(
+                    "cancelling the allocation of started primary shard [{index}][{shard}] is not supported yet"
+                )));
+            }
+            Some(Change::Move { index, shard }) => {
+                return Err(EsException::not_supported(format!(
+                    "moving shard [{index}][{shard}] to another node is not supported yet"
+                )));
+            }
+            Some(Change::CancelReplica { index, shard, allocation_id }) => {
+                crate::replica_allocation::reroute_with(node, |all| {
+                    if let Some(s) = all.iter().find(|s| s.name() == index) {
+                        s.cancel_replica(shard, &allocation_id);
+                    }
+                    Ok(())
+                })?;
+            }
+            Some(Change::AllocateReplica { index, shard, copy, node_id }) => {
+                crate::replica_allocation::reroute_with(node, |all| {
+                    if let Some(s) = all.iter().find(|s| s.name() == index) {
+                        // ExpectedShardSizeEstimator: a replica's is its
+                        // primary's size
+                        let size = crate::replica_allocation::primary_sizes(s).get(shard as usize).copied().unwrap_or(-1);
+                        s.initialize_replica(shard, copy, &node_id, size);
+                    }
+                    Ok(())
+                })?;
+            }
+            None => svc.publish_reroute()?,
+        }
         // retry_failed: RoutingNodes.resetFailedCounter, then the
         // unassigned primaries the deciders allow are allocated
         svc.reroute_unassigned(r.retry_failed)?;

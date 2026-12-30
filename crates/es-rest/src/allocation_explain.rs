@@ -532,12 +532,6 @@ impl IndexRouting {
         self.unassigned_primaries.get(shard as usize).and_then(Option::as_ref)
     }
 
-    /// FilterAllocationDecider.shouldFilter for this node (no cluster
-    /// filter can be set here)
-    pub(crate) fn filter_decision(&self) -> Option<Single> {
-        filter_single(&self.filter_refusal)
-    }
-
     /// FilterAllocationDecider.shouldFilter for a data node
     fn filter_decision_on(&self, node_id: &str) -> Option<Single> {
         match self.filter_refusals.iter().find(|(id, _)| id == node_id) {
@@ -547,7 +541,7 @@ impl IndexRouting {
     }
 
     /// The replica copies of `shard` assigned to a node
-    fn assigned_replicas(&self, shard: u32) -> impl Iterator<Item = &AssignedReplica> {
+    pub(crate) fn assigned_replicas(&self, shard: u32) -> impl Iterator<Item = &AssignedReplica> {
         self.copies.get(shard as usize).into_iter().flatten().filter_map(ReplicaCopy::assigned)
     }
 
@@ -583,12 +577,12 @@ pub(crate) struct Copy<'a> {
 }
 
 impl Copy<'_> {
-    fn primary(&self) -> bool {
+    pub(crate) fn primary(&self) -> bool {
         self.unassigned.is_none() && self.assigned.is_none()
     }
 
     /// a started primary or a started replica copy
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         match self.assigned {
             Some(a) => a.started,
             None => self.primary() && self.primary_info.is_none(),
@@ -781,7 +775,7 @@ impl Routing<'_> {
         self.nodes.iter().find(|n| n.id == self.local.id).expect("this node is a data node")
     }
 
-    fn node(&self, id: &str) -> Option<&DataNode> {
+    pub(crate) fn node(&self, id: &str) -> Option<&DataNode> {
         self.nodes.iter().find(|n| n.id == id)
     }
 
@@ -826,15 +820,9 @@ impl Routing<'_> {
 
     // ---- the deciders, in ClusterModule.createAllocationDeciders' order
 
-    /// AllocationDeciders.canAllocate(shard, node) on this node, in debug
-    /// mode.
-    pub(crate) fn can_allocate(&self, copy: &Copy) -> Multi {
-        self.can_allocate_on(copy, self.local_node())
-    }
-
     /// AllocationDeciders.canAllocate(shard, node): an unassigned copy, or
     /// a started one to relocate.
-    fn can_allocate_on(&self, copy: &Copy, target: &DataNode) -> Multi {
+    pub(crate) fn can_allocate_on(&self, copy: &Copy, target: &DataNode) -> Multi {
         let y = self.include_yes;
         let index = copy.index;
         let primary = copy.primary();
@@ -958,6 +946,10 @@ impl Routing<'_> {
         m.add(
             y,
             match self.copy_summary_on(copy, &target.id) {
+                // the copy itself (a move to the node it is on)
+                Some(summary) if copy.assigned.map_or(primary && started && target.id == self.local.id, |a| a.node_id == target.id) => {
+                    no("same_shard", format!("this shard is already allocated to this node [{summary}]"))
+                }
                 Some(summary) => no("same_shard", format!("a copy of this shard is already allocated to this node [{summary}]")),
                 None => yes("same_shard", "this node does not hold a copy of this shard"),
             },
@@ -1215,11 +1207,6 @@ impl Routing<'_> {
             }
         }
         total
-    }
-
-    /// DiskThresholdDecider.canAllocate on this node
-    pub(crate) fn disk_can_allocate(&self, copy: &Copy) -> Option<Single> {
-        self.disk_can_allocate_on(copy, self.local_node())
     }
 
     /// DiskThresholdDecider.canAllocate
@@ -1534,15 +1521,6 @@ fn index_release(id: i32) -> String {
     crate::index_versions::to_release_version(id)
 }
 
-/// ShardsLimitAllocationDecider with both limits disabled (their
-/// defaults)
-pub(crate) fn shards_limit() -> Option<Single> {
-    yes(
-        "shards_limit",
-        format!("total shard limits are disabled: [index: {TOTAL_SHARDS_PER_NODE}, cluster: {TOTAL_SHARDS_PER_NODE}] <= 0"),
-    )
-}
-
 /// AwarenessAllocationDecider.underCapacity: no awareness attribute can
 /// be set here (checked before the index's auto-expansion)
 pub(crate) fn awareness() -> Option<Single> {
@@ -1690,7 +1668,7 @@ fn add_shard(
 /// InternalClusterInfoService over the data nodes that joined this one:
 /// their file systems (nodes stats `fs`) and their shard copies' store
 /// statistics (indices stats `store`).
-fn add_followers(node: &Node, svc: &IndicesService, info: &mut ClusterInfo, nodes: &[DataNode]) -> Result<(), EsException> {
+pub(crate) fn add_followers(node: &Node, svc: &IndicesService, info: &mut ClusterInfo, nodes: &[DataNode]) -> Result<(), EsException> {
     let followers: Vec<_> =
         crate::node_fanout::followers(node).into_iter().filter(|(n, _)| nodes.iter().any(|d| d.id == n.id)).collect();
     if followers.is_empty() {
@@ -1751,6 +1729,25 @@ fn add_followers(node: &Node, svc: &IndicesService, info: &mut ClusterInfo, node
 }
 
 /// TransportClusterAllocationExplainAction.findShardToExplain
+/// DiscoveryNodes.resolveNode: the node selector must select one node of
+/// the cluster (this one, or one of those that joined). The node's id.
+pub(crate) fn resolve_node(local: &LocalNode, followers: &[DiscoveryNode], selector: &str) -> Result<String, EsException> {
+    let (is_local, others) = crate::nodes_info::resolve_cluster_nodes(local, followers, &[selector.to_string()])?;
+    let mut ids: Vec<&str> = Vec::new();
+    if is_local {
+        ids.push(&local.id);
+    }
+    ids.extend(followers.iter().zip(others).filter(|(_, s)| *s).map(|(n, _)| n.id.as_str()));
+    match ids.as_slice() {
+        [id] => Ok(id.to_string()),
+        [] => Err(EsException::illegal_argument(format!("failed to resolve [{selector}], no matching nodes"))),
+        _ => Err(EsException::illegal_argument(format!(
+            "resolved [{selector}] into [{}] nodes, where expected to be resolved to a single node",
+            ids.len()
+        ))),
+    }
+}
+
 fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &Node) -> Result<Copy<'a>, EsException> {
     if r.use_any_unassigned_shard() {
         // the first unassigned primary, else the first unassigned replica
@@ -1798,24 +1795,8 @@ fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &Node) -> Result<Cop
             .with_meta("shard", &shard.to_string()));
     }
     let shard = shard as u32;
-    // DiscoveryNodes.resolveNode: the node selector must select one node
     let followers: Vec<DiscoveryNode> = crate::node_fanout::followers(node).into_iter().map(|(n, _)| n).collect();
-    let resolve = |current: &str| -> Result<String, EsException> {
-        let (local, others) = crate::nodes_info::resolve_cluster_nodes(&node.local, &followers, &[current.to_string()])?;
-        let mut ids: Vec<&str> = Vec::new();
-        if local {
-            ids.push(&node.local.id);
-        }
-        ids.extend(followers.iter().zip(others).filter(|(_, s)| *s).map(|(n, _)| n.id.as_str()));
-        match ids.as_slice() {
-            [id] => Ok(id.to_string()),
-            [] => Err(EsException::illegal_argument(format!("failed to resolve [{current}], no matching nodes"))),
-            _ => Err(EsException::illegal_argument(format!(
-                "resolved [{current}] into [{}] nodes, where expected to be resolved to a single node",
-                ids.len()
-            ))),
-        }
-    };
+    let resolve = |current: &str| resolve_node(&node.local, &followers, current);
     if r.primary == Some(true) {
         let primary_info = index.unassigned_primary(shard);
         if let Some(p) = primary_info {

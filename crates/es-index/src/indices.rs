@@ -944,6 +944,25 @@ impl IndexService {
         true
     }
 
+    /// CancelAllocationCommand.execute of an assigned replica copy:
+    /// RoutingNodes.failShard with UnassignedInfo(REROUTE_CANCELLED, null),
+    /// then RoutingAllocation.removeAllocationId. Whether the copy was
+    /// assigned.
+    pub fn cancel_replica(&self, shard: u32, allocation_id: &str) -> bool {
+        let mut all = self.copies.lock().unwrap();
+        let Some(copies) = all.get_mut(shard as usize) else { return false };
+        let Some(at) = copies.iter().position(|c| c.assigned().is_some_and(|a| a.allocation_id == allocation_id)) else {
+            return false;
+        };
+        // RoutingNodes.failShard: moveToUnassigned, which adds the copy
+        // after the unassigned ones (the allocation takes them in order)
+        copies.remove(at);
+        copies.push(ReplicaCopy::Unassigned(UnassignedReplica::now("REROUTE_CANCELLED", "UNASSIGNED_UNEXPECTED")));
+        drop(all);
+        self.remove_in_sync_id(shard, allocation_id);
+        true
+    }
+
     /// IndexMetadataUpdater.removeStaleIdsWithoutRoutings and
     /// RoutingAllocation.removeAllocationId: `allocation_id` leaves the
     /// in-sync ids of `shard`. Whether it was one.
