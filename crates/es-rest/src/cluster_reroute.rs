@@ -476,7 +476,7 @@ impl Allocation<'_> {
     fn started<'r>(&'r self, index: &str, shard: i32) -> Option<Copy<'r>> {
         let routing = self.index(index)?;
         let started = shard >= 0 && (shard as usize) < routing.primaries.len() && routing.unassigned_primary(shard as u32).is_none();
-        started.then(|| Copy { index: routing, shard: shard as u32, unassigned: None, primary_info: None })
+        started.then(|| Copy { index: routing, shard: shard as u32, unassigned: None, primary_info: None, assigned: None })
     }
 
     fn execute(&self, command: &Command) -> Result<Outcome, EsException> {
@@ -566,7 +566,7 @@ impl Allocation<'_> {
                         ),
                     );
                 };
-                let copy = Copy { index: routing, shard: *shard as u32, unassigned: Some(unassigned), primary_info: None };
+                let copy = Copy { index: routing, shard: *shard as u32, unassigned: Some(unassigned), primary_info: None, assigned: None };
                 let decision = self.routing.can_allocate(&copy);
                 if decision.ty() != Type::No {
                     return Err(EsException::internal("a replica copy may not be allocated next to its primary"));
@@ -742,13 +742,16 @@ pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let svc = node.indices_service()?;
     crate::allocation_explain::refuse_other_data_nodes(node)?;
     let local = &node.local;
+    let nodes = vec![crate::allocation_explain::local_data_node(node)];
     let allocation = Allocation {
         routing: Routing {
             local,
-            indices: routing_indices(svc)?,
+            indices: routing_indices(svc, &nodes)?,
+            nodes,
             enable: svc.cluster_settings().allocation_enable(),
+            limits: crate::allocation_explain::Limits::of(&svc.cluster_settings()),
             watermarks: node.settings.disk_watermarks,
-            info: cluster_info(svc, &local.id)?,
+            info: cluster_info(svc, local)?,
             // ShardsAllocator.execute: debug decisions, enabling ignored
             include_yes: true,
             ignore_disable: true,

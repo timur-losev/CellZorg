@@ -64,7 +64,7 @@ use es_index::stats::XContentBuilder;
 use serde_json::Value;
 
 use crate::action::Node;
-use crate::allocation_explain::HealthRouting;
+use crate::allocation_explain::{HealthDecisions, HealthNodeResult, HealthRouting};
 use crate::http::Response;
 use crate::rest::RestRequest;
 
@@ -1113,6 +1113,64 @@ fn action_increase_tier_capacity(tier: &str) -> Option<Definition> {
     ))
 }
 
+/// ACTION_INCREASE_SHARD_LIMIT_{INDEX,CLUSTER}_SETTING_LOOKUP: a tier's
+fn action_increase_shard_limit(tier: &str, index_setting: bool) -> Option<Definition> {
+    // DataTier.ALL_DATA_TIERS
+    if !["data_content", "data_hot", "data_warm", "data_cold", "data_frozen"].contains(&tier) {
+        return None;
+    }
+    Some(if index_setting {
+        Definition::new(
+            SHARDS_AVAILABILITY,
+            format!("increase_shard_limit_index_setting:tier:{tier}"),
+            format!(
+                "Elasticsearch isn't allowed to allocate some shards from these indices because each node in the [{tier}] tier \
+                 has reached the index shard limit."
+            ),
+            "Increase the values for the [index.routing.allocation.total_shards_per_node] index setting on each index or add \
+             more nodes to the target tiers.",
+            "https://ela.st/index-total-shards",
+        )
+    } else {
+        Definition::new(
+            SHARDS_AVAILABILITY,
+            format!("increase_shard_limit_cluster_setting:tier:{tier}"),
+            format!(
+                "Elasticsearch isn't allowed to allocate some shards from these indices because each node in the [{tier}] tier \
+                 has reached the cluster shard limit."
+            ),
+            "Increase the values for the [cluster.routing.allocation.total_shards_per_node] cluster setting or add more nodes \
+             to the target tiers.",
+            "https://ela.st/cluster-total-shards",
+        )
+    })
+}
+
+/// ACTION_INCREASE_SHARD_LIMIT_{INDEX,CLUSTER}_SETTING
+fn action_increase_shard_limit_setting(index_setting: bool) -> Definition {
+    if index_setting {
+        Definition::new(
+            SHARDS_AVAILABILITY,
+            "increase_shard_limit_index_setting",
+            "Elasticsearch isn't allowed to allocate some shards from these indices to any data nodes because each node has \
+             reached the index shard limit.",
+            "Increase the values for the [index.routing.allocation.total_shards_per_node] index setting on each index or add \
+             more nodes to the target tiers.",
+            "https://ela.st/index-total-shards",
+        )
+    } else {
+        Definition::new(
+            SHARDS_AVAILABILITY,
+            "increase_shard_limit_cluster_setting",
+            "Elasticsearch isn't allowed to allocate some shards from these indices to any data nodes because each node has \
+             reached the cluster shard limit.",
+            "Increase the values for the [cluster.routing.allocation.total_shards_per_node] cluster setting or add more nodes \
+             to the target tiers.",
+            "https://ela.st/cluster-total-shards",
+        )
+    }
+}
+
 /// ACTION_INCREASE_NODE_CAPACITY
 fn action_increase_node_capacity() -> Definition {
     Definition::new(
@@ -1191,16 +1249,12 @@ fn has_decider_result(node: &[(&'static str, &'static str)], decider: &str, ty: 
 /// diagnoseAllocationResults over the node decisions' (decider, type)
 /// pairs: checkIsAllocationDisabled, then the stateful
 /// checkNodeRoleRelatedIssues.
-fn diagnose_allocation_results(
-    svc: &IndicesService,
-    roles: &[&str],
-    index: &str,
-    nodes: &[Vec<(&'static str, &'static str)>],
-) -> Vec<Definition> {
+fn diagnose_allocation_results(svc: &IndicesService, index: &str, decisions: &HealthDecisions) -> Vec<Definition> {
+    let nodes = &decisions.nodes;
     let mut defs = Vec::new();
     // checkIsAllocationDisabled: the index setting (ALL by default), then
     // the cluster setting
-    if nodes.iter().all(|n| has_decider_result(n, "enable", "NO")) {
+    if nodes.iter().all(|n| has_decider_result(&n.deciders, "enable", "NO")) {
         let index_level = svc
             .get(index)
             .and_then(|i| i.setting_text(es_index::settings::INDEX_ROUTING_ALLOCATION_ENABLE))
@@ -1224,25 +1278,52 @@ fn diagnose_allocation_results(
         // the default distribution's data_tier decider (x-pack, not ported:
         // DIVERGENCES D-0058) says YES on a node with the generic data role
         // or a role of a preferred tier, as observed (D-0061)
-        let data_tier_yes = nodes.iter().any(|n| has_decider_result(n, "data_tier", "YES"))
-            || roles.contains(&"data")
-            || tiers.iter().any(|t| roles.contains(t));
-        if !data_tier_yes {
+        let data_tier_yes = |n: &HealthNodeResult| {
+            has_decider_result(&n.deciders, "data_tier", "YES")
+                || n.roles.iter().any(|r| r == "data" || tiers.contains(&r.as_str()))
+        };
+        let tier_nodes: Vec<&HealthNodeResult> = nodes.iter().filter(|n| data_tier_yes(n)).collect();
+        if tier_nodes.is_empty() {
             for tier in &tiers {
                 defs.extend(action_enable_tier(tier));
             }
         } else {
-            // the tier this index would most prefer to live on
-            let preferred = tiers.iter().copied().find(|t| roles.contains(t));
-            // checkNodesWithRoleAtShardLimit: no shards limit can be set
-            // here, so ShardsLimitAllocationDecider never says NO;
+            // the tier this index would most prefer to live on, among the
+            // roles of those nodes
+            let preferred = tiers.iter().copied().find(|t| tier_nodes.iter().any(|n| n.roles.iter().any(|r| r == t)));
+            // checkNodesWithRoleAtShardLimit
+            if tier_nodes.iter().all(|n| has_decider_result(&n.deciders, "shards_limit", "NO")) {
+                let cluster_limit = decisions.cluster_shards_per_node;
+                let index_limit = decisions.index_shards_per_node;
+                let min = |f: fn(&HealthNodeResult) -> i32| tier_nodes.iter().map(|n| f(n)).min().unwrap_or(-1);
+                let cluster_change = cluster_limit > 0 && min(|n| n.shards) >= cluster_limit;
+                let index_change = index_limit > 0 && min(|n| n.index_shards) >= index_limit;
+                match preferred {
+                    Some(tier) => {
+                        if cluster_change {
+                            defs.extend(action_increase_shard_limit(tier, false));
+                        }
+                        if index_change {
+                            defs.extend(action_increase_shard_limit(tier, true));
+                        }
+                    }
+                    None => {
+                        if cluster_change {
+                            defs.push(action_increase_shard_limit_setting(false));
+                        }
+                        if index_change {
+                            defs.push(action_increase_shard_limit_setting(true));
+                        }
+                    }
+                }
+            }
             // checkDataTierShouldMigrate needs every node's filter decider
             // to say NO and a `data` attribute filter
-            if nodes.iter().all(|n| has_decider_result(n, "filter", "NO")) && has_data_attribute_filter(svc, index) {
+            if tier_nodes.iter().all(|n| has_decider_result(&n.deciders, "filter", "NO")) && has_data_attribute_filter(svc, index) {
                 defs.push(action_check_allocation_explain_api());
             }
             // checkNotEnoughNodesWithRole
-            if nodes.iter().all(|n| has_decider_result(n, "same_shard", "NO")) {
+            if tier_nodes.iter().all(|n| has_decider_result(&n.deciders, "same_shard", "NO")) {
                 match preferred {
                     Some(tier) => defs.extend(action_increase_tier_capacity(tier)),
                     None => defs.push(action_increase_node_capacity()),
@@ -1290,7 +1371,7 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
                         // diagnoseUnassignedShardRouting: NO_ATTEMPT (never
                         // delayed here) or DECIDERS_NO
                         let defs = match routing.primary_no_decisions(i, shard)? {
-                            Some(nodes) => diagnose_allocation_results(svc, &node.local.roles, index.name, &nodes),
+                            Some(nodes) => diagnose_allocation_results(svc, index.name, &nodes),
                             None => Vec::new(),
                         };
                         let defs = if defs.is_empty() { vec![action_check_allocation_explain_api()] } else { defs };
@@ -1353,9 +1434,8 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
                         "no_attempt" if u.delayed => vec![diagnosis_wait_for_or_fix_delayed_shards()],
                         "delayed_allocation" => vec![diagnosis_wait_for_or_fix_delayed_shards()],
                         "no_attempt" | "deciders_no" => {
-                            crate::allocation_explain::refuse_other_data_nodes(node)?;
                             match routing.replica_no_decisions(i, shard, at)? {
-                                Some(nodes) => diagnose_allocation_results(svc, &node.local.roles, index.name, &nodes),
+                                Some(nodes) => diagnose_allocation_results(svc, index.name, &nodes),
                                 None => Vec::new(),
                             }
                         }

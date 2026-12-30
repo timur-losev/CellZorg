@@ -787,7 +787,7 @@ fn routing_summary(svc: &IndexService, shard: u32, allocation_id: &str) -> Strin
 }
 
 /// UnassignedInfo.toString
-fn unassigned_info_string(u: &UnassignedReplica) -> String {
+pub(crate) fn unassigned_info_string(u: &UnassignedReplica) -> String {
     let mut s = format!("[reason={}], at[{}]", u.reason, crate::aggs::format_date_millis(u.at_millis));
     if u.failed_allocations > 0 {
         s.push_str(&format!(", failed_attempts[{}]", u.failed_allocations));

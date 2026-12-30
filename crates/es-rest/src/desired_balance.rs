@@ -242,8 +242,8 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
     let svc = node.indices_service()?;
     let local = &node.local;
     crate::allocation_explain::refuse_other_data_nodes(node)?;
-    let indices = routing_indices(svc)?;
-    let info = cluster_info(svc, &local.id)?;
+    let indices = routing_indices(svc, &[crate::allocation_explain::local_data_node(node)])?;
+    let info = cluster_info(svc, local)?;
     let stats = svc.desired_balance_computations();
 
     let mut b = XContentBuilder::new(req.human());
@@ -307,7 +307,7 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
     }
     b.end_object();
 
-    cluster_info_xcontent(&mut b, &info, local);
+    cluster_info_xcontent(&mut b, &info);
     b.end_object();
     Ok(Response::json(200, b.into_string()))
 }
