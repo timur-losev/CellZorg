@@ -152,6 +152,19 @@ pub struct PipelineBuilder {
 }
 
 impl PipelineBuilder {
+    /// A coordinator's pipeline builder: AbstractPipelineAggregationBuilder's
+    /// fields (name, buckets paths, metadata), then the builder's own as
+    /// `own` writes them
+    pub fn new(ty: &str, name: &str, buckets_paths: Vec<String>, metadata: &Generic, own: impl FnOnce(&mut StreamOut)) -> PipelineBuilder {
+        let mut out = StreamOut::new();
+        out.write_string(name);
+        out.write_vint(buckets_paths.len() as i32);
+        buckets_paths.iter().for_each(|p| out.write_string(p));
+        out.write_generic(metadata);
+        own(&mut out);
+        PipelineBuilder { ty: ty.to_string(), name: name.to_string(), buckets_paths, body: out.into_bytes() }
+    }
+
     /// readNamedWriteable(PipelineAggregationBuilder.class): the
     /// AbstractPipelineAggregationBuilder fields (name, buckets paths,
     /// metadata), then each builder's own

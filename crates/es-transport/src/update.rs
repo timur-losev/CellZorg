@@ -65,7 +65,8 @@ impl Script {
         })
     }
 
-    pub(crate) fn write(&self, out: &mut StreamOut) {
+    /// Script.writeTo
+    pub fn write(&self, out: &mut StreamOut) {
         out.write_vint(self.script_type);
         out.write_optional_string(self.lang.as_deref());
         out.write_string(&self.id_or_code);

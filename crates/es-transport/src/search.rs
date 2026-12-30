@@ -1405,8 +1405,22 @@ impl SortBuilder {
     /// StreamOutput.writeNamedWriteable
     pub(crate) fn write(&self, out: &mut StreamOut) {
         match self {
-            SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format } => {
+            SortBuilder::Field { .. } => {
                 out.write_string("field_sort");
+                self.write_unnamed(out);
+            }
+            SortBuilder::Score { order } => {
+                out.write_string("_score");
+                order.write(out);
+            }
+        }
+    }
+
+    /// The builder's own writeTo, without its writeable name (as a
+    /// collection of FieldSortBuilders writes each)
+    pub fn write_unnamed(&self, out: &mut StreamOut) {
+        match self {
+            SortBuilder::Field { field, missing, order, mode, unmapped_type, numeric_type, format } => {
                 out.write_string(field);
                 out.write_generic(missing);
                 out.write_bool(order.is_some());
@@ -1423,10 +1437,7 @@ impl SortBuilder {
                 out.write_optional_string(numeric_type.as_deref());
                 out.write_optional_string(format.as_deref());
             }
-            SortBuilder::Score { order } => {
-                out.write_string("_score");
-                order.write(out);
-            }
+            SortBuilder::Score { order } => order.write(out),
         }
     }
 }
