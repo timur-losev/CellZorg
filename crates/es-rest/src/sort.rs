@@ -3131,6 +3131,91 @@ pub fn formatted(values: &[SortValue], formats: &ShardSort) -> Result<Vec<String
     Ok(out)
 }
 
+/// Each sort value through DocValueFormat.formatSortValue of the format
+/// the shards sent (a BytesRef formatted, a date when its format formats
+/// sort values, the others as they are), rendered as JSON
+pub fn formatted_wire(values: &[SortValue], formats: &[es_transport::search_phases::DocValueFormat]) -> Result<Vec<String>, EsException> {
+    use es_transport::search_phases::DocValueFormat as F;
+    let mut out = Vec::with_capacity(values.len());
+    for (i, v) in values.iter().enumerate() {
+        let format = formats.get(i).unwrap_or(&F::Raw);
+        out.push(match v {
+            SortValue::Int(x) => x.to_string(),
+            SortValue::Long(x) => match format {
+                F::DateTime { zone, .. } if zone != "UTC" && zone != "Z" => {
+                    return Err(EsException::not_supported(format!("a sort value formatted in the time zone [{zone}]")));
+                }
+                F::DateTime { pattern, locale, nanos, format_sort_values: true, .. } => {
+                    // DateTime.format: the missing values' extremes print null
+                    if *x == i64::MIN || *x == i64::MAX {
+                        "null".to_string()
+                    } else {
+                        let locale = es_data::date::parse_locale(locale)
+                            .ok_or_else(|| EsException::illegal_argument(format!("Unknown locale [{locale}]")))?;
+                        let f = DateFormatter::for_pattern_locale(pattern, locale)
+                            .map_err(|e| EsException::illegal_argument(format!("Invalid format: [{pattern}]: {e:?}")))?;
+                        let resolution = if *nanos { Resolution::Nanoseconds } else { Resolution::Milliseconds };
+                        string(&crate::aggs::date_value_string_in(&f, *x, resolution).map_err(crate::action::dsl_exception)?)
+                    }
+                }
+                _ => x.to_string(),
+            },
+            SortValue::Float(x) => json_float(*x),
+            SortValue::Double(x) => json_double(*x),
+            SortValue::Bytes(None) => "null".to_string(),
+            SortValue::Bytes(Some(b)) => match (format, <&[u8; 16]>::try_from(b.as_slice())) {
+                (F::Ip, Ok(bytes)) => string(&es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                (F::Tsid, _) => string(&es_data::time_series::format_tsid(b).ok_or_else(|| {
+                    EsException::not_supported("a [_tsid] value that reads as a dimension map (as written before 8.13) is not supported yet")
+                })?),
+                _ => string(&String::from_utf8_lossy(b)),
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// A sort as its SortBuilder goes on the wire (FieldSortBuilder: its
+/// order always set, its missing value as the parser read it - a JSON
+/// number as an Integer, a Long or a Double; ScoreSortBuilder); a script
+/// or geo distance sort is not written here
+pub fn to_wire(spec: &SortSpec) -> Result<es_transport::search::SortBuilder, EsException> {
+    use es_codec::stream::Generic;
+    use es_transport::search::{SortBuilder, SortOrder};
+    let order = |o: Order| match o {
+        Order::Asc => SortOrder::Asc,
+        Order::Desc => SortOrder::Desc,
+    };
+    Ok(match spec {
+        SortSpec::Score(o) => SortBuilder::Score { order: order(*o) },
+        SortSpec::Field(f) => SortBuilder::Field {
+            field: f.field.clone(),
+            missing: match &f.missing {
+                None => Generic::Null,
+                Some(MissingParam::Text(s)) => Generic::String(s.clone()),
+                Some(MissingParam::Bool(b)) => Generic::Bool(*b),
+                Some(MissingParam::Num { raw, is_int: true }) => match raw.parse::<i64>() {
+                    Ok(l) => match i32::try_from(l) {
+                        Ok(i) => Generic::Int(i),
+                        Err(_) => Generic::Long(l),
+                    },
+                    Err(_) => return Err(EsException::not_supported(format!("the missing value [{raw}] of a sort over the transport protocol"))),
+                },
+                Some(MissingParam::Num { raw, is_int: false }) => Generic::Double(
+                    raw.parse::<f64>().map_err(|_| EsException::not_supported(format!("the missing value [{raw}] of a sort over the transport protocol")))?,
+                ),
+            },
+            order: Some(order(f.order)),
+            mode: f.mode.map(Mode::name),
+            unmapped_type: f.unmapped_type.clone(),
+            numeric_type: f.numeric_type.clone(),
+            format: f.format.clone(),
+        },
+        SortSpec::GeoDistance(_) => return Err(EsException::not_supported("a geo distance sort over the transport protocol")),
+        SortSpec::Script(_) => return Err(EsException::not_supported("a script sort over the transport protocol")),
+    })
+}
+
 /// DocValueFormat.RAW.formatSortValue of a value that is no BytesRef,
 /// rendered as JSON (InternalTopHits re-renders the reduced numbers so).
 pub fn raw(v: &SortValue) -> String {

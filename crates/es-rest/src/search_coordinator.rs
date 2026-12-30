@@ -18,8 +18,10 @@
 //     contexts of the shards without any)
 //   SearchTransportService.java (sendExecuteQuery: a one-shard search's
 //     query fetches its hits at once; sendExecuteFetch, sendFreeContext)
+// server/src/main/java/org/elasticsearch/search/SearchSortValues.java
+//   (each sort value formatted by its format)
 // and lucene/core/src/java/org/apache/lucene/search/TopDocs.java (merge:
-// by score, ties by shard index, then document).
+// by score or by the sort fields, ties by shard index, then document).
 //
 // The search of shards whose chosen copies are on nodes that joined this
 // one, coordinated here as Elasticsearch's coordinating node does it: the
@@ -28,9 +30,10 @@
 // merged, the documents of the page fetched from the shards that hold
 // them, the contexts of the others released. The search source goes as
 // the cross-cluster search writes it (ccs.rs source_of: queries, paging,
-// track_total_hits and the fetch options); a source asking for more
-// (sorts, aggregations, a collapse, highlighting, suggestions, rescoring),
-// an index boost, or an alias filter is refused as not supported.
+// track_total_hits, the fetch options), with its sorts; a source asking
+// for more (aggregations, a collapse, highlighting, suggestions,
+// rescoring), an index boost, or an alias filter is refused as not
+// supported.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -45,8 +48,8 @@ use es_transport::search_coordination::{
     read_fetch_result, read_node_query_response, read_query_fetch_result, read_query_result, write_free_context_request, FetchResult,
 };
 use es_transport::search_phases::{
-    AliasFilter, ContextId, FetchRequest, NodeQueryRequest, OriginalIndices, ScoreDoc, ShardQueryResult, ShardSearchRequest, ShardToQuery,
-    TopDocs, TopDocsStats, FETCH_ID_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME, NODE_QUERY_ACTION_NAME, QUERY_ACTION_NAME,
+    AliasFilter, ContextId, DocValueFormat, FetchRequest, LuceneSortType, MergeSortField, NodeQueryRequest, OriginalIndices, ScoreDoc,
+    ShardQueryResult, ShardSearchRequest, ShardToQuery, TopDocs, TopDocsStats, FETCH_ID_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME, NODE_QUERY_ACTION_NAME, QUERY_ACTION_NAME,
 };
 use es_transport::version::TransportVersion;
 
@@ -55,6 +58,7 @@ use crate::http::Response;
 use crate::rest::RestRequest;
 use crate::search::ShardFailureOn;
 use crate::search_params::SearchParams;
+use crate::sort::{SortValue, SortedHit};
 
 /// A shard of the search, in ShardId order, and the copy chosen for it:
 /// none for this node's own
@@ -392,6 +396,46 @@ fn merge_top_docs(lists: Vec<Vec<ScoreDoc>>, from: i32, size: i32) -> Vec<ScoreD
     all.into_iter().skip(from.max(0) as usize).take(size.max(0) as usize).collect()
 }
 
+/// A document of the page: its shard, its id there, its score and, in a
+/// sorted search, its sort values
+struct Picked {
+    shard_index: i32,
+    doc: i32,
+    score: f32,
+    values: Option<Vec<SortValue>>,
+}
+
+/// TopDocs.merge(sort, from, size, ...) over the field documents, each
+/// shard's documents with that shard's merged sort fields (the types
+/// SortFieldValidation rewrites first), ties broken by shard index then
+/// document: the page's documents and the index of the score's sort
+/// field, if it sorts by score
+fn merge_field_docs(
+    lists: Vec<(Option<Vec<MergeSortField>>, Vec<ScoreDoc>)>,
+    num_shards: usize,
+    from: i32,
+    size: i32,
+) -> Result<(Vec<Picked>, Option<usize>), EsException> {
+    let mut fields: Vec<Vec<MergeSortField>> = vec![Vec::new(); num_shards];
+    let mut hits: Vec<Vec<SortedHit>> = (0..num_shards).map(|_| Vec::new()).collect();
+    for (list_fields, docs) in lists {
+        let list_fields = list_fields.unwrap_or_default();
+        for d in docs {
+            let shard = usize::try_from(d.shard_index).ok().filter(|&s| s < num_shards).ok_or_else(|| EsException::internal(format!("a document of the unknown shard index [{}]", d.shard_index)))?;
+            fields[shard] = list_fields.clone();
+            let values = d.fields.iter().map(SortValue::from_wire).collect::<Result<Vec<_>, _>>()?;
+            hits[shard].push(SortedHit { doc: d.doc, score: d.score, values });
+        }
+    }
+    let (merged_fields, merged) = crate::sort::merge_wire(&fields, hits, from.max(0) as usize, size.max(0) as usize)?;
+    // getHits: the last sort field of the score's type
+    let score_index = merged_fields.iter().rposition(|f| f.ty == LuceneSortType::Score);
+    Ok((
+        merged.into_iter().map(|(s, h)| Picked { shard_index: s as i32, doc: h.doc, score: h.score, values: Some(h.values) }).collect(),
+        score_index,
+    ))
+}
+
 fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -409,7 +453,7 @@ pub(crate) fn search(
 ) -> Result<Response, EsException> {
     // the source as the cross-cluster search writes it, its refusals
     // naming this search
-    let source: SearchSource = crate::ccs::source_of(req, params).map_err(|mut e| {
+    let source: SearchSource = crate::ccs::source_of_sorted(req, params, true).map_err(|mut e| {
         if let Some(what) = e.reason.strip_suffix(" in a cross-cluster search is not supported yet") {
             e = not_supported(what);
         }
@@ -529,31 +573,41 @@ pub(crate) fn search(
     // QueryPhaseResultConsumer.reduce: the nodes' batched statistics and
     // merged top documents, then each shard's own
     let mut stats = Stats::new(track_total_hits_up_to);
-    let mut lists: Vec<Vec<ScoreDoc>> = Vec::new();
+    // each list's merged sort fields (a sorted search's) and documents,
+    // their shard indices set
+    let mut lists: Vec<(Option<Vec<MergeSortField>>, Vec<ScoreDoc>)> = Vec::new();
     for (top_docs, s) in &batched {
         stats.add_stats(s);
         if let Some(t) = top_docs {
-            if t.sort_fields.is_some() || t.collapse.is_some() {
-                return Err(not_supported("sorted top documents"));
+            if t.collapse.is_some() {
+                return Err(not_supported("a collapse"));
             }
-            lists.push(t.score_docs.clone());
+            lists.push((t.sort_fields.clone(), t.score_docs.clone()));
         }
     }
     let (mut from, mut size) = (DEFAULT_FROM, 0);
     let mut any_result = false;
+    let mut sort_formats: Option<Vec<DocValueFormat>> = None;
     for (i, o) in outcomes.iter().enumerate() {
         let QueryOutcome::Result(Some(r), _) = o else { continue };
         any_result = true;
-        // reducedQueryPhase: the last result's from, the largest size
+        // reducedQueryPhase: the last result's from, the largest size, the
+        // last result's sort formats that has some
         from = r.from;
         size = size.max(r.size);
-        if r.sort.is_some() {
-            return Err(not_supported("sorted top documents"));
+        if let Some((formats, _)) = &r.sort {
+            if !formats.is_empty() {
+                sort_formats = Some(formats.clone());
+            }
         }
         if !r.reduced {
             stats.add_result(r);
             if let Some(t) = &r.top_docs {
-                lists.push(t.score_docs.iter().map(|d| ScoreDoc { shard_index: i as i32, ..d.clone() }).collect());
+                if t.collapse.is_some() {
+                    return Err(not_supported("a collapse"));
+                }
+                let fields = r.sort.as_ref().map(|(_, f)| f.clone());
+                lists.push((fields, t.score_docs.iter().map(|d| ScoreDoc { shard_index: i as i32, ..d.clone() }).collect()));
             }
         }
     }
@@ -564,7 +618,15 @@ pub(crate) fn search(
         from = if s.from == -1 { DEFAULT_FROM } else { s.from };
         size = if s.size == -1 { DEFAULT_SIZE } else { s.size };
     }
-    let score_docs = merge_top_docs(lists, from, size);
+    // mergeTopDocs: the first list with documents decides whether they
+    // merge by their sort fields
+    let sorted = lists.iter().find(|(_, d)| !d.is_empty()).is_some_and(|(f, _)| f.is_some());
+    let (score_docs, sort_score_index): (Vec<Picked>, Option<usize>) = if sorted {
+        merge_field_docs(lists, num_shards, from, size)?
+    } else {
+        let docs = merge_top_docs(lists.into_iter().map(|(_, d)| d).collect(), from, size);
+        (docs.into_iter().map(|d| Picked { shard_index: d.shard_index, doc: d.doc, score: d.score, values: None }).collect(), None)
+    };
     // FetchSearchPhase: a one-shard search fetched with its query; else the
     // documents of each shard fetched, the other contexts released
     let mut fetched: Vec<Option<(FetchResult, usize)>> = (0..num_shards).map(|_| None).collect();
@@ -613,7 +675,7 @@ pub(crate) fn search(
     }
     // getHits: the page's documents, each hit given its score and shard
     let num_hits = (stats.fetch_hits - i64::from(from)).min(i64::from(size)).min(score_docs.len() as i64).max(0) as usize;
-    let mut hits: Vec<SearchHit> = Vec::new();
+    let mut hits: Vec<(SearchHit, Option<String>)> = Vec::new();
     for d in score_docs.iter().take(num_hits) {
         let i = d.shard_index as usize;
         let Some((f, counter)) = fetched[i].as_mut() else { continue };
@@ -621,7 +683,32 @@ pub(crate) fn search(
         *counter += 1;
         let (s, copy) = &plan.shards[i];
         let mut hit = hit.clone();
-        hit.score = d.score;
+        // a sorted search's hit keeps its fetched score (the one
+        // track_scores asked for), unless it sorts by score: then that
+        // sort value; its sort values formatted
+        if d.values.is_none() {
+            hit.score = d.score;
+        }
+        let sort_json = match &d.values {
+            Some(values) => {
+                if let Some(k) = sort_score_index {
+                    hit.score = match values.get(k) {
+                        Some(SortValue::Float(f)) => *f,
+                        Some(SortValue::Double(f)) => *f as f32,
+                        Some(SortValue::Int(v)) => *v as f32,
+                        Some(SortValue::Long(v)) => *v as f32,
+                        _ => hit.score,
+                    };
+                }
+                let formats = sort_formats.clone().unwrap_or_else(|| vec![DocValueFormat::Raw; values.len()]);
+                if formats.len() != values.len() {
+                    return Err(EsException::illegal_argument("formattedSortValues and sortValueFormats must hold the same number of items"));
+                }
+                let formatted = crate::sort::formatted_wire(values, &formats)?;
+                (!formatted.is_empty()).then(|| format!("[{}]", formatted.join(",")))
+            }
+            None => None,
+        };
         hit.shard = Some(ShardTarget {
             node_id: Some(copy.node_id(node)),
             index: s.index.clone(),
@@ -629,7 +716,7 @@ pub(crate) fn search(
             shard: s.shard as i32,
             cluster_alias: None,
         });
-        hits.push(hit);
+        hits.push((hit, sort_json));
     }
     let took = started.elapsed().as_millis() as i64;
     let failed = failures.len();
@@ -652,11 +739,11 @@ pub(crate) fn search(
     out.push_str(r#""max_score":"#);
     out.push_str(&if max_score.is_nan() { "null".to_string() } else { es_data::java_fmt::json_float(max_score) });
     out.push_str(r#","hits":["#);
-    for (i, h) in hits.iter().enumerate() {
+    for (i, (h, sort)) in hits.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        crate::ccs::hit_json(h, params, seq_no_asked, &mut out)?;
+        crate::ccs::hit_json_sorted(h, params, seq_no_asked, sort.as_deref(), &mut out)?;
     }
     out.push_str("]}}");
     Ok(Response::json(200, out))
@@ -682,6 +769,64 @@ mod tests {
         let paged = merge_top_docs(vec![vec![doc(1, 0.1, 0), doc(0, 0.9, 0)]], 1, 1);
         assert_eq!(paged.iter().map(|d| d.doc).collect::<Vec<_>>(), [1]);
         assert!(merge_top_docs(vec![Vec::new()], 0, 10).is_empty());
+    }
+
+    fn field_doc(doc: i32, shard_index: i32, n: i64) -> ScoreDoc {
+        ScoreDoc { doc, score: f32::NAN, shard_index, fields: vec![es_transport::search_phases::SortFieldValue::Long(n)] }
+    }
+
+    #[test]
+    fn field_documents_merge_by_their_values_then_shard_then_document() {
+        use es_transport::search_phases::SortMissing;
+        let desc = vec![MergeSortField { field: Some("n".into()), ty: LuceneSortType::Long, missing: SortMissing::Null, reverse: true }];
+        // a node's merged documents of shards 0 and 2, and shard 1's own
+        let lists = vec![
+            (Some(desc.clone()), vec![field_doc(7, 2, 9), field_doc(3, 0, 5), field_doc(1, 2, 5)]),
+            (Some(desc.clone()), vec![field_doc(4, 1, 5), field_doc(2, 1, 1)]),
+        ];
+        let (picked, score_index) = merge_field_docs(lists, 3, 1, 3).unwrap();
+        assert_eq!(picked.iter().map(|p| (p.shard_index, p.doc)).collect::<Vec<_>>(), [(0, 3), (1, 4), (2, 1)]);
+        assert_eq!(picked[0].values, Some(vec![SortValue::Long(5)]));
+        assert_eq!(score_index, None);
+        // sorted by score first: its index found
+        let by_score = vec![
+            MergeSortField { field: None, ty: LuceneSortType::Score, missing: SortMissing::Null, reverse: false },
+            desc[0].clone(),
+        ];
+        let doc = ScoreDoc {
+            doc: 0,
+            score: f32::NAN,
+            shard_index: 0,
+            fields: vec![es_transport::search_phases::SortFieldValue::Float(1.5), es_transport::search_phases::SortFieldValue::Long(2)],
+        };
+        let (_, score_index) = merge_field_docs(vec![(Some(by_score), vec![doc])], 1, 0, 10).unwrap();
+        assert_eq!(score_index, Some(0));
+    }
+
+    #[test]
+    fn sort_values_are_formatted_by_the_formats_the_shards_sent() {
+        let date = |format_sort_values: bool| DocValueFormat::DateTime {
+            pattern: "strict_date_optional_time".into(),
+            locale: "en-US".into(),
+            zone: "Z".into(),
+            nanos: false,
+            format_sort_values,
+        };
+        let mut ip = [0u8; 16];
+        ip[10] = 0xff;
+        ip[11] = 0xff;
+        ip[12..].copy_from_slice(&[10, 0, 0, 1]);
+        let values = vec![
+            SortValue::Long(86_400_000),
+            SortValue::Long(86_400_000),
+            SortValue::Bytes(Some(ip.to_vec())),
+            SortValue::Bytes(Some(b"fox".to_vec())),
+            SortValue::Bytes(None),
+            SortValue::Double(1.5),
+        ];
+        let formats = vec![date(true), date(false), DocValueFormat::Ip, DocValueFormat::Raw, DocValueFormat::Raw, DocValueFormat::Raw];
+        let out = crate::sort::formatted_wire(&values, &formats).unwrap();
+        assert_eq!(out, [r#""1970-01-02T00:00:00.000Z""#, "86400000", r#""10.0.0.1""#, r#""fox""#, "null", "1.5"]);
     }
 
     #[test]

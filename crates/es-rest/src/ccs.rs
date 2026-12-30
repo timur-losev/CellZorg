@@ -576,6 +576,12 @@ fn checked_size(size: i32) -> Result<i32, EsException> {
 /// RestSearchAction.parseSearchRequest's source: the body's
 /// SearchSourceBuilder, the URL parameters set on it.
 pub(crate) fn source_of(req: &RestRequest, params: &SearchParams) -> Result<SearchSource, EsException> {
+    source_of_sorted(req, params, false)
+}
+
+/// source_of, its sorts (the body's, then the URL's) written when
+/// `sorts` (the caller renders the hits' sort values)
+pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: bool) -> Result<SearchSource, EsException> {
     let mut s = SearchSource::default();
     let body: Value = if params.body.is_empty() {
         Value::Object(serde_json::Map::new())
@@ -628,6 +634,13 @@ pub(crate) fn source_of(req: &RestRequest, params: &SearchParams) -> Result<Sear
             // read into the parameters (with the URL's)
             "_source" | "fields" | "stored_fields" | "docvalue_fields" => {}
             "profile" if v == &Value::Bool(false) => {}
+            "sort" if sorts => {
+                let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
+                let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
+                for spec in crate::sort::parse_body(&node)? {
+                    s.sorts.push(crate::sort::to_wire(&spec)?);
+                }
+            }
             other => return Err(not_supported(&format!("the [{other}] of a search source"))),
         }
     }
@@ -635,8 +648,13 @@ pub(crate) fn source_of(req: &RestRequest, params: &SearchParams) -> Result<Sear
     if params.q.is_some() {
         return Err(not_supported("the [q] parameter"));
     }
-    if params.sort.is_some() {
-        return Err(not_supported("the [sort] parameter"));
+    if let Some(sort) = &params.sort {
+        if !sorts {
+            return Err(not_supported("the [sort] parameter"));
+        }
+        for spec in crate::sort::parse_url(sort) {
+            s.sorts.push(crate::sort::to_wire(&spec)?);
+        }
     }
     // RestSearchAction: -1 leaves them unset
     if let Some(from) = params.from.filter(|f| *f != -1) {
@@ -1232,6 +1250,18 @@ pub(crate) fn sized_map_order(keys: &[&str]) -> Vec<usize> {
 
 /// SearchHit.toInnerXContent
 pub(crate) fn hit_json(h: &search::SearchHit, params: &SearchParams, seq_no_asked: bool, out: &mut String) -> Result<(), EsException> {
+    hit_json_sorted(h, params, seq_no_asked, None, out)
+}
+
+/// hit_json, with the hit's sort values (their JSON array) after its
+/// fields
+pub(crate) fn hit_json_sorted(
+    h: &search::SearchHit,
+    params: &SearchParams,
+    seq_no_asked: bool,
+    sort: Option<&str>,
+    out: &mut String,
+) -> Result<(), EsException> {
     out.push('{');
     let mut first = true;
     let mut field = |out: &mut String, name: &str| {
@@ -1308,6 +1338,11 @@ pub(crate) fn hit_json(h: &search::SearchHit, params: &SearchParams, seq_no_aske
             generic_json(&Generic::List(f.ignored_values.clone()), out)?;
         }
         out.push('}');
+    }
+    if let Some(sort) = sort {
+        // SearchSortValues.toXContent: the array already rendered
+        field(out, "sort");
+        out.push_str(sort);
     }
     if !h.matched_queries.is_empty() {
         field(out, "matched_queries");
