@@ -25,20 +25,29 @@
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder}.java
 //
+// and, under server/src/main/java/org/elasticsearch/search/aggregations/pipeline/:
+//   AbstractPipelineAggregationBuilder.java (writeTo), BucketHelpers.java
+//     (GapPolicy), BucketMetricsParser.java, BucketMetricsPipelineAggregationBuilder.java,
+//     {ExtendedStatsBucket,PercentilesBucket,CumulativeSum,SerialDiff,BucketScript}PipelineAggregationBuilder.java
+//   and modules/aggregations/src/main/java/org/elasticsearch/aggregations/pipeline/
+//     {BucketSelector,BucketSort,Derivative,MovFn}PipelineAggregationBuilder.java
+//   server/src/main/java/org/elasticsearch/script/Script.java (writeTo)
+//
 // The aggregations of a search source as the coordinating node's
 // SearchSourceBuilder carries them to the shards: the request's
 // aggregations object turned into the builders the transport protocol
 // writes (es-transport aggregations.rs), with each builder's defaults. The
 // request is validated by this node's own parser first (aggs.rs); this
-// reads what it accepted. The aggregation types not built here, pipeline
-// aggregations and scripts are refused as not supported.
+// reads what it accepted. The aggregation types not built here and the
+// aggregations' value scripts are refused as not supported.
 
 use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
-    IncludeExclude, IntervalType, LongBounds, MetricType, RangeBuilder, TermsBuilder, ValuesSource, WireRange,
+    IncludeExclude, IntervalType, LongBounds, MetricType, PipelineBuilder, RangeBuilder, TermsBuilder, ValuesSource, WireRange,
 };
+use es_codec::stream::StreamOut;
 use serde_json::Value;
 
 fn not_supported(what: &str) -> EsException {
@@ -59,13 +68,17 @@ pub(crate) fn tree_of(aggs: &Value) -> Result<AggregationTree, EsException> {
                 "aggs" | "aggregations" => subs = tree_of(value)?,
                 // parser.map(): a HashMap
                 "meta" => metadata = generic(value),
-                ty => kind = Some(builder(name, ty, value)?),
+                ty => kind = Some((ty, value)),
             }
         }
-        let Some(kind) = kind else { return Err(EsException::illegal_argument(format!("Missing definition for aggregation [{name}]"))) };
-        if !subs.pipelines.is_empty() {
-            return Err(not_supported("a pipeline aggregation"));
+        let Some((ty, value)) = kind else { return Err(EsException::illegal_argument(format!("Missing definition for aggregation [{name}]"))) };
+        // a pipeline aggregation: its builder beside the level's
+        // aggregations (it runs in the final reduce, this node's)
+        if let Some(p) = pipeline(name, ty, value, &metadata)? {
+            tree.pipelines.push(p);
+            continue;
         }
+        let kind = builder(name, ty, value)?;
         tree.aggs.push(AggregationBuilder { name: name.clone(), subs, metadata, kind });
     }
     Ok(tree)
@@ -251,6 +264,189 @@ fn bucket_order(v: &Value) -> Result<BucketOrder, EsException> {
             BucketOrder::Compound(orders)
         }
     })
+}
+
+/// GapPolicy.parse, as its id byte (INSERT_ZEROS 0, SKIP 1, KEEP_VALUES 2);
+/// SKIP when not given
+fn gap_policy(body: &serde_json::Map<String, Value>) -> Result<u8, EsException> {
+    Ok(match body.get("gap_policy").map(|v| text(v).to_lowercase()) {
+        None => 1,
+        Some(p) => match p.as_str() {
+            "insert_zeros" => 0,
+            "skip" => 1,
+            "keep_values" => 2,
+            other => return Err(EsException::illegal_argument(format!("Invalid gap policy: [{other}]"))),
+        },
+    })
+}
+
+/// A buckets_path given as a string or an array of strings
+fn paths(v: Option<&Value>) -> Vec<String> {
+    match v {
+        Some(Value::Array(items)) => items.iter().map(text).collect(),
+        Some(other) => vec![text(other)],
+        None => Vec::new(),
+    }
+}
+
+/// The buckets path map of bucket_script and bucket_selector: a string as
+/// `_value`, an array's paths as `_value0`, `_value1`..., an object's as
+/// given; written in the iteration order of the HashMap holding them, the
+/// builder's own paths its values in key order (TreeMap)
+fn paths_map(v: Option<&Value>) -> (Vec<(String, String)>, Vec<String>) {
+    let entries: Vec<(String, String)> = match v {
+        Some(Value::Array(items)) => items.iter().enumerate().map(|(i, p)| (format!("_value{i}"), text(p))).collect(),
+        Some(Value::Object(m)) => m.iter().map(|(k, p)| (k.clone(), text(p))).collect(),
+        Some(other) => vec![("_value".to_string(), text(other))],
+        None => Vec::new(),
+    };
+    let hashes: Vec<i32> = entries.iter().map(|(k, _)| core_codec_lucene::java_hash::string_hash_code(k)).collect();
+    let ordered: Vec<(String, String)> =
+        core_codec_lucene::java_hash::hash_code_order(&hashes).into_iter().map(|i| entries[i].clone()).collect();
+    let mut by_key = entries;
+    by_key.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    (ordered, by_key.into_iter().map(|(_, p)| p).collect())
+}
+
+/// A script as Script.writeTo writes it: its type, language, source or
+/// id, then the options and params in key order
+fn wire_script(v: &Value) -> Result<es_transport::update::Script, EsException> {
+    let s = crate::script::parse_script_json(v)?;
+    let sorted = |mut entries: Vec<(String, Generic)>| {
+        entries.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+        Generic::Map { linked: false, entries: entries.into_iter().map(|(k, v)| (Generic::String(k), v)).collect() }
+    };
+    Ok(es_transport::update::Script {
+        script_type: if s.script_type == crate::script::ScriptType::Stored { 1 } else { 0 },
+        lang: s.lang.clone(),
+        id_or_code: s.id_or_code.clone(),
+        options: match &s.options {
+            Some(o) => sorted(o.iter().map(|(k, v)| (k.clone(), Generic::String(v.clone()))).collect()),
+            None => Generic::Null,
+        },
+        params: sorted(s.params.iter().map(|(k, v)| (k.clone(), generic(v))).collect()),
+    })
+}
+
+/// The pipeline aggregation builders (none for another type): the bucket
+/// metrics (BucketMetricsParser: the first buckets path, format, gap
+/// policy), cumulative_sum, derivative, serial_diff, bucket_script,
+/// bucket_selector, bucket_sort and moving_fn, each with its writeTo
+fn pipeline(name: &str, ty: &str, value: &Value, metadata: &Generic) -> Result<Option<PipelineBuilder>, EsException> {
+    let empty = serde_json::Map::new();
+    let body = match value {
+        Value::Object(m) => m,
+        _ => &empty,
+    };
+    let format = body.get("format").map(text);
+    let first_path = || paths(body.get("buckets_path")).into_iter().take(1).collect::<Vec<_>>();
+    let gap = gap_policy(body)?;
+    let built = match ty {
+        "avg_bucket" | "max_bucket" | "min_bucket" | "sum_bucket" | "stats_bucket" => PipelineBuilder::new(ty, name, first_path(), metadata, |out| {
+            out.write_optional_string(format.as_deref());
+            out.write_byte(gap);
+        }),
+        "extended_stats_bucket" => {
+            let sigma = body.get("sigma").and_then(Value::as_f64).unwrap_or(2.0);
+            PipelineBuilder::new(ty, name, first_path(), metadata, |out| {
+                out.write_optional_string(format.as_deref());
+                out.write_byte(gap);
+                out.write_double(sigma);
+            })
+        }
+        "percentiles_bucket" => {
+            let percents: Vec<f64> = match body.get("percents") {
+                Some(Value::Array(items)) => items.iter().filter_map(Value::as_f64).collect(),
+                _ => vec![1.0, 5.0, 25.0, 50.0, 75.0, 95.0, 99.0],
+            };
+            let keyed = body.get("keyed").map(boolean).unwrap_or(true);
+            PipelineBuilder::new(ty, name, first_path(), metadata, |out| {
+                out.write_optional_string(format.as_deref());
+                out.write_byte(gap);
+                out.write_vint(percents.len() as i32);
+                percents.iter().for_each(|p| out.write_double(*p));
+                out.write_bool(keyed);
+            })
+        }
+        "cumulative_sum" => PipelineBuilder::new(ty, name, paths(body.get("buckets_path")), metadata, |out| {
+            out.write_optional_string(format.as_deref());
+        }),
+        "derivative" => {
+            let unit = body.get("unit").map(text);
+            PipelineBuilder::new(ty, name, paths(body.get("buckets_path")), metadata, |out| {
+                out.write_optional_string(format.as_deref());
+                out.write_bool(true);
+                out.write_byte(gap);
+                out.write_optional_string(unit.as_deref());
+            })
+        }
+        "serial_diff" => {
+            let lag = body.get("lag").map(|v| int(v, "lag")).transpose()?.unwrap_or(1) as i32;
+            PipelineBuilder::new(ty, name, paths(body.get("buckets_path")), metadata, |out| {
+                out.write_optional_string(format.as_deref());
+                out.write_byte(gap);
+                out.write_vint(lag);
+            })
+        }
+        "bucket_script" | "bucket_selector" => {
+            let (map, by_key) = paths_map(body.get("buckets_path"));
+            let script = wire_script(body.get("script").unwrap_or(&Value::Null))?;
+            PipelineBuilder::new(ty, name, by_key, metadata, |out: &mut StreamOut| {
+                out.write_vint(map.len() as i32);
+                for (k, p) in &map {
+                    out.write_string(k);
+                    out.write_string(p);
+                }
+                script.write(out);
+                if ty == "bucket_script" {
+                    out.write_optional_string(format.as_deref());
+                }
+                out.write_byte(gap);
+            })
+        }
+        "bucket_sort" => {
+            let sorts = match body.get("sort") {
+                Some(v) => {
+                    let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
+                    let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
+                    crate::sort::parse_body(&node)?.iter().map(crate::sort::to_wire).collect::<Result<Vec<_>, _>>()?
+                }
+                None => Vec::new(),
+            };
+            let fields: Vec<String> = sorts
+                .iter()
+                .map(|s| match s {
+                    es_transport::search::SortBuilder::Field { field, .. } => field.clone(),
+                    es_transport::search::SortBuilder::Score { .. } => "_score".to_string(),
+                })
+                .collect();
+            let from = body.get("from").map(|v| int(v, "from")).transpose()?.unwrap_or(0) as i32;
+            let size = body.get("size").map(|v| int(v, "size")).transpose()?.map(|s| s as i32);
+            PipelineBuilder::new(ty, name, fields, metadata, |out| {
+                out.write_vint(sorts.len() as i32);
+                sorts.iter().for_each(|s| s.write_unnamed(out));
+                out.write_vint(from);
+                out.write_optional_vint(size);
+                out.write_byte(gap);
+            })
+        }
+        "moving_fn" => {
+            let path = body.get("buckets_path").map(text).unwrap_or_default();
+            let script = wire_script(body.get("script").unwrap_or(&Value::Null))?;
+            let window = body.get("window").map(|v| int(v, "window")).transpose()?.unwrap_or(0) as i32;
+            let shift = body.get("shift").map(|v| int(v, "shift")).transpose()?.unwrap_or(0) as i32;
+            PipelineBuilder::new(ty, name, vec![path.clone()], metadata, |out| {
+                out.write_string(&path);
+                script.write(out);
+                out.write_optional_string(format.as_deref());
+                out.write_byte(gap);
+                out.write_int(window);
+                out.write_int(shift);
+            })
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(built))
 }
 
 /// HistogramAggregationBuilder.PARSER over its defaults: ordered by key
@@ -533,5 +729,27 @@ mod tests {
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
         assert!(tree_of(&serde_json::json!({"h": {"geo_bounds": {"field": "p"}}})).is_err());
+    }
+
+    #[test]
+    fn pipelines_write_their_paths_and_defaults_beside_the_aggregations() {
+        let tree = tree_of(&serde_json::json!({
+            "h": {"histogram": {"field": "n", "interval": 5}, "aggs": {
+                "bs": {"bucket_script": {"buckets_path": {"zz": "pz", "a": "pa"}, "script": "1"}},
+                "sd": {"serial_diff": {"buckets_path": "_count", "lag": 3}}
+            }},
+            "mx": {"max_bucket": {"buckets_path": ["h>_count", "ignored"]}}
+        }))
+        .unwrap();
+        assert_eq!(tree.pipelines.iter().map(|p| (p.ty.as_str(), p.buckets_paths.clone())).collect::<Vec<_>>(), [("max_bucket", vec!["h>_count".to_string()])]);
+        // no format, the SKIP gap policy
+        assert!(tree.pipelines[0].body.ends_with(&[0, 1]));
+        let subs = &tree.aggs[0].subs;
+        assert_eq!(subs.pipelines[0].buckets_paths, ["pa", "pz"]);
+        // the paths map in a Java HashMap's order: "zz" hashes to bucket 0
+        let map = [2, 2, b'z', b'z', 2, b'p', b'z', 1, b'a', 2, b'p', b'a'];
+        assert!(subs.pipelines[0].body.windows(map.len()).any(|w| w == map));
+        assert!(subs.pipelines[1].body.ends_with(&[0, 1, 3]));
+        assert!(tree_of(&serde_json::json!({"g": {"derivative": {"buckets_path": "x", "gap_policy": "nope"}}})).is_err());
     }
 }
