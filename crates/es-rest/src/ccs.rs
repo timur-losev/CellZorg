@@ -687,6 +687,7 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
             "profile" if v == &Value::Bool(false) => {}
             "aggs" | "aggregations" if sorts => s.aggregations = Some(crate::agg_builders::tree_of(v)?),
             "highlight" if sorts => s.highlight = Some(highlight_of(v)?),
+            "collapse" if sorts => s.collapse = Some(collapse_of(v)?),
             // SearchSourceBuilder.parseXContent: one rescorer, or an array
             "rescore" if sorts => {
                 let items = match v {
@@ -761,6 +762,23 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
         s.fetch_fields = Some(f.iter().map(field_and_format).collect());
     }
     Ok(s)
+}
+
+/// CollapseBuilder.fromXContent: the field and the group searches'
+/// concurrency (0, the default); the inner hits each group fetches
+/// (ExpandSearchPhase) are refused
+fn collapse_of(v: &Value) -> Result<search::Collapse, EsException> {
+    let Value::Object(members) = v else { return Err(parse_failure("collapse", v)) };
+    let mut c = search::Collapse { field: String::new(), max_concurrent_group_requests: 0, inner_hits: Vec::new() };
+    for (k, v) in members {
+        match k.as_str() {
+            "field" => c.field = text_of(v, k)?,
+            "max_concurrent_group_searches" => c.max_concurrent_group_requests = int_of(v, k)?,
+            "inner_hits" => return Err(not_supported("the inner hits of a collapse")),
+            other => return Err(not_supported(&format!("the [{other}] of a collapse"))),
+        }
+    }
+    Ok(c)
 }
 
 /// RescorerBuilder.parseFromXContent: the window size and the one

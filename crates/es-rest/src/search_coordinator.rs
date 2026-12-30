@@ -20,6 +20,8 @@
 //     query fetches its hits at once; sendExecuteFetch, sendFreeContext)
 // server/src/main/java/org/elasticsearch/search/SearchSortValues.java
 //   (each sort value formatted by its format)
+// server/src/main/java/org/elasticsearch/lucene/grouping/TopFieldGroups.java
+//   (merge: each group's first document in sort order)
 // and lucene/core/src/java/org/apache/lucene/search/TopDocs.java (merge:
 // by score or by the sort fields, ties by shard index, then document).
 //
@@ -48,8 +50,9 @@
 // read back into this node's shard results and reduced as its own are);
 // with highlighting and explanations, the hits rendering them as
 // SearchHit.toInnerXContent does; with rescorers, which the shards run;
-// a source asking for more (composite sources' scripts, a collapse,
-// suggestions), an index boost,
+// with a collapse, its groups' top documents merged as TopFieldGroups.
+// merge merges them; a source asking for more (composite sources'
+// scripts, a collapse's inner hits, suggestions), an index boost,
 // or an alias filter is refused as not supported.
 
 use std::sync::Arc;
@@ -66,7 +69,7 @@ use es_transport::search_coordination::{
 };
 use es_transport::search_phases::{
     AliasFilter, ContextId, DocValueFormat, FetchRequest, LuceneSortType, MergeSortField, NodeQueryRequest, OriginalIndices, ScoreDoc,
-    ShardQueryResult, ShardSearchRequest, ShardToQuery, TopDocs, TopDocsStats, FETCH_ID_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME, NODE_QUERY_ACTION_NAME, QUERY_ACTION_NAME,
+    ShardQueryResult, ShardSearchRequest, ShardToQuery, SortFieldValue, TopDocs, TopDocsStats, FETCH_ID_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME, NODE_QUERY_ACTION_NAME, QUERY_ACTION_NAME,
 };
 use es_transport::version::TransportVersion;
 
@@ -427,24 +430,52 @@ struct Picked {
 /// SortFieldValidation rewrites first), ties broken by shard index then
 /// document: the page's documents and the index of the score's sort
 /// field, if it sorts by score
-fn merge_field_docs(
-    lists: Vec<(Option<Vec<MergeSortField>>, Vec<ScoreDoc>)>,
-    num_shards: usize,
-    from: i32,
-    size: i32,
-) -> Result<(Vec<Picked>, Option<usize>), EsException> {
+fn merge_field_docs(lists: Vec<FieldDocs>, num_shards: usize, from: i32, size: i32) -> Result<(Vec<Picked>, Option<usize>), EsException> {
     let mut fields: Vec<Vec<MergeSortField>> = vec![Vec::new(); num_shards];
     let mut hits: Vec<Vec<SortedHit>> = (0..num_shards).map(|_| Vec::new()).collect();
-    for (list_fields, docs) in lists {
+    // a collapse's group value of each shard's document
+    let mut groups: std::collections::HashMap<(usize, i32), SortFieldValue> = std::collections::HashMap::new();
+    let collapsed = lists.iter().any(|(_, _, g)| g.is_some());
+    for (list_fields, docs, list_groups) in lists {
         let list_fields = list_fields.unwrap_or_default();
-        for d in docs {
+        if collapsed && list_groups.as_ref().is_none_or(|g| g.len() != docs.len()) {
+            return Err(EsException::internal(format!("collapsed top documents of {} documents and other group values", docs.len())));
+        }
+        for (at, d) in docs.into_iter().enumerate() {
             let shard = usize::try_from(d.shard_index).ok().filter(|&s| s < num_shards).ok_or_else(|| EsException::internal(format!("a document of the unknown shard index [{}]", d.shard_index)))?;
             fields[shard] = list_fields.clone();
             let values = d.fields.iter().map(SortValue::from_wire).collect::<Result<Vec<_>, _>>()?;
+            if let Some(g) = &list_groups {
+                groups.insert((shard, d.doc), g[at].clone());
+            }
             hits[shard].push(SortedHit { doc: d.doc, score: d.score, values });
         }
     }
-    let (merged_fields, merged) = crate::sort::merge_wire(&fields, hits, from.max(0) as usize, size.max(0) as usize)?;
+    let merged_window = |hits: Vec<Vec<SortedHit>>| -> Result<_, EsException> {
+        if !collapsed {
+            return crate::sort::merge_wire(&fields, hits, from.max(0) as usize, size.max(0) as usize);
+        }
+        // TopFieldGroups.merge: the documents in sort order, each group's
+        // first one kept, then the page of them
+        let all = hits.iter().map(Vec::len).sum();
+        let (merged_fields, merged) = crate::sort::merge_wire(&fields, hits, 0, all)?;
+        let mut seen: Vec<&SortFieldValue> = Vec::new();
+        let mut unique = Vec::new();
+        for (s, h) in merged {
+            let group = &groups[&(s, h.doc)];
+            if !seen.contains(&group) {
+                seen.push(group);
+                unique.push((s, h));
+            }
+        }
+        Ok((merged_fields, unique.into_iter().skip(from.max(0) as usize).take(size.max(0) as usize).collect()))
+    };
+    let (merged_fields, merged) = merged_window(hits)?;
+    // sortDocs: a collapse by relevance alone is not sorted by field (its
+    // hits keep their scores and show no sort values)
+    if collapsed && merged_fields.len() == 1 && merged_fields[0].ty == LuceneSortType::Score {
+        return Ok((merged.into_iter().map(|(s, h)| Picked { shard_index: s as i32, doc: h.doc, score: h.score, values: None }).collect(), None));
+    }
     // getHits: the last sort field of the score's type
     let score_index = merged_fields.iter().rposition(|f| f.ty == LuceneSortType::Score);
     Ok((
@@ -452,6 +483,10 @@ fn merge_field_docs(
         score_index,
     ))
 }
+
+/// A list of top documents: its merged sort fields (a sorted search's),
+/// its documents with their shard indices, and a collapse's group values
+type FieldDocs = (Option<Vec<MergeSortField>>, Vec<ScoreDoc>, Option<Vec<SortFieldValue>>);
 
 fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
@@ -615,14 +650,12 @@ pub(crate) fn search(
     let mut stats = Stats::new(track_total_hits_up_to);
     // each list's merged sort fields (a sorted search's) and documents,
     // their shard indices set
-    let mut lists: Vec<(Option<Vec<MergeSortField>>, Vec<ScoreDoc>)> = Vec::new();
+    // (and a collapse's group values, one per document)
+    let mut lists: Vec<FieldDocs> = Vec::new();
     for (top_docs, s) in &batched {
         stats.add_stats(s);
         if let Some(t) = top_docs {
-            if t.collapse.is_some() {
-                return Err(not_supported("a collapse"));
-            }
-            lists.push((t.sort_fields.clone(), t.score_docs.clone()));
+            lists.push((t.sort_fields.clone(), t.score_docs.clone(), t.collapse.as_ref().map(|(_, g)| g.clone())));
         }
     }
     let (mut from, mut size) = (DEFAULT_FROM, 0);
@@ -643,11 +676,9 @@ pub(crate) fn search(
         if !r.reduced {
             stats.add_result(r);
             if let Some(t) = &r.top_docs {
-                if t.collapse.is_some() {
-                    return Err(not_supported("a collapse"));
-                }
                 let fields = r.sort.as_ref().map(|(_, f)| f.clone());
-                lists.push((fields, t.score_docs.iter().map(|d| ScoreDoc { shard_index: i as i32, ..d.clone() }).collect()));
+                let docs = t.score_docs.iter().map(|d| ScoreDoc { shard_index: i as i32, ..d.clone() }).collect();
+                lists.push((fields, docs, t.collapse.as_ref().map(|(_, g)| g.clone())));
             }
         }
     }
@@ -660,11 +691,11 @@ pub(crate) fn search(
     }
     // mergeTopDocs: the first list with documents decides whether they
     // merge by their sort fields
-    let sorted = lists.iter().find(|(_, d)| !d.is_empty()).is_some_and(|(f, _)| f.is_some());
+    let sorted = lists.iter().find(|(_, d, _)| !d.is_empty()).is_some_and(|(f, _, _)| f.is_some());
     let (score_docs, sort_score_index): (Vec<Picked>, Option<usize>) = if sorted {
         merge_field_docs(lists, num_shards, from, size)?
     } else {
-        let docs = merge_top_docs(lists.into_iter().map(|(_, d)| d).collect(), from, size);
+        let docs = merge_top_docs(lists.into_iter().map(|(_, d, _)| d).collect(), from, size);
         (docs.into_iter().map(|d| Picked { shard_index: d.shard_index, doc: d.doc, score: d.score, values: None }).collect(), None)
     };
     // FetchSearchPhase: a one-shard search fetched with its query; else the
@@ -848,8 +879,8 @@ mod tests {
         let desc = vec![MergeSortField { field: Some("n".into()), ty: LuceneSortType::Long, missing: SortMissing::Null, reverse: true }];
         // a node's merged documents of shards 0 and 2, and shard 1's own
         let lists = vec![
-            (Some(desc.clone()), vec![field_doc(7, 2, 9), field_doc(3, 0, 5), field_doc(1, 2, 5)]),
-            (Some(desc.clone()), vec![field_doc(4, 1, 5), field_doc(2, 1, 1)]),
+            (Some(desc.clone()), vec![field_doc(7, 2, 9), field_doc(3, 0, 5), field_doc(1, 2, 5)], None),
+            (Some(desc.clone()), vec![field_doc(4, 1, 5), field_doc(2, 1, 1)], None),
         ];
         let (picked, score_index) = merge_field_docs(lists, 3, 1, 3).unwrap();
         assert_eq!(picked.iter().map(|p| (p.shard_index, p.doc)).collect::<Vec<_>>(), [(0, 3), (1, 4), (2, 1)]);
@@ -866,8 +897,28 @@ mod tests {
             shard_index: 0,
             fields: vec![es_transport::search_phases::SortFieldValue::Float(1.5), es_transport::search_phases::SortFieldValue::Long(2)],
         };
-        let (_, score_index) = merge_field_docs(vec![(Some(by_score), vec![doc])], 1, 0, 10).unwrap();
+        let (_, score_index) = merge_field_docs(vec![(Some(by_score), vec![doc], None)], 1, 0, 10).unwrap();
         assert_eq!(score_index, Some(0));
+    }
+
+    #[test]
+    fn collapsed_documents_merge_keeping_each_groups_first_then_the_page() {
+        use es_transport::search_phases::SortMissing;
+        let desc = vec![MergeSortField { field: Some("n".into()), ty: LuceneSortType::Long, missing: SortMissing::Null, reverse: true }];
+        let g = |s: &str| SortFieldValue::BytesRef(s.as_bytes().to_vec());
+        // groups a, b, a, c, b, null in sort order (shard 0's docs, shard 1's)
+        let lists = vec![
+            (Some(desc.clone()), vec![field_doc(1, 0, 9), field_doc(2, 0, 7), field_doc(3, 0, 4)], Some(vec![g("a"), g("a"), g("b")])),
+            (Some(desc.clone()), vec![field_doc(5, 1, 8), field_doc(6, 1, 6), field_doc(7, 1, 1)], Some(vec![g("b"), g("c"), SortFieldValue::Null])),
+        ];
+        let (picked, _) = merge_field_docs(lists.clone(), 2, 0, 10).unwrap();
+        assert_eq!(picked.iter().map(|p| (p.shard_index, p.doc)).collect::<Vec<_>>(), [(0, 1), (1, 5), (1, 6), (1, 7)]);
+        // from and size count groups
+        let (picked, _) = merge_field_docs(lists.clone(), 2, 1, 2).unwrap();
+        assert_eq!(picked.iter().map(|p| (p.shard_index, p.doc)).collect::<Vec<_>>(), [(1, 5), (1, 6)]);
+        let mut short = lists;
+        short[1].2 = Some(vec![g("b")]);
+        assert!(merge_field_docs(short, 2, 0, 10).is_err());
     }
 
     #[test]
