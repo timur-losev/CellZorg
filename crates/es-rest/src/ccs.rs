@@ -846,6 +846,16 @@ fn exception_of(full: &FullException, own: bool) -> EsException {
             out.parse_location = Some((line as usize, column.max(0) as usize));
         }
     }
+    // ScriptException.metadataToXContent: its fields after the reason
+    if let Some(s) = &e.script {
+        let json = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+        let stack: Vec<String> = s.stack.iter().map(|f| json(f)).collect();
+        let mut own = format!("\"script_stack\":[{}],\"script\":{},\"lang\":{}", stack.join(","), json(&s.script), json(&s.lang));
+        if let Some((offset, start, end)) = s.position {
+            own.push_str(&format!(",\"position\":{{\"offset\":{offset},\"start\":{start},\"end\":{end}}}"));
+        }
+        out.own_xcontent = Some(own);
+    }
     out.caused_by = e.cause.as_deref().map(|c| Box::new(exception_of(c, own)));
     out.suppressed = e.suppressed.iter().map(|x| exception_of(x, own)).collect();
     if e.class == "SearchPhaseExecutionException" || e.class == "ReduceSearchPhaseException" {
@@ -921,6 +931,7 @@ fn plain(class: &str, message: &str) -> FullException {
         phase: None,
         shard_failures: Vec::new(),
         shard_target: None,
+        script: None,
     }
 }
 

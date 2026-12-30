@@ -39,8 +39,8 @@
 // adjacency_matrix, sampler, diversified_sampler, significant_terms,
 // significant_text, rare_terms, auto_date_histogram,
 // variable_width_histogram, matrix_stats, random_sampler (this node's
-// reduce taking the seeds of the builders sent), time_series, children
-// and parent, and the pipeline aggregations of
+// reduce taking the seeds of the builders sent), time_series, children,
+// parent and scripted_metric, and the pipeline aggregations of
 // bucket metrics, cumulative_sum, derivative, serial_diff, bucket_script,
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results

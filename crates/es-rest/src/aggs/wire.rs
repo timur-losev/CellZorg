@@ -3019,6 +3019,16 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
                 .map(|x| Ok((x.key, x.doc_count.max(0) as u64, subs(x.aggs)?)))
                 .collect::<Result<Vec<_>, EsException>>()?,
         })),
+        // a shard's one combined value (a list of one null when the
+        // shard's bucket was empty)
+        InternalBody::ScriptedMetric { aggregations, .. } => {
+            let [value]: [Generic; 1] = aggregations
+                .try_into()
+                .map_err(|a: Vec<Generic>| EsException::internal(format!("a scripted_metric shard result of {} values", a.len())))?;
+            let combined = super::scripted_metric::from_generic(value)
+                .map_err(|t| not_supported(&format!("a scripted_metric value of type {t} from another node")))?;
+            ShardAgg::ScriptedMetric(Box::new(combined))
+        }
         InternalBody::MatrixStats { stats, .. } => {
             ShardAgg::MatrixStats(stats.map(|s| Box::new(super::matrix_stats::RunningStats::from_wire(&s))))
         }

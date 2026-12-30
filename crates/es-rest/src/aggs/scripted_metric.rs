@@ -392,6 +392,40 @@ pub(super) fn reread(c: &mut Combined) {
     }
 }
 
+/// A shard's combined value as another node wrote it, as
+/// StreamInput.readGenericValue gives it back (the maps and sets rebuilt
+/// as `reread` does); a type a script's state here cannot hold is named
+pub(super) fn from_generic(g: es_codec::stream::Generic) -> Result<Combined, String> {
+    use es_codec::stream::Generic;
+    let all = |items: Vec<Generic>| items.into_iter().map(from_generic).collect::<Result<Vec<_>, String>>();
+    let mut c = match g {
+        Generic::Null => Combined::Null,
+        Generic::Bool(b) => Combined::Bool(b),
+        Generic::Byte(b) => Combined::Byte(b),
+        Generic::Short(s) => Combined::Short(s),
+        Generic::Int(i) => Combined::Int(i),
+        Generic::Long(l) => Combined::Long(l),
+        Generic::Float(f) => Combined::Float(f),
+        Generic::Double(d) => Combined::Double(d),
+        Generic::String(s) => Combined::Str(s.into()),
+        Generic::List(items) => Combined::List(all(items)?),
+        Generic::Map { linked, entries } => {
+            let entries = entries.into_iter().map(|(k, v)| Ok((from_generic(k)?, from_generic(v)?))).collect::<Result<Vec<_>, String>>()?;
+            // a HashMap's table is set below, as the reader sizes it
+            Combined::Map(entries, (!linked).then_some(0))
+        }
+        Generic::Set { values, .. } => Combined::KeySet(all(values)?.into_iter().map(|k| (k, Combined::Null)).collect(), Some(0)),
+        Generic::ByteArray(v) => Combined::Array(Prim::Byte, v.into_iter().map(|b| Combined::Byte(b as i8)).collect()),
+        Generic::IntArray(v) => Combined::Array(Prim::Int, v.into_iter().map(Combined::Int).collect()),
+        Generic::LongArray(v) => Combined::Array(Prim::Long, v.into_iter().map(Combined::Long).collect()),
+        Generic::FloatArray(v) => Combined::Array(Prim::Float, v.into_iter().map(Combined::Float).collect()),
+        Generic::DoubleArray(v) => Combined::Array(Prim::Double, v.into_iter().map(Combined::Double).collect()),
+        other => return Err(format!("{other:?}")),
+    };
+    reread(&mut c);
+    Ok(c)
+}
+
 /// The value as StreamOutput.writeGenericValue writes it: a HashMap as
 /// type 10, a LinkedHashMap as 9, a map's key set as a Set that is not a
 /// LinkedHashSet (25), each primitive array as its own type
@@ -770,6 +804,27 @@ mod tests {
         assert_eq!(spec(r#"{"init_script":"x"}"#).unwrap_err().reason, "Required [map_script]");
         assert_eq!(spec(r#"{"map_script":"x","params":5}"#).unwrap_err().reason, "[scripted_metric] params doesn't support values of type: VALUE_NUMBER");
         assert_eq!(spec(r#"{"map_script":"x","junk":5}"#).unwrap_err().kind, "x_content_parse_exception");
+    }
+
+    #[test]
+    fn a_value_from_another_node_reads_back_as_the_reader_builds_it() {
+        use es_codec::stream::Generic;
+        let s = |t: &str| Generic::String(t.into());
+        // a HashMap written in another order: read back into a map sized
+        // for its two entries (a table of 4), where "a" (97 & 3 = 1) comes
+        // before "b" (98 & 3 = 2)
+        let map = Generic::Map { linked: false, entries: vec![(s("b"), Generic::Int(2)), (s("a"), Generic::Long(1))] };
+        let c = from_generic(Generic::List(vec![map, Generic::IntArray(vec![3])])).unwrap();
+        let Combined::List(items) = &c else { panic!("{c:?}") };
+        let Combined::Map(entries, table) = &items[0] else { panic!("{c:?}") };
+        assert_eq!(*table, Some(4));
+        assert!(matches!(&entries[..], [(Combined::Str(a), Combined::Long(1)), (Combined::Str(b), Combined::Int(2))] if &**a == "a" && &**b == "b"));
+        assert!(matches!(&items[1], Combined::Array(Prim::Int, v) if matches!(v[..], [Combined::Int(3)])));
+        // a LinkedHashMap keeps its order
+        let linked = Generic::Map { linked: true, entries: vec![(s("b"), Generic::Null), (s("a"), Generic::Null)] };
+        assert!(matches!(from_generic(linked).unwrap(), Combined::Map(e, None) if matches!(&e[0].0, Combined::Str(k) if &**k == "b")));
+        // a type no script state here holds
+        assert!(from_generic(Generic::Date(5)).is_err());
     }
 
     #[test]

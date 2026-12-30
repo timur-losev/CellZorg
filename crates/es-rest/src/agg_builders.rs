@@ -64,7 +64,7 @@ use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
-    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MatrixStatsBuilder, MetricType, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
+    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MatrixStatsBuilder, MetricType, ScriptedMetricBuilder, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
 };
 use es_codec::stream::StreamOut;
 use serde_json::Value;
@@ -284,7 +284,9 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         "composite" => composite(body)?,
         "ip_range" | "ip_prefix" | "geo_bounds" | "geo_centroid" | "geohash_grid" | "geotile_grid" | "geo_distance" | "adjacency_matrix"
         | "sampler" | "diversified_sampler" | "significant_terms" | "significant_text" | "rare_terms" | "auto_date_histogram"
-        | "variable_width_histogram" | "matrix_stats" | "random_sampler" | "time_series" | "children" | "parent" => parsed(name, ty, body)?,
+        | "variable_width_histogram" | "matrix_stats" | "random_sampler" | "time_series" | "children" | "parent" | "scripted_metric" => {
+            parsed(name, ty, body)?
+        }
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -491,8 +493,38 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
         AggKind::RandomSampler(r) => BuilderKind::RandomSampler { probability: r.probability, seed: r.seed, shard_seed: r.shard_seed },
         AggKind::TimeSeries(t) => BuilderKind::TimeSeries { keyed: t.keyed, size: t.size },
         AggKind::Join(j) => BuilderKind::Join { children: j.children, source: source()?, child_type: j.child_type.clone() },
+        // ScriptedMetricAggregationBuilder.PARSER: the four scripts and the
+        // params as XContentParser.map reads them
+        AggKind::ScriptedMetric(_) => {
+            let script = |field: &str| body.get(field).map(wire_script).transpose();
+            BuilderKind::ScriptedMetric(Box::new(ScriptedMetricBuilder {
+                init: script("init_script")?,
+                map: script("map_script")?,
+                combine: script("combine_script")?,
+                reduce: script("reduce_script")?,
+                params: body.get("params").map(hash_map_generic),
+            }))
+        }
         _ => return Err(not_supported(&format!("the [{ty}] aggregation"))),
     })
+}
+
+/// A value as XContentParser.map reads it: each object a HashMap (its
+/// entries in the order the map iterates them), each array an ArrayList
+fn hash_map_generic(v: &Value) -> Generic {
+    use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
+    match v {
+        Value::Object(m) => {
+            let entries: Vec<(&String, &Value)> = m.iter().collect();
+            let order = hash_code_order(&entries.iter().map(|(k, _)| string_hash_code(k)).collect::<Vec<_>>());
+            Generic::Map {
+                linked: false,
+                entries: order.into_iter().map(|i| (Generic::String(entries[i].0.clone()), hash_map_generic(entries[i].1))).collect(),
+            }
+        }
+        Value::Array(items) => Generic::List(items.iter().map(hash_map_generic).collect()),
+        other => generic(other),
+    }
 }
 
 /// ArrayValuesSourceParser's builder: the fields as a list (one field a
@@ -1188,6 +1220,26 @@ mod tests {
         assert_eq!(tree.aggs[5].kind, BuilderKind::TimeSeries { keyed: true, size: 65536 });
         assert!(matches!(&tree.aggs[6].kind, BuilderKind::Join { children: true, child_type, .. } if child_type == "answer"));
         assert!(tree_of(&serde_json::json!({"m": {"matrix_stats": {"fields": ["v"], "value_type": "long"}}})).is_err());
+    }
+
+    #[test]
+    fn a_scripted_metric_sends_its_scripts_and_its_params_as_hash_maps() {
+        let tree = tree_of(&serde_json::json!({
+            "s": {"scripted_metric": {"map_script": "state.x = 1", "reduce_script": {"source": "states", "params": {"p": 1}},
+                "params": {"a": {"x": [1, {"y": 2, "b": 3}]}, "zz": 2}}}
+        }))
+        .unwrap();
+        let BuilderKind::ScriptedMetric(m) = &tree.aggs[0].kind else { panic!("scripted_metric") };
+        assert!(m.init.is_none() && m.combine.is_none());
+        assert_eq!(m.map.as_ref().map(|s| s.id_or_code.as_str()), Some("state.x = 1"));
+        assert_eq!(m.reduce.as_ref().map(|s| s.id_or_code.as_str()), Some("states"));
+        let s = |t: &str| Generic::String(t.into());
+        let map = |entries: Vec<(Generic, Generic)>| Generic::Map { linked: false, entries };
+        // "zz" (bucket 0) before "a" (bucket 1); "b" (2) before "y" (9)
+        let inner = map(vec![(s("b"), Generic::Int(3)), (s("y"), Generic::Int(2))]);
+        let expected = map(vec![(s("zz"), Generic::Int(2)), (s("a"), map(vec![(s("x"), Generic::List(vec![Generic::Int(1), inner]))]))]);
+        assert_eq!(m.params, Some(expected));
+        assert!(tree_of(&serde_json::json!({"s": {"scripted_metric": {"map_script": {"id": 5}}}})).is_err());
     }
 
     #[test]
