@@ -21,7 +21,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 > protocol, and Elasticsearch clusters search it as a remote cluster.
 >
 > Elasticsearch YAML REST tests: 2,575 of 2,600 (99.0%) passed.
-> Code: 16 crates, about 543,000 lines of Rust.
+> Code: 16 crates, about 544,000 lines of Rust.
 
 ## Milestones
 
