@@ -19,6 +19,11 @@
 //   index/seqno/GlobalCheckpointSyncAction.java (ACTION_NAME)
 //   index/seqno/RetentionLeaseBackgroundSyncAction.java (ACTION_NAME, Request)
 //   index/seqno/RetentionLeases.java, RetentionLease.java (writeTo)
+//   action/admin/indices/flush/TransportShardFlushAction.java (NAME)
+//   action/admin/indices/flush/ShardFlushRequest.java
+//   action/admin/indices/flush/FlushRequest.java
+//   action/support/broadcast/BroadcastRequest.java (StreamInput constructor,
+//     writeTo)
 //
 // What the replication actions' requests start with, the shard info
 // their responses carry, and the shard refresh request.
@@ -28,7 +33,7 @@ use es_index::rollover::TimeValue;
 
 use crate::exception::WireException;
 use crate::get::ShardId;
-use crate::search::{read_parent_task, write_parent_task, ParentTask, WireError};
+use crate::search::{read_parent_task, write_parent_task, IndicesOptions, ParentTask, WireError};
 use crate::template_metadata::{read_time_value, write_time_value};
 use crate::version::TransportVersion;
 
@@ -211,6 +216,81 @@ impl BasicReplicationRequest {
 
     pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         self.header.write(out, version);
+        write_split_summary(self.split_shard_count_summary, out, version);
+    }
+}
+
+/// TransportShardFlushAction.NAME: FlushAction.NAME with [s]
+pub const FLUSH_SHARD_ACTION_NAME: &str = "indices:admin/flush[s]";
+
+/// FlushRequest, a BroadcastRequest: the parent task, the indices as
+/// requested (written nullable, read as an array: none reads as empty),
+/// the indices options, the timeout, then force and wait_if_ongoing
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlushRequest {
+    pub parent_task: ParentTask,
+    pub indices: Vec<String>,
+    pub indices_options: IndicesOptions,
+    pub timeout: Option<TimeValue>,
+    pub force: bool,
+    pub wait_if_ongoing: bool,
+}
+
+impl FlushRequest {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<FlushRequest> {
+        let parent_task = read_parent_task(input)?;
+        let count = input.read_vint()?;
+        let mut indices = Vec::with_capacity(count.clamp(0, 1024) as usize);
+        for _ in 0..count {
+            indices.push(input.read_string()?);
+        }
+        let indices_options = IndicesOptions::read(input, version)?;
+        let timeout = if input.read_bool()? { Some(read_time_value(input)?) } else { None };
+        let force = input.read_bool()?;
+        let wait_if_ongoing = input.read_bool()?;
+        Ok(FlushRequest { parent_task, indices, indices_options, timeout, force, wait_if_ongoing })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        write_parent_task(&self.parent_task, out);
+        out.write_vint(self.indices.len() as i32);
+        for index in &self.indices {
+            out.write_string(index);
+        }
+        self.indices_options.write(out, version);
+        match &self.timeout {
+            Some(t) => {
+                out.write_bool(true);
+                write_time_value(t, out);
+            }
+            None => out.write_bool(false),
+        }
+        out.write_bool(self.force);
+        out.write_bool(self.wait_if_ongoing);
+    }
+}
+
+/// ShardFlushRequest: the replication request of one shard, the flush
+/// request it came of, and the split shard count summary (the replica
+/// request is the same request)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShardFlushRequest {
+    pub header: ReplicationHeader,
+    pub request: FlushRequest,
+    pub split_shard_count_summary: Option<i32>,
+}
+
+impl ShardFlushRequest {
+    pub fn read_from(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ShardFlushRequest> {
+        let header = ReplicationHeader::read(input, version)?;
+        let request = FlushRequest::read(input, version)?;
+        let split_shard_count_summary = read_split_summary(input, version)?;
+        Ok(ShardFlushRequest { header, request, split_shard_count_summary })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.header.write(out, version);
+        self.request.write(out, version);
         write_split_summary(self.split_shard_count_summary, out, version);
     }
 }
@@ -468,5 +548,33 @@ mod tests {
         target.write(&mut out, |out| request.write(out, version));
         assert_eq!(out.into_bytes(), body);
         assert_eq!(ReplicaResponse::read(&[0x12, 0x12]).unwrap(), ReplicaResponse { local_checkpoint: 9, global_checkpoint: 9 });
+    }
+
+    // An Elasticsearch 9.6.0 primary replicating two flushes to a copy on
+    // another node: POST zz-rc/_flush?force=true&ignore_unavailable=true and
+    // POST zz-rc,zz-rc*/_flush.
+    #[test]
+    fn the_flush_requests_to_a_replica_read_and_write_back() {
+        let version = TransportVersion::current();
+        let body = include_bytes!("../testdata/flush_replica_force.bin");
+        let (target, request) = ReplicaTarget::read(body, |i| ShardFlushRequest::read_from(i, version)).unwrap();
+        assert_eq!(target.target_allocation_id, "bPhlqeKZT2KQ7cIbPfQ-nQ");
+        assert_eq!((request.header.index.as_str(), request.header.wait_for_active_shards), ("zz-rc", 0));
+        let flush = &request.request;
+        assert_eq!((flush.indices.as_slice(), flush.force, flush.wait_if_ongoing, flush.timeout.is_some()), (&["zz-rc".to_string()][..], true, true, false));
+        assert!(flush.indices_options.ignore_unavailable);
+        assert_eq!(request.split_shard_count_summary, Some(1));
+        let mut out = StreamOut::new();
+        target.write(&mut out, |out| request.write(out, version));
+        assert_eq!(out.into_bytes(), body);
+
+        let body = include_bytes!("../testdata/flush_replica_plain.bin");
+        let (target, request) = ReplicaTarget::read(body, |i| ShardFlushRequest::read_from(i, version)).unwrap();
+        let flush = &request.request;
+        assert_eq!(flush.indices, ["zz-rc", "zz-rc*"]);
+        assert_eq!((flush.force, flush.wait_if_ongoing, flush.indices_options.ignore_unavailable), (false, true, false));
+        let mut out = StreamOut::new();
+        target.write(&mut out, |out| request.write(out, version));
+        assert_eq!(out.into_bytes(), body);
     }
 }

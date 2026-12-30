@@ -1584,15 +1584,19 @@ impl IndexService {
     /// The flush API on every shard (wait_if_ongoing=true).
     pub fn flush(&self, force: bool) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
-            if !self.primary_active(id) {
-                continue;
+            if self.primary_active(id) {
+                self.flush_shard(id, force)?;
             }
-            let mut shard = self.shard(id)?;
-            shard.flush(force).map_err(|e| self.engine_error(id, e))?;
-            // TransportShardFlushAction, a replication action:
-            // updateCheckPoints
-            shard.engine.update_global_checkpoint_on_primary();
         }
+        Ok(())
+    }
+
+    /// TransportShardFlushAction's primary operation on one shard
+    pub fn flush_shard(&self, id: u32, force: bool) -> Result<(), EsException> {
+        let mut shard = self.shard(id)?;
+        shard.flush(force).map_err(|e| self.engine_error(id, e))?;
+        // a replication action: updateCheckPoints
+        shard.engine.update_global_checkpoint_on_primary();
         Ok(())
     }
 

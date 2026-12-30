@@ -20,6 +20,8 @@
 //     (_shards, default indices options)
 //   server/src/main/java/org/elasticsearch/action/support/replication/TransportBroadcastReplicationAction.java
 //     (concrete indices, the replicas' failures as shard failures)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/flush/TransportFlushAction.java
+//     (the shard requests: each primary flushed, then its copies)
 //   server/src/main/java/org/elasticsearch/action/support/DefaultShardOperationFailedException.java
 //   server/src/main/java/org/elasticsearch/rest/action/RestActions.java (buildBroadcastShardsHeader)
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestForceMergeAction.java
@@ -42,6 +44,7 @@ use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::indices::CreateIndexRequest;
 use es_index::settings::{flatten_settings, parse_active_shard_count};
+use es_transport::replication::FlushRequest;
 use serde_json::Value;
 
 use crate::action::{Node, Resolved};
@@ -344,6 +347,7 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
     let targets = resolve_names_with(node, expr.as_deref(), options)?;
     let (mut total, mut successful) = (0u32, 0u32);
     let mut failures: Vec<crate::write_replication::CopyFailure> = Vec::new();
+    let mut flush_request: Option<FlushRequest> = None;
     for t in targets {
         match t {
             Resolved::Managed(svc) if !flush => {
@@ -362,10 +366,28 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
                 }
             }
             Resolved::Managed(svc) => {
-                refuse_copies_elsewhere(&svc, "flushing")?;
-                svc.flush(force)?;
-                total += svc.number_of_shards() * (1 + svc.number_of_replicas());
-                successful += svc.active_primaries();
+                // TransportShardFlushAction: each active primary flushed,
+                // then its copies on other nodes
+                let request = flush_request.get_or_insert_with(|| FlushRequest {
+                    parent_task: None,
+                    // RestFlushAction: Strings.splitStringByCommaToArray
+                    indices: split_string_by_comma(expr.as_deref().unwrap_or_default()),
+                    indices_options: options.to_wire(),
+                    timeout: None,
+                    force,
+                    wait_if_ongoing,
+                });
+                for shard in 0..svc.number_of_shards() {
+                    if !svc.primary_active(shard) {
+                        total += 1 + svc.number_of_replicas();
+                        continue;
+                    }
+                    svc.flush_shard(shard, force)?;
+                    let info = crate::write_replication::replicate_flush(node, &svc, shard, request);
+                    total += info.total;
+                    successful += info.successful;
+                    failures.extend(info.failures);
+                }
             }
             // read-only copies: nothing buffered to refresh or commit
             Resolved::Static(entry) => {

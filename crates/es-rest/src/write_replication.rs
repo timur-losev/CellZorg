@@ -22,6 +22,8 @@
 //   index/seqno/RetentionLeaseBackgroundSyncAction.java
 //   action/admin/indices/refresh/TransportShardRefreshAction.java
 //     (ShardRefreshReplicaRequest)
+//   action/admin/indices/flush/TransportFlushAction.java (newShardRequest)
+//   action/admin/indices/flush/ShardFlushRequest.java (ActiveShardCount.NONE)
 //   cluster/routing/ShardRouting.java (shortSummary)
 //   cluster/routing/UnassignedInfo.java (shortSummary)
 //   cluster/routing/SplitShardCountSummary.java (forIndexing)
@@ -63,8 +65,8 @@ use es_transport::bulk::{
 };
 use es_transport::get::WireVersionType;
 use es_transport::replication::{
-    ReplicationHeader, RetentionLeaseSyncRequest, WireRefreshPolicy, GLOBAL_CHECKPOINT_SYNC_ACTION_NAME,
-    REFRESH_SHARD_ACTION_NAME, RETENTION_LEASE_BACKGROUND_SYNC_ACTION_NAME,
+    FlushRequest, ReplicationHeader, RetentionLeaseSyncRequest, ShardFlushRequest, WireRefreshPolicy, FLUSH_SHARD_ACTION_NAME,
+    GLOBAL_CHECKPOINT_SYNC_ACTION_NAME, REFRESH_SHARD_ACTION_NAME, RETENTION_LEASE_BACKGROUND_SYNC_ACTION_NAME,
 };
 use es_transport::update::UpdateRequest as WireUpdateRequest;
 
@@ -383,6 +385,27 @@ pub(crate) fn replicate_refresh(node: &Node, svc: &IndexService, shard: u32) -> 
         routed_based_on_cluster_version: 0,
     };
     replicate(node, svc, shard, REFRESH_SHARD_ACTION_NAME, false, &|out, version| header.write(out, version))
+}
+
+/// TransportShardFlushAction's replication: the flush of the primary's
+/// copies on other nodes (the shard request of TransportFlushAction,
+/// which waits for no active copy; its timeout the flush request's, if
+/// it has one)
+pub(crate) fn replicate_flush(node: &Node, svc: &IndexService, shard: u32, flush: &FlushRequest) -> ShardsInfo {
+    let request = ShardFlushRequest {
+        header: ReplicationHeader {
+            parent_task: None,
+            shard_id: Some(ShardId { index: svc.name().to_string(), index_uuid: svc.uuid().to_string(), shard: shard as i32 }),
+            wait_for_active_shards: 0,
+            timeout: flush.timeout.clone().unwrap_or_else(|| TimeValue::parse("1m", "timeout").expect("a time value")),
+            index: svc.name().to_string(),
+            routed_based_on_cluster_version: 0,
+        },
+        request: flush.clone(),
+        // SplitShardCountSummary.forIndexing
+        split_shard_count_summary: Some(svc.number_of_shards() as i32),
+    };
+    replicate(node, svc, shard, FLUSH_SHARD_ACTION_NAME, false, &|out, version| request.write(out, version))
 }
 
 /// A BulkItemRequest of the replica request: the item's request as the

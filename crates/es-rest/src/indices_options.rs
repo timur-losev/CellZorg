@@ -43,6 +43,27 @@ pub struct IndicesOptions {
 }
 
 impl IndicesOptions {
+    /// The options as IndicesOptions.writeIndicesOptions writes them (no
+    /// view, dataset or cross-project resolution)
+    pub(crate) fn to_wire(self) -> es_transport::search::IndicesOptions {
+        es_transport::search::IndicesOptions {
+            ignore_unavailable: self.ignore_unavailable,
+            allow_no_indices: self.allow_no_indices,
+            match_open: self.match_open,
+            match_closed: self.match_closed,
+            include_hidden: self.include_hidden,
+            allow_alias_to_multiple_indices: self.allow_alias_to_multiple_indices,
+            allow_closed_indices: self.allow_closed_indices,
+            allow_selectors: self.allow_selectors,
+            include_failure_indices: self.include_failure_indices,
+            ignore_throttled: self.ignore_throttled,
+            ignore_aliases: self.ignore_aliases,
+            resolve_views: false,
+            resolve_datasets: false,
+            resolve_cross_project: false,
+        }
+    }
+
     /// IndicesOptions.STRICT_EXPAND_OPEN (strictExpandOpen()).
     pub const STRICT_EXPAND_OPEN: IndicesOptions = IndicesOptions {
         ignore_unavailable: false,

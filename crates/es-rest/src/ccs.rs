@@ -1436,23 +1436,7 @@ fn search_local(node: &Node, request: &SearchRequest) -> Outcome {
 }
 
 fn wire_indices_options(params: &SearchParams) -> search::IndicesOptions {
-    let o = params.indices_options.unwrap_or(crate::indices_options::IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
-    search::IndicesOptions {
-        ignore_unavailable: o.ignore_unavailable,
-        allow_no_indices: o.allow_no_indices,
-        match_open: o.match_open,
-        match_closed: o.match_closed,
-        include_hidden: o.include_hidden,
-        allow_alias_to_multiple_indices: o.allow_alias_to_multiple_indices,
-        allow_closed_indices: o.allow_closed_indices,
-        allow_selectors: o.allow_selectors,
-        include_failure_indices: o.include_failure_indices,
-        ignore_throttled: o.ignore_throttled,
-        ignore_aliases: o.ignore_aliases,
-        resolve_views: false,
-        resolve_datasets: false,
-        resolve_cross_project: false,
-    }
+    params.indices_options.unwrap_or(crate::indices_options::IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED).to_wire()
 }
 
 /// TransportSearchAction with remote indices, minimizing round trips.
