@@ -843,7 +843,7 @@ fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait: &ActiveShar
 /// created document.
 fn respond(r: &UpdateRequest, outcome: ItemOutcome, get: Option<String>) -> Response {
     let Ok((w, total)) = &outcome.result else { unreachable!("checked by write") };
-    let mut body = format!("{{{}", outcome.response_fields(w, *total));
+    let mut body = format!("{{{}", outcome.response_fields(w, total));
     if let Some(get) = get {
         body.push_str(&format!(r#","get":{get}"#));
     }

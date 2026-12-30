@@ -26,6 +26,7 @@
 use es_codec::stream::{StreamError, StreamIn, StreamOut};
 use es_index::rollover::TimeValue;
 
+use crate::exception::WireException;
 use crate::get::ShardId;
 use crate::search::{read_parent_task, write_parent_task, ParentTask, WireError};
 use crate::template_metadata::{read_time_value, write_time_value};
@@ -336,28 +337,54 @@ impl ReplicaResponse {
     }
 }
 
-/// ReplicationResponse.ShardInfo without failures: the shard copies the
-/// operation was meant for and those it succeeded on
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ReplicationResponse.ShardInfo: the shard copies the operation was
+/// meant for, those it succeeded on, and the failures of the others (read
+/// without failures only: this node reads a replication response only
+/// from a shard request it forwarded, which no replica failed)
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShardInfo {
     pub total: i32,
     pub successful: i32,
+    pub failures: Vec<ShardInfoFailure>,
+}
+
+/// ReplicationResponse.ShardInfo.Failure
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShardInfoFailure {
+    pub shard_id: ShardId,
+    pub node_id: Option<String>,
+    pub cause: WireException,
+    /// the RestStatus constant's name
+    pub status: String,
+    pub primary: bool,
 }
 
 impl ShardInfo {
+    /// No copy failed
+    pub fn new(total: i32, successful: i32) -> ShardInfo {
+        ShardInfo { total, successful, failures: Vec::new() }
+    }
+
     pub fn read(input: &mut StreamIn<'_>) -> Result<ShardInfo> {
         let total = input.read_vint()?;
         let successful = input.read_vint()?;
         if input.read_vint()? != 0 {
             return Err(WireError::NotSupported("the shard copy failures of a replication response".to_string()));
         }
-        Ok(ShardInfo { total, successful })
+        Ok(ShardInfo::new(total, successful))
     }
 
     pub fn write(&self, out: &mut StreamOut) {
         out.write_vint(self.total);
         out.write_vint(self.successful);
-        out.write_vint(0);
+        out.write_vint(self.failures.len() as i32);
+        for f in &self.failures {
+            f.shard_id.write(out);
+            out.write_optional_string(f.node_id.as_deref());
+            f.cause.write(out);
+            out.write_string(&f.status);
+            out.write_bool(f.primary);
+        }
     }
 }
 
@@ -411,10 +438,10 @@ mod tests {
     #[test]
     fn shard_info_reads_back() {
         let mut out = StreamOut::new();
-        ShardInfo { total: 2, successful: 1 }.write(&mut out);
+        ShardInfo::new(2, 1).write(&mut out);
         let bytes = out.into_bytes();
         assert_eq!(bytes, [2, 1, 0]);
-        assert_eq!(ShardInfo::read(&mut StreamIn::new(&bytes)).unwrap(), ShardInfo { total: 2, successful: 1 });
+        assert_eq!(ShardInfo::read(&mut StreamIn::new(&bytes)).unwrap(), ShardInfo::new(2, 1));
     }
 
     // An Elasticsearch 9.6.0 primary syncing its global checkpoint (10) and

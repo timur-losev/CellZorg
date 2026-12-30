@@ -115,7 +115,7 @@ fn reroute_checks(
     if !svc.primary_active(id) {
         return Ok(Some("primary shard is not active".to_string()));
     }
-    Ok(active_shard_count_failure(wait_count(header.wait_for_active_shards), 1 + svc.number_of_replicas()))
+    Ok(active_shard_count_failure(wait_count(header.wait_for_active_shards), svc, id))
 }
 
 fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
@@ -161,16 +161,23 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
         });
     }
     let ok: Vec<(&WriteItem, i64)> = items.iter().filter_map(|(_, _, _, w, t)| w.as_ref().ok().map(|w| (w, *t))).collect();
-    let short = reroute_checks(&svc, shard, &r.header, Some(BlockLevel::Write))?;
+    let mut short = reroute_checks(&svc, shard, &r.header, Some(BlockLevel::Write))?;
+    // retried until the request's timeout, as the bulk API's own check
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(r.header.timeout.millis().max(0) as u64);
+    while short.is_some() {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep(crate::documents::SHORT_COPIES_POLL.min(deadline - now));
+        short = reroute_checks(&svc, shard, &r.header, Some(BlockLevel::Write))?;
+    }
     if let Some(reason) = short {
         let wait = ActiveShardWait {
             count: wait_count(r.header.wait_for_active_shards),
             timeout_ms: r.header.timeout.millis(),
             timeout: r.header.timeout.string_rep(),
         };
-        if wait.timeout_ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(wait.timeout_ms as u64));
-        }
         let list: Vec<(usize, WriteItem, i64, String)> = items
             .iter()
             .enumerate()
@@ -181,8 +188,8 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
     // the primary operation: the memory its operations may expand to
     let written: Vec<&WriteItem> = ok.iter().map(|(w, _)| *w).collect();
     let _expansion = crate::write_pressure::track_primary_expansion(&written, svc.is_system())?;
-    let indices = node.indices.as_ref().ok_or_else(|| EsException::internal("a managed index without the indices service"))?;
-    let ShardBulk { results, parsed_ids, forced, refresh_error } = shard_bulk(indices, &svc, id, &ok, refresh);
+    let ShardBulk { results, parsed_ids, forced, refresh_error, shards } =
+        shard_bulk(node, &svc, id, &ok, refresh, r.split_shard_count_summary);
     let mut results = results.into_iter().zip(parsed_ids);
     let mut responses = Vec::with_capacity(items.len());
     for (location, op_type, requested, item, _) in items {
@@ -205,7 +212,7 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
                 Ok((r, get, w)) => Ok(DocWriteResponse {
                     // the coordinating node gives each item the shard
                     // response's shard info
-                    shard_info: ShardInfo { total: 0, successful: 0 },
+                    shard_info: ShardInfo::new(0, 0),
                     kind: match (&w.update, w.delete) {
                         (Some(_), _) => ResponseKind::Update {
                             get: wire_get(get_index(&r, svc.name(), &requested), &r.id, r.version, r.seq_no, r.primary_term, get),
@@ -235,13 +242,12 @@ fn bulk_shard(node: &Node, r: &BulkShardRequest, version: TransportVersion) -> R
             },
         });
     }
-    let shard_info = ShardInfo { total: 1 + svc.number_of_replicas() as i32, successful: 1 };
     let mut out = StreamOut::new();
-    write_bulk_shard_response(shard_info, shard, &responses, &mut out, version);
+    write_bulk_shard_response(shards.wire(), shard, &responses, &mut out, version);
     Ok(out.into_bytes())
 }
 
-fn wire_result(r: DocResult) -> u8 {
+pub(crate) fn wire_result(r: DocResult) -> u8 {
     match r {
         DocResult::Created => RESULT_CREATED,
         DocResult::Updated => RESULT_UPDATED,
@@ -344,7 +350,7 @@ fn update_shard(node: &Node, u: &WireUpdate) -> Result<Vec<u8>, EsException> {
     let wait = ActiveShardWait { count: wait_count(u.wait_for_active_shards), timeout_ms: u.timeout.millis(), timeout: u.timeout.string_rep() };
     let response = match update_on_shard(node, &r, &svc, refresh_policy(u.refresh_policy), &wait)? {
         UpdateDone::Noop { version, seq_no, primary_term, get } => DocWriteResponse {
-            shard_info: ShardInfo { total: 0, successful: 0 },
+            shard_info: ShardInfo::new(0, 0),
             id: r.id.clone(),
             version,
             seq_no,
@@ -357,7 +363,7 @@ fn update_shard(node: &Node, u: &WireUpdate) -> Result<Vec<u8>, EsException> {
         UpdateDone::Written { outcome, get } => {
             let Ok((w, total)) = &outcome.result else { unreachable!("a write that failed fails the update") };
             DocWriteResponse {
-                shard_info: ShardInfo { total: *total as i32, successful: 1 },
+                shard_info: total.wire(),
                 id: w.id.clone(),
                 version: w.version,
                 seq_no: w.seq_no,
@@ -432,7 +438,7 @@ fn refresh_shard(node: &Node, r: &BasicReplicationRequest) -> Result<Vec<u8>, Es
     }
     svc.refresh_primary(shard.shard as u32)?;
     let mut out = StreamOut::new();
-    ShardInfo { total: 1 + svc.number_of_replicas() as i32, successful: 1 }.write(&mut out);
+    crate::write_replication::replicate_refresh(node, &svc, shard.shard as u32).wire().write(&mut out);
     Ok(out.into_bytes())
 }
 

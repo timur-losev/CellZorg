@@ -571,7 +571,7 @@ impl Source<'_> {
 }
 
 /// A failed request to the target, as the transport layer reports it
-fn remote_failure(action: &str, error: es_transport::client::RequestError) -> EsException {
+pub(crate) fn remote_failure(action: &str, error: es_transport::client::RequestError) -> EsException {
     use es_transport::client::RequestError;
     match error {
         RequestError::Remote(r) => match r.full {

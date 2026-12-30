@@ -100,6 +100,7 @@ use crate::action::{Node, Resolved};
 use crate::admin::body_parse_error;
 use crate::http::Response;
 use crate::json::string;
+use crate::write_replication::ShardsInfo;
 use crate::indices_options::IndicesOptions;
 use crate::resolver::{concrete_index_names, resolve_index_routing, resolve_write_index, resolve_write_index_routing, Project};
 use crate::rest::{exception_fields, java_parse_long, number_format, parse_boolean, RestRequest};
@@ -338,7 +339,7 @@ pub struct ItemOutcome {
     /// an alias set (BulkOperation mutates the request; the index API's
     /// Location header reads it back)
     pub(crate) routing: Option<String>,
-    pub(crate) result: Result<(WriteResult, u32), EsException>,
+    pub(crate) result: Result<(WriteResult, ShardsInfo), EsException>,
     pub(crate) forced_refresh: bool,
     /// an update item's get result (UpdateResponse.getGetResult)
     pub(crate) get: Option<String>,
@@ -356,7 +357,7 @@ pub struct ItemOutcome {
 
 impl ItemOutcome {
     /// DocWriteResponse.innerToXContent
-    pub(crate) fn response_fields(&self, r: &WriteResult, total: u32) -> String {
+    pub(crate) fn response_fields(&self, r: &WriteResult, shards: &ShardsInfo) -> String {
         if self.dropped {
             return format!(
                 r#""_index":{},"_id":{},"_version":{},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
@@ -368,12 +369,13 @@ impl ItemOutcome {
             );
         }
         format!(
-            r#""_index":{},"_id":{},"_version":{},"result":"{}",{}"_shards":{{"total":{total},"successful":1,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
+            r#""_index":{},"_id":{},"_version":{},"result":"{}",{}"_shards":{},"_seq_no":{},"_primary_term":{}"#,
             string(&self.index),
             string(self.id.as_deref().unwrap_or("")),
             r.version,
             r.result.lowercase(),
             if self.forced_refresh { r#""forced_refresh":true,"# } else { "" },
+            shards.json(),
             r.seq_no,
             r.primary_term
         ) + &self
@@ -389,7 +391,7 @@ impl ItemOutcome {
         let inner = match &self.result {
             Ok((r, total)) => format!(
                 r#"{}{},"status":{}"#,
-                self.response_fields(r, *total),
+                self.response_fields(r, total),
                 self.get.as_ref().map(|g| format!(r#","get":{g}"#)).unwrap_or_default(),
                 r.result.status()
             ),
@@ -426,6 +428,11 @@ pub(crate) fn index_not_found_because(index: &str, why: &str) -> EsException {
     EsException::new("index_not_found_exception", format!("no such index [{index}] and {why}"), 404).with_index(index, "_na_")
 }
 
+/// How often a write short of active copies checks them again (the
+/// ClusterStateObserver's wait for the next cluster state, which this node
+/// publishes itself)
+pub(crate) const SHORT_COPIES_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// A write request's wait_for_active_shards and timeout
 /// (ReplicationRequest.waitForActiveShards and timeout).
 pub struct ActiveShardWait {
@@ -446,16 +453,28 @@ pub(crate) fn request_timeout(req: &RestRequest) -> Result<(i64, String), EsExce
     }
 }
 
-/// ReplicationOperation.checkActiveShardCount on a shard of `copies`
-/// copies of which only the primary is ever active here: None when
-/// enough are, else the reason.
-pub(crate) fn active_shard_count_failure(count: Option<i32>, copies: u32) -> Option<String> {
+/// ReplicationOperation.checkActiveShardCount on a shard: None when
+/// enough of its copies are active (ActiveShardCount.enoughShardsActive:
+/// the primary and the started replicas), else the reason.
+pub(crate) fn active_shard_count_failure(count: Option<i32>, svc: &IndexService, shard: u32) -> Option<String> {
+    let copies = 1 + svc.number_of_replicas();
+    let active = active_copies(svc, shard);
     let (enough, shown, needed) = match count {
         None | Some(0) => return None,
-        Some(-1) => (copies == 1, "ALL".to_string(), copies.to_string()),
-        Some(n) => (n <= 1, n.to_string(), n.to_string()),
+        Some(-1) => (active >= copies, "ALL".to_string(), copies.to_string()),
+        Some(n) => (active as i64 >= n as i64, n.to_string(), n.to_string()),
     };
-    (!enough).then(|| format!("Not enough active copies to meet shard count of [{shown}] (have 1, needed {needed})."))
+    (!enough).then(|| format!("Not enough active copies to meet shard count of [{shown}] (have {active}, needed {needed})."))
+}
+
+/// The active copies of one of this node's primaries: the primary and
+/// its started replicas on other nodes
+pub(crate) fn active_copies(svc: &IndexService, shard: u32) -> u32 {
+    let copies = svc.replica_copies();
+    let started = copies
+        .get(shard as usize)
+        .map_or(0, |c| c.iter().filter(|c| c.assigned().is_some_and(|a| a.started)).count());
+    1 + started as u32
 }
 
 /// IndexRequest.toString: a source of up to MAX_SOURCE_LENGTH_IN_TOSTRING
@@ -929,7 +948,7 @@ pub fn execute_writes_with_ingest(
                     index: item.index.clone(),
                     id: Some(id),
                     routing: item.routing.clone(),
-                    result: Ok((result, 0)),
+                    result: Ok((result, ShardsInfo { total: 0, successful: 0, failures: Vec::new() })),
                     forced_refresh: false,
                     get: None,
                     executed_pipelines: None,
@@ -1326,21 +1345,30 @@ fn write_items(
     // TransportReplicationAction.ReroutePhase (TransportWriteAction checks
     // WRITE blocks): a blocked index fails the whole shard request. Then
     // ReplicationOperation.checkActiveShardCount, retried until the
-    // request's timeout: only primaries ever become active here, so a
-    // shard request short of copies waits the timeout out (a timeout of
-    // zero or less gives up at once) and fails. The shard requests run
+    // request's timeout (a timeout of zero or less gives up at once): a
+    // shard request short of active copies waits for replicas to start,
+    // checked again every SHORT_COPIES_POLL. The shard requests run
     // concurrently in Elasticsearch: one wait covers them all.
-    let checks: Vec<(Option<EsException>, Option<String>)> = groups
-        .iter()
-        .map(|(svc, shard, _)| match index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
-            Some(e) => (Some(e), None),
-            // retryBecauseUnavailable: the primary has no active copy
-            None if !svc.primary_active(*shard) => (None, Some("primary shard is not active".to_string())),
-            None => (None, active_shard_count_failure(wait.count, 1 + svc.number_of_replicas())),
-        })
-        .collect();
-    if wait.timeout_ms > 0 && checks.iter().any(|(_, short)| short.is_some()) {
-        std::thread::sleep(std::time::Duration::from_millis(wait.timeout_ms as u64));
+    let check = || -> Vec<(Option<EsException>, Option<String>)> {
+        groups
+            .iter()
+            .map(|(svc, shard, _)| match index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
+                Some(e) => (Some(e), None),
+                // retryBecauseUnavailable: the primary has no active copy
+                None if !svc.primary_active(*shard) => (None, Some("primary shard is not active".to_string())),
+                None => (None, active_shard_count_failure(wait.count, svc, *shard)),
+            })
+            .collect()
+    };
+    let mut checks = check();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait.timeout_ms.max(0) as u64);
+    while checks.iter().any(|(_, short)| short.is_some()) {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep(SHORT_COPIES_POLL.min(deadline - now));
+        checks = check();
     }
     // BulkOperation.processFailure for a shard-level failure: a failure
     // store request is FAILED; an item that names a data stream
@@ -1456,10 +1484,8 @@ fn write_items(
             }
             continue;
         }
-        let total = 1 + svc.number_of_replicas();
-        let indices = node.indices.as_ref().expect("a managed index belongs to the indices service");
         let items: Vec<(&WriteItem, i64)> = list.iter().map(|(_, item, timestamp, _)| (item, *timestamp)).collect();
-        let ShardBulk { results, parsed_ids, forced, refresh_error } = shard_bulk(indices, &svc, shard, &items, refresh);
+        let ShardBulk { results, parsed_ids, forced, refresh_error, shards } = shard_bulk(node, &svc, shard, &items, refresh, None);
         let seq_no_disabled = svc.mapping().seq_no_disabled;
         for (((pos, item, _, requested), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
             // Engine.IndexResult's id: the request's, else the one the
@@ -1475,7 +1501,7 @@ fn write_items(
                         w.seq_no = UNASSIGNED_SEQ_NO;
                         w.primary_term = UNASSIGNED_PRIMARY_TERM;
                     }
-                    (Ok((w, total)), get)
+                    (Ok((w, shards.clone())), get)
                 }
                 (_, Err(e)) => (Err(e), None),
             };
@@ -1505,26 +1531,42 @@ fn write_items(
 
 /// What a shard request's primary stage answers: each item's result (with
 /// the GetResult an update fetched), the _id each operation's parse
-/// derived, whether the refresh it asked for was forced, and the failure
-/// of that refresh (which fails the items written).
+/// derived, whether the refresh it asked for was forced, the failure of
+/// that refresh (which fails the items written), and the copies the
+/// operation replicated to.
 pub(crate) struct ShardBulk {
     pub(crate) results: Vec<Result<(WriteResult, Option<String>), EsException>>,
     pub(crate) parsed_ids: Vec<Option<String>>,
     pub(crate) forced: bool,
     pub(crate) refresh_error: Option<EsException>,
+    pub(crate) shards: ShardsInfo,
 }
 
 /// TransportShardBulkAction's primary stage for the items of one shard
 /// request (each with the timestamp of its generated id): the items in
 /// order, an update item translated against the shard as the items before
-/// it left it, the shard's bulk statistics, then PostWriteRefresh.
+/// it left it, the shard's bulk statistics, the replication of the index
+/// and delete items to the copies on other nodes, then PostWriteRefresh.
+/// `split_summary` is the shard request's split shard count summary, when
+/// it came over the transport protocol.
 pub(crate) fn shard_bulk(
-    indices: &es_index::indices::IndicesService,
+    node: &Node,
     svc: &Arc<IndexService>,
     shard: u32,
     items: &[(&WriteItem, i64)],
     refresh: RefreshPolicy,
+    split_summary: Option<i32>,
 ) -> ShardBulk {
+    let Some(indices) = node.indices.as_deref() else {
+        let e = EsException::internal("a managed index without the indices service");
+        return ShardBulk {
+            results: items.iter().map(|_| Err(e.clone())).collect(),
+            parsed_ids: vec![None; items.len()],
+            forced: false,
+            refresh_error: None,
+            shards: ShardsInfo::primary_only(1 + svc.number_of_replicas()),
+        };
+    };
     let bulk_started = std::time::Instant::now();
     // TransportShardBulkAction: the items in order, an update item
     // translated against the shard as the items before it left it
@@ -1539,7 +1581,13 @@ pub(crate) fn shard_bulk(
         }
         if !batch.is_empty() {
             let ops: Vec<WriteOp> = batch.iter().map(|&b| write_op(items[b].0, items[b].1)).collect();
-            match indices.write_ops_with_ids(svc, shard, &ops) {
+            // replicated below (an update item is not yet: it stays
+            // refused while the shard has copies on other nodes)
+            let written = {
+                let _replicated = es_index::shard::replicated_writes();
+                indices.write_ops_with_ids(svc, shard, &ops)
+            };
+            match written {
                 Ok(r) => {
                     for (result, id) in r {
                         results.push(result.map(|w| (w, None)));
@@ -1563,6 +1611,7 @@ pub(crate) fn shard_bulk(
             *r = Err(e.clone());
         }
     }
+    let shards = crate::write_replication::replicate_bulk(node, svc, shard, items, &results, refresh, split_summary);
     // ShardBulkStats.afterBulk: BulkShardRequest.totalSizeInBytes
     // counts index sources and update items' partial documents
     let size: usize = items
@@ -1596,7 +1645,8 @@ pub(crate) fn shard_bulk(
         Ok(f) => (f, None),
         Err(e) => (false, Some(e)),
     };
-    ShardBulk { results, parsed_ids, forced, refresh_error }
+    crate::write_replication::maybe_sync_global_checkpoint(node, svc, shard);
+    ShardBulk { results, parsed_ids, forced, refresh_error, shards }
 }
 
 /// BulkOperation.doRedirectFailures: the failure stores marked
@@ -1814,7 +1864,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
         Err(e) => Err(e.clone()),
         Ok((r, total)) => {
             let status = r.result.status();
-            let mut resp = Response::json(status, format!("{{{}}}", outcome.response_fields(r, *total)));
+            let mut resp = Response::json(status, format!("{{{}}}", outcome.response_fields(r, total)));
             if status == 201 {
                 let mut location = format!(
                     "/{}/_doc/{}",
@@ -1864,7 +1914,7 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
-        Ok((r, total)) => Ok(Response::json(r.result.status(), format!("{{{}}}", outcome.response_fields(r, *total)))),
+        Ok((r, total)) => Ok(Response::json(r.result.status(), format!("{{{}}}", outcome.response_fields(r, total)))),
     }
 }
 

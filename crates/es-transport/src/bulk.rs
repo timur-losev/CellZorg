@@ -671,7 +671,7 @@ mod tests {
             id: 0,
             op_type: OP_INDEX,
             outcome: Ok(DocWriteResponse {
-                shard_info: ShardInfo { total: 1, successful: 1 },
+                shard_info: ShardInfo::new(1, 1),
                 id: "1".to_string(),
                 version: 1,
                 seq_no: 0,
@@ -682,7 +682,7 @@ mod tests {
             }),
         };
         let mut out = StreamOut::new();
-        write_bulk_shard_response(ShardInfo { total: 1, successful: 1 }, &shard(), &[ok], &mut out, TransportVersion::current());
+        write_bulk_shard_response(ShardInfo::new(1, 1), &shard(), &[ok], &mut out, TransportVersion::current());
         let bytes = out.into_bytes();
         // shard info, shard [i][u][0], one item at 0, op index, an index
         // response with its shard info, id 1, version 1, seq no 0, term 1,

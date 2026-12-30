@@ -1703,8 +1703,9 @@ impl IndexService {
     }
 
     /// One scheduler pass: the index's periodic tasks that are due, each
-    /// over every shard (the IndexService tasks iterate its shards).
-    fn tick(&self, now: Instant) {
+    /// over every shard (the IndexService tasks iterate its shards). Gives
+    /// the replication actions due on shards with copies on other nodes.
+    fn tick(&self, now: Instant) -> Vec<(u32, ReplicaSync)> {
         let mut timers = self.timers.lock().unwrap();
         let due = |t: &mut Instant, every: Duration| {
             if now >= *t {
@@ -1729,8 +1730,9 @@ impl IndexService {
         };
         let gcp_due = due(&mut timers.next_global_checkpoint_sync, GLOBAL_CHECKPOINT_SYNC_INTERVAL);
         drop(timers);
+        let mut replica_syncs = Vec::new();
         if !(refresh_due || lease_due || idle_due || trim_due || fsync_due || gcp_due) {
-            return;
+            return replica_syncs;
         }
         if self.is_closed() {
             // a NoOpEngine neither refreshes nor flushes; the lease sync
@@ -1749,12 +1751,13 @@ impl IndexService {
                     }
                 }
             }
-            return;
+            return replica_syncs;
         }
         for id in 0..self.number_of_shards() {
             let Ok(mut shard) = self.shard(id) else {
-                return;
+                return replica_syncs;
             };
+            let copies_elsewhere = shard.tracker().tracked().next().is_some();
             let report = |task: &str, e: &dyn std::fmt::Display| eprintln!("[{}][{id}] failed to execute {task}: {e}", self.name);
             if refresh_due {
                 let listeners = self.shards[id as usize].waiters.load(Ordering::SeqCst) > 0;
@@ -1765,6 +1768,9 @@ impl IndexService {
             if lease_due {
                 if let Err(e) = shard.sync_retention_leases() {
                     report("retention lease sync", &e);
+                }
+                if copies_elsewhere {
+                    replica_syncs.push((id, ReplicaSync::RetentionLeases));
                 }
             }
             if idle_due {
@@ -1784,9 +1790,17 @@ impl IndexService {
                 }
             }
             if gcp_due {
-                shard.engine.maybe_sync_global_checkpoint();
+                if copies_elsewhere {
+                    // IndexShard.maybeSyncGlobalCheckpoint("background")
+                    if shard.global_checkpoint_sync_needed() {
+                        replica_syncs.push((id, ReplicaSync::GlobalCheckpoint));
+                    }
+                } else {
+                    shard.engine.maybe_sync_global_checkpoint();
+                }
             }
         }
+        replica_syncs
     }
 
     /// Close every shard (releasing its files) and wake every waiter.
@@ -1902,7 +1916,24 @@ pub struct IndicesService {
     local_node: RwLock<crate::allocation_filters::NodeView>,
     /// what loads an index's search-time resources once its shards start
     shard_start_hook: RwLock<Option<ShardStartHook>>,
+    /// what replicates a primary's periodic syncs to its copies on other
+    /// nodes
+    replica_sync_hook: RwLock<Option<ReplicaSyncHook>>,
 }
+
+/// The periodic replication actions of a primary with copies on other
+/// nodes (IndexService's global checkpoint and retention lease tasks)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplicaSync {
+    /// GlobalCheckpointSyncAction
+    GlobalCheckpoint,
+    /// RetentionLeaseBackgroundSyncAction
+    RetentionLeases,
+}
+
+/// What runs a ReplicaSync of an index's shard (given the index and the
+/// shard), outside any shard lock
+pub type ReplicaSyncHook = Arc<dyn Fn(&Arc<IndexService>, u32, ReplicaSync) + Send + Sync>;
 
 /// IndicesService's beforeIndexShardRecovery listener: what an index's
 /// shards do before they recover (MapperService.reloadSearchAnalyzers with
@@ -2100,6 +2131,7 @@ impl IndicesService {
             old_shards_stats: Mutex::new(OldShardsStats::default()),
             stopped: AtomicBool::new(false),
             shard_start_hook: RwLock::new(None),
+            replica_sync_hook: RwLock::new(None),
             local_node: RwLock::new(crate::allocation_filters::NodeView::default()),
         };
         svc.local_node.write().unwrap().id = svc.env.node_id.clone();
@@ -2139,6 +2171,11 @@ impl IndicesService {
     /// Install what an index's shards run before they recover, and run it
     /// for the open indices whose shards recovered as the node started: the
     /// failures, by index (their shards serve without what failed to load).
+    /// Install what replicates the periodic syncs of the primaries
+    pub fn set_replica_sync_hook(&self, hook: ReplicaSyncHook) {
+        *self.replica_sync_hook.write().unwrap() = Some(hook);
+    }
+
     pub fn set_shard_start_hook(&self, hook: ShardStartHook) -> Vec<(String, EsException)> {
         *self.shard_start_hook.write().unwrap() = Some(hook);
         let mut failures = Vec::new();
@@ -4103,8 +4140,13 @@ impl IndicesService {
                     return;
                 }
                 let now = Instant::now();
+                let hook = svc.replica_sync_hook.read().unwrap().clone();
                 for idx in svc.all() {
-                    idx.tick(now);
+                    for (shard, sync) in idx.tick(now) {
+                        if let Some(hook) = &hook {
+                            hook(&idx, shard, sync);
+                        }
+                    }
                 }
                 if now >= next_range_update {
                     if let Err(e) = svc.update_time_series_ranges(crate::shard::now_millis()) {

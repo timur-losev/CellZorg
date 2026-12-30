@@ -157,10 +157,6 @@ fn shard_started(node: &Node, entry: &StartedShardEntry) -> Result<(), EsExcepti
 /// in the reroute that follows; an in-sync id without a copy, sent by the
 /// primary, is removed; anything else is acknowledged.
 fn shard_failed(node: &Node, entry: &FailedShardEntry) -> Result<(), EsException> {
-    let svc = node.indices_service()?;
-    let targets = targets(node);
-    let settings = svc.cluster_settings();
-    let shard = entry.shard_id.shard as u32;
     let failure = entry.failure.as_ref().map(ReadException::describe);
     // ExceptionsHelper.unwrap(cause, RecoveryCancelledException.class)
     let cancelled = {
@@ -172,9 +168,45 @@ fn shard_failed(node: &Node, entry: &FailedShardEntry) -> Result<(), EsException
         }
         found
     };
+    let failed = FailedCopy {
+        shard_id: &entry.shard_id,
+        allocation_id: &entry.allocation_id,
+        primary_term: entry.primary_term,
+        message: &entry.message,
+        failure,
+        mark_as_stale: entry.mark_as_stale,
+        cancelled,
+    };
+    fail_copy(node, &failed)
+}
+
+/// What a shard-failed task says of a copy
+pub(crate) struct FailedCopy<'a> {
+    pub shard_id: &'a es_transport::get::ShardId,
+    pub allocation_id: &'a str,
+    pub primary_term: i64,
+    pub message: &'a str,
+    /// the failure's description
+    pub failure: Option<String>,
+    pub mark_as_stale: bool,
+    /// the master cancelled the copy's recovery
+    pub cancelled: bool,
+}
+
+/// The shard-failed task on this node, the master: what the handler of
+/// internal:cluster/shard/failure runs, and what this node's primaries
+/// run for a copy that failed a replicated operation
+/// (ShardStateAction.remoteShardFailed with the master local)
+pub(crate) fn fail_copy(node: &Node, entry: &FailedCopy<'_>) -> Result<(), EsException> {
+    let svc = node.indices_service()?;
+    let targets = targets(node);
+    let settings = svc.cluster_settings();
+    let shard = entry.shard_id.shard as u32;
+    let failure = entry.failure.clone();
+    let cancelled = entry.cancelled;
     svc.update_replica_routing(|all| {
-        let Some(index) = find(all, &entry.shard_id) else { return Ok(RoutingChange::default()) };
-        let shard_id = &entry.shard_id;
+        let Some(index) = find(all, entry.shard_id) else { return Ok(RoutingChange::default()) };
+        let shard_id = entry.shard_id;
         if entry.primary_term > 0 {
             let current = index.metadata().primary_terms.get(shard as usize).copied().unwrap_or(0);
             if current != entry.primary_term {
@@ -186,27 +218,30 @@ fn shard_failed(node: &Node, entry: &FailedShardEntry) -> Result<(), EsException
                 .with_shard(&shard_id.index, &shard_id.index_uuid, shard));
             }
         }
-        if index.primary_allocation_ids().get(shard as usize).is_some_and(|id| *id == entry.allocation_id) {
+        if index.primary_allocation_ids().get(shard as usize).is_some_and(|id| id == entry.allocation_id) {
             return Err(EsException::not_supported(format!(
                 "failing the primary of shard [{}][{shard}], which has copies on other nodes, is not supported yet",
                 shard_id.index
             )));
         }
-        match index.assigned_replica(shard, &entry.allocation_id) {
+        match index.assigned_replica(shard, entry.allocation_id) {
             Some(failed) => {
-                index.fail_replica(shard, &entry.allocation_id, &entry.message, failure.clone(), entry.mark_as_stale, cancelled);
+                index.fail_replica(shard, entry.allocation_id, entry.message, failure.clone(), entry.mark_as_stale, cancelled);
                 let ignored = [(index.uuid().to_string(), shard, failed.node_id)];
                 allocate(all, &targets, &settings, &ignored);
                 Ok(RoutingChange { routing: true })
             }
             None => {
                 if entry.primary_term > 0 {
-                    index.remove_in_sync_id(shard, &entry.allocation_id);
+                    index.remove_in_sync_id(shard, entry.allocation_id);
                 }
                 Ok(RoutingChange::default())
             }
         }
     })?;
+    // the master applies the state it published before it answers
+    // (ClusterApplierService): the primary's tracker drops the copy now
+    svc.apply_copies_to_trackers();
     Ok(())
 }
 

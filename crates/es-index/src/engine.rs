@@ -1793,6 +1793,16 @@ impl Engine {
         self.settings.async_durability
     }
 
+    /// GlobalCheckpointSyncAction.maybeSyncTranslog on the primary: with
+    /// request durability, a global checkpoint the translog has not
+    /// persisted yet is synced
+    pub fn sync_global_checkpoint_to_translog(&mut self) -> Result<(), EngineError> {
+        if !self.settings.async_durability && self.translog.last_synced_global_checkpoint() < self.global_checkpoint {
+            self.sync_translog()?;
+        }
+        Ok(())
+    }
+
     /// IndexShard.maybeSyncGlobalCheckpoint on the only copy: with async
     /// durability a global checkpoint behind the max seq_no is synced
     /// (GlobalCheckpointSyncAction leaves an async translog alone; the

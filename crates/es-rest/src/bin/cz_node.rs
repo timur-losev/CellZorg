@@ -274,6 +274,8 @@ fn main() {
     }
     // the shards' recovery: search analyzers load their synonyms sets
     es_rest::synonyms::install(&node);
+    // the primaries' periodic syncs reach their copies on other nodes
+    es_rest::write_replication::install(&node);
     // the node client its queries fetch documents with
     es_rest::node_client::install(&node);
     let handler: es_rest::http::Handler = Arc::new(move |req| node.handle(req));

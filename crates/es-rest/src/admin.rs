@@ -19,7 +19,9 @@
 //   server/src/main/java/org/elasticsearch/action/support/broadcast/{BaseBroadcastResponse,BroadcastRequest}.java
 //     (_shards, default indices options)
 //   server/src/main/java/org/elasticsearch/action/support/replication/TransportBroadcastReplicationAction.java
-//     (concrete indices)
+//     (concrete indices, the replicas' failures as shard failures)
+//   server/src/main/java/org/elasticsearch/action/support/DefaultShardOperationFailedException.java
+//   server/src/main/java/org/elasticsearch/rest/action/RestActions.java (buildBroadcastShardsHeader)
 //   server/src/main/java/org/elasticsearch/rest/action/admin/indices/RestForceMergeAction.java
 //   server/src/main/java/org/elasticsearch/action/admin/indices/forcemerge/{ForceMergeRequest,TransportForceMergeAction}.java
 //   server/src/main/java/org/elasticsearch/action/support/broadcast/node/TransportBroadcastByNodeAction.java
@@ -341,15 +343,27 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
     }
     let targets = resolve_names_with(node, expr.as_deref(), options)?;
     let (mut total, mut successful) = (0u32, 0u32);
+    let mut failures: Vec<crate::write_replication::CopyFailure> = Vec::new();
     for t in targets {
         match t {
-            Resolved::Managed(svc) => {
-                refuse_copies_elsewhere(&svc, if flush { "flushing" } else { "refreshing" })?;
-                if flush {
-                    svc.flush(force)?;
-                } else {
-                    svc.refresh()?;
+            Resolved::Managed(svc) if !flush => {
+                svc.refresh()?;
+                // TransportShardRefreshAction: each active primary's
+                // refresh replicated to its copies on other nodes
+                for shard in 0..svc.number_of_shards() {
+                    if !svc.primary_active(shard) {
+                        total += 1 + svc.number_of_replicas();
+                        continue;
+                    }
+                    let info = crate::write_replication::replicate_refresh(node, &svc, shard);
+                    total += info.total;
+                    successful += info.successful;
+                    failures.extend(info.failures);
                 }
+            }
+            Resolved::Managed(svc) => {
+                refuse_copies_elsewhere(&svc, "flushing")?;
+                svc.flush(force)?;
                 total += svc.number_of_shards() * (1 + svc.number_of_replicas());
                 successful += svc.active_primaries();
             }
@@ -360,7 +374,43 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
             }
         }
     }
-    Ok(Response::json(200, shards_body(total, successful)))
+    if failures.is_empty() {
+        return Ok(Response::json(200, shards_body(total, successful)));
+    }
+    Ok(Response::json(200, format!(r#"{{"_shards":{}}}"#, broadcast_replication_shards(total, successful, &failures))))
+}
+
+/// RestActions.buildBroadcastShardsHeader of a broadcast replication
+/// (TransportBroadcastReplicationAction): each replica failure as a
+/// DefaultShardOperationFailedException, grouped by ExceptionsHelper.groupBy
+/// (one per index and cause)
+fn broadcast_replication_shards(total: u32, successful: u32, failures: &[crate::write_replication::CopyFailure]) -> String {
+    let mut grouped: Vec<&crate::write_replication::CopyFailure> = Vec::new();
+    for f in failures {
+        let same = |g: &&crate::write_replication::CopyFailure| {
+            g.index == f.index && g.cause.error_type == f.cause.error_type && g.cause.reason == f.cause.reason
+        };
+        if !grouped.iter().any(same) {
+            grouped.push(f);
+        }
+    }
+    let rendered: Vec<String> = grouped
+        .iter()
+        .map(|f| {
+            format!(
+                r#"{{"shard":{},"index":{},"status":"{}","reason":{{{}}}}}"#,
+                f.shard,
+                crate::json::string(&f.index),
+                es_index::errors::status_name(f.cause.status),
+                crate::rest::exception_fields(&f.cause, false)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"total":{total},"successful":{successful},"failed":{},"failures":[{}]}}"#,
+        failures.len(),
+        rendered.join(",")
+    )
 }
 
 /// RestForceMergeAction + TransportForceMergeAction: every shard of each

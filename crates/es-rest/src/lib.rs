@@ -172,6 +172,7 @@ pub mod range_query;
 pub mod recovery;
 mod recovery_source;
 mod replica_allocation;
+pub mod write_replication;
 pub mod repositories;
 pub mod snapshot_clone;
 pub mod snapshot_create;

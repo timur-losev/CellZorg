@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn an_update_response_ends_with_its_get_result() {
         let response = DocWriteResponse {
-            shard_info: crate::replication::ShardInfo { total: 1, successful: 1 },
+            shard_info: crate::replication::ShardInfo::new(1, 1),
             id: "1".to_string(),
             version: 2,
             seq_no: 1,

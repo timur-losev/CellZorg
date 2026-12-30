@@ -122,6 +122,25 @@ pub struct IndexShard {
 
 thread_local! {
     static FLUSH_AFTER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REPLICATED_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While held, this thread's writes are replicated by the caller to the
+/// copies on other nodes (the shard bulk's replication operation), so a
+/// shard with tracked copies takes them; every other write to such a
+/// shard is refused.
+pub struct ReplicatedWrites {
+    before: bool,
+}
+
+pub fn replicated_writes() -> ReplicatedWrites {
+    ReplicatedWrites { before: REPLICATED_WRITES.with(|r| r.replace(true)) }
+}
+
+impl Drop for ReplicatedWrites {
+    fn drop(&mut self) {
+        REPLICATED_WRITES.with(|r| r.set(self.before));
+    }
 }
 
 /// Asks the shard this thread writes to for a flush once the request's
@@ -440,13 +459,13 @@ impl IndexShard {
         &self.leases
     }
 
-    /// The primary replicates no write to the copies it tracks on other
-    /// nodes yet: a write while one is tracked is refused, so that no copy
-    /// silently misses it.
+    /// A write that its caller does not replicate (outside
+    /// replicated_writes) is refused while the primary tracks a copy on
+    /// another node, so that no copy silently misses it.
     fn refuse_unreplicated_write(&self) -> Result<(), EngineError> {
-        if self.tracker.tracked().next().is_some() {
+        if self.tracker.tracked().next().is_some() && !REPLICATED_WRITES.with(|r| r.get()) {
             return Err(EngineError::NotSupported(
-                "writing to a shard with a copy on another node is not supported yet: the writes are not replicated".into(),
+                "this write to a shard with a copy on another node is not supported yet: only the index and delete items of a bulk shard request are replicated".into(),
             ));
         }
         Ok(())
@@ -465,7 +484,11 @@ impl IndexShard {
         assigned: Vec<AssignedCopy>,
         all_started: bool,
     ) {
-        if self.tracker.update_from_master(cluster_state_version, in_sync_ids, assigned, all_started) {
+        let first = self.tracker.applied_cluster_state_version() == 0;
+        if first && cluster_state_version > 0 {
+            self.tracker.seed_in_sync(in_sync_ids, &self.allocation_id);
+        }
+        if self.tracker.update_from_master(cluster_state_version, in_sync_ids, assigned, all_started) || first {
             self.engine.set_remote_copies_floor(self.tracker.floor());
         }
     }
@@ -534,6 +557,57 @@ impl IndexShard {
         let outcome = self.tracker.mark_in_sync(allocation_id, local_checkpoint, self.engine.global_checkpoint())?;
         self.engine.set_remote_copies_floor(self.tracker.floor());
         Ok(outcome)
+    }
+
+    /// ReplicationGroup.getReplicationTargets without the primary: the
+    /// copies on other nodes the routing table assigns and the primary
+    /// tracks, as (allocation id, node id)
+    pub fn replication_targets(&self) -> Vec<(String, String)> {
+        let checkpoints = self.tracker.checkpoints();
+        self.tracker
+            .assigned()
+            .iter()
+            .filter(|c| checkpoints.get(&c.allocation_id).is_some_and(|cps| cps.tracked))
+            .map(|c| (c.allocation_id.clone(), c.node_id.clone()))
+            .collect()
+    }
+
+    /// ReplicationTracker.updateLocalCheckpoint for a copy on another node
+    /// (a replica's response), then the global checkpoint it allows
+    pub fn update_local_checkpoint_for_shard(&mut self, allocation_id: &str, local_checkpoint: i64) {
+        self.tracker.update_local_checkpoint(allocation_id, local_checkpoint, self.engine.global_checkpoint());
+        self.engine.set_remote_copies_floor(self.tracker.floor());
+    }
+
+    /// ReplicationTracker.trackedGlobalCheckpointsNeedSync: an in-sync copy
+    /// knows a global checkpoint below the primary's
+    pub fn tracked_global_checkpoints_need_sync(&self) -> bool {
+        let gcp = self.engine.global_checkpoint();
+        self.tracker.checkpoints().values().any(|c| c.in_sync && c.global_checkpoint < gcp)
+    }
+
+    /// IndexShard.maybeSyncGlobalCheckpoint's test: no operation in
+    /// flight (or async durability) and a copy lagging the primary
+    pub fn global_checkpoint_sync_needed(&self) -> bool {
+        let gcp = self.engine.global_checkpoint();
+        let max_seq_no = self.engine.max_seq_no();
+        let async_durability = self.engine.async_durability();
+        if max_seq_no != gcp && !async_durability {
+            return false;
+        }
+        (async_durability && (gcp < max_seq_no || self.tracker.pending_in_sync())) || self.tracked_global_checkpoints_need_sync()
+    }
+
+    /// ReplicationGroup.getUnavailableInSyncShards: the in-sync copies on
+    /// other nodes the routing table no longer assigns
+    pub fn unavailable_in_sync_copies(&self) -> Vec<String> {
+        let assigned = self.tracker.assigned();
+        self.tracker
+            .checkpoints()
+            .iter()
+            .filter(|(aid, c)| c.in_sync && !assigned.iter().any(|a| &a.allocation_id == *aid))
+            .map(|(aid, _)| aid.clone())
+            .collect()
     }
 
     /// ReplicationTracker.updateGlobalCheckpointForShard

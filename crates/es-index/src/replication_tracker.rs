@@ -113,9 +113,29 @@ impl ReplicationTracker {
         self.applied_cluster_state_version
     }
 
+    /// ReplicationTracker.pendingInSync: a copy waits for its local
+    /// checkpoint to reach the global one
+    pub fn pending_in_sync(&self) -> bool {
+        !self.pending_in_sync.is_empty()
+    }
+
     /// The tracked copies: those the primary replicates to
     pub fn tracked(&self) -> impl Iterator<Item = &String> {
         self.checkpoints.iter().filter(|(_, c)| c.tracked).map(|(id, _)| id)
+    }
+
+    /// updateFromMaster before activatePrimaryMode (the first state a
+    /// primary applies): every other in-sync copy enters in sync, untracked,
+    /// its checkpoints unknown until it answers or is marked stale
+    pub fn seed_in_sync(&mut self, in_sync_ids: &BTreeSet<String>, own_allocation_id: &str) {
+        for id in in_sync_ids.iter().filter(|id| *id != own_allocation_id) {
+            self.checkpoints.entry(id.clone()).or_insert(CheckpointState {
+                local_checkpoint: UNASSIGNED_SEQ_NO,
+                global_checkpoint: UNASSIGNED_SEQ_NO,
+                in_sync: true,
+                tracked: false,
+            });
+        }
     }
 
     /// updateFromMaster in primary mode, for the copies on other nodes:
@@ -421,6 +441,24 @@ mod tests {
 
     fn copy(node: &str, aid: &str, started: bool) -> AssignedCopy {
         AssignedCopy { node_id: node.into(), allocation_id: aid.into(), started }
+    }
+
+    #[test]
+    fn a_primary_starts_with_its_in_sync_copies_unknown_until_they_answer() {
+        let mut t = ReplicationTracker::default();
+        let in_sync: BTreeSet<String> = ["p", "gone", "back"].iter().map(|s| s.to_string()).collect();
+        t.seed_in_sync(&in_sync, "p");
+        t.update_from_master(5, &in_sync, vec![copy("n1", "back", true)], false);
+        assert_eq!(t.checkpoints().keys().collect::<Vec<_>>(), ["back", "gone"]);
+        assert!(t.checkpoints().values().all(|c| c.in_sync && !c.tracked && c.local_checkpoint == UNASSIGNED_SEQ_NO));
+        // an in-sync copy with an unknown checkpoint holds the global one
+        assert_eq!(t.floor(), RemoteCopiesFloor::Unknown);
+        assert_eq!(t.tracked().count(), 0);
+        // marked stale: the master's next state drops it
+        let in_sync: BTreeSet<String> = ["p", "back"].iter().map(|s| s.to_string()).collect();
+        t.update_from_master(6, &in_sync, vec![copy("n1", "back", true)], false);
+        t.update_local_checkpoint("back", 7, 7);
+        assert_eq!(t.floor(), RemoteCopiesFloor::At(7));
     }
 
     #[test]
