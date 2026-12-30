@@ -16,6 +16,8 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/ClusterNameExpressionResolver.java
 //   server/src/main/java/org/elasticsearch/ExceptionsHelper.java (groupBy, unwrapCause)
 //   server/src/main/java/org/elasticsearch/index/query/{Match,Term,Terms,Range,Bool,Exists,Ids,MatchAll,MatchNone}QueryBuilder.java (fromXContent)
+//   server/src/main/java/org/elasticsearch/search/fetch/subphase/highlight/{HighlightBuilder,AbstractHighlighterBuilder,HighlightField}.java
+//   server/src/main/java/org/elasticsearch/index/query/Rewriteable.java (rewriteAndFetch)
 //   lucene/core/src/java/org/apache/lucene/search/TopDocs.java (merge, tieBreakLessThan; Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 //
 // The coordinating side of a cross-cluster search with
@@ -683,6 +685,7 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
             "_source" | "fields" | "stored_fields" | "docvalue_fields" => {}
             "profile" if v == &Value::Bool(false) => {}
             "aggs" | "aggregations" if sorts => s.aggregations = Some(crate::agg_builders::tree_of(v)?),
+            "highlight" if sorts => s.highlight = Some(highlight_of(v)?),
             "sort" if sorts => {
                 let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
                 let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
@@ -748,10 +751,132 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
     if let Some(f) = &params.fetch_fields {
         s.fetch_fields = Some(f.iter().map(field_and_format).collect());
     }
-    if s.explain == Some(true) {
-        return Err(not_supported("explain"));
-    }
     Ok(s)
+}
+
+/// HighlightBuilder.fromXContent of the search body's `highlight`, after
+/// this node's parser checked it: the builder as the transport writes it
+pub(crate) fn highlight_of(v: &Value) -> Result<search::Highlight, EsException> {
+    let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
+    let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
+    crate::highlight::parse(&node)?;
+    let Value::Object(members) = v else { return Err(parse_failure("highlight", v)) };
+    let mut h = search::Highlight { options: search::HighlightOptions::default(), use_explicit_field_order: false, fields: Vec::new() };
+    for (k, v) in members {
+        match k.as_str() {
+            // a field per member, or per one-member object of an array
+            // (their order kept explicitly)
+            "fields" => {
+                let entries: Vec<(&String, &Value)> = match v {
+                    Value::Object(o) => o.iter().collect(),
+                    Value::Array(items) => {
+                        h.use_explicit_field_order = true;
+                        items.iter().filter_map(Value::as_object).flat_map(|o| o.iter()).collect()
+                    }
+                    other => return Err(parse_failure(k, other)),
+                };
+                for (name, body) in entries {
+                    let mut f = search::HighlightFieldBuilder {
+                        options: search::HighlightOptions::default(),
+                        name: name.clone(),
+                        fragment_offset: -1,
+                        matched_fields: None,
+                    };
+                    let Value::Object(o) = body else { return Err(parse_failure(name, body)) };
+                    for (k, v) in o {
+                        match k.as_str() {
+                            "fragment_offset" => f.fragment_offset = int_of(v, k)?,
+                            "matched_fields" => {
+                                let Value::Array(items) = v else { return Err(parse_failure(k, v)) };
+                                f.matched_fields = Some(items.iter().map(|i| text_of(i, k)).collect::<Result<_, _>>()?);
+                            }
+                            _ => highlight_option(&mut f.options, k, v)?,
+                        }
+                    }
+                    h.fields.push(f);
+                }
+            }
+            _ => highlight_option(&mut h.options, k, v)?,
+        }
+    }
+    Ok(h)
+}
+
+/// AbstractHighlighterBuilder.setupParser: one common option, as its
+/// setter keeps it
+fn highlight_option(o: &mut search::HighlightOptions, k: &str, v: &Value) -> Result<(), EsException> {
+    let strings = |v: &Value| -> Result<Vec<String>, EsException> {
+        let Value::Array(items) = v else { return Ok(vec![text_of(v, k)?]) };
+        items.iter().map(|i| text_of(i, k)).collect()
+    };
+    match k {
+        "pre_tags" => o.pre_tags = Some(strings(v)?),
+        "post_tags" => o.post_tags = Some(strings(v)?),
+        // Order.fromString: "score" in any case, anything else NONE
+        "order" => o.order = Some(usize::from(text_of(v, k)?.eq_ignore_ascii_case("score"))),
+        "highlight_filter" => o.highlight_filter = Some(bool_of(v, k)?),
+        "fragment_size" => o.fragment_size = Some(int_of(v, k)?),
+        "number_of_fragments" => o.number_of_fragments = Some(int_of(v, k)?),
+        "encoder" => o.encoder = Some(text_of(v, k)?),
+        "tags_schema" => {
+            let (pre, post): (&[&str], &[&str]) = match text_of(v, k)?.as_str() {
+                "styled" => (crate::highlight::DEFAULT_STYLED_PRE_TAGS, crate::highlight::DEFAULT_STYLED_POST_TAGS),
+                _ => (crate::highlight::DEFAULT_PRE_TAGS, crate::highlight::DEFAULT_POST_TAGS),
+            };
+            o.pre_tags = Some(pre.iter().map(|s| s.to_string()).collect());
+            o.post_tags = Some(post.iter().map(|s| s.to_string()).collect());
+        }
+        "require_field_match" => o.require_field_match = Some(bool_of(v, k)?),
+        // BoundaryScannerType: CHARS, WORD, SENTENCE
+        "boundary_scanner" => {
+            let name = text_of(v, k)?.to_uppercase();
+            o.boundary_scanner_type = Some(["CHARS", "WORD", "SENTENCE"].iter().position(|n| *n == name).ok_or_else(|| parse_failure(k, v))?);
+        }
+        "boundary_max_scan" => o.boundary_max_scan = Some(int_of(v, k)?),
+        "boundary_chars" => o.boundary_chars = Some(text_of(v, k)?),
+        "boundary_scanner_locale" => o.boundary_scanner_locale = Some(language_tag(&text_of(v, k)?)?),
+        "type" => o.highlighter_type = Some(text_of(v, k)?),
+        "fragmenter" => o.fragmenter = Some(text_of(v, k)?),
+        "no_match_size" => o.no_match_size = Some(int_of(v, k)?),
+        "phrase_limit" => o.phrase_limit = Some(int_of(v, k)?),
+        "max_analyzed_offset" => o.max_analyzed_offset = Some(int_of(v, k)?),
+        // XContentParser.map
+        "options" => o.options = Some(crate::agg_builders::hash_map_generic(v)),
+        "highlight_query" => {
+            crate::search::rest_parse_query(v)?;
+            o.highlight_query = Some(Box::new(query_of(v)?));
+        }
+        // ignored by the parser
+        "force_source" => {}
+        other => return Err(not_supported(&format!("the [{other}] option of a highlight"))),
+    }
+    Ok(())
+}
+
+/// Locale.forLanguageTag(tag).toLanguageTag() of a well-formed tag: the
+/// language in lower case, a script in title case, a region in upper case,
+/// the rest in lower case; any other tag is refused
+fn language_tag(tag: &str) -> Result<String, EsException> {
+    let parts: Vec<&str> = tag.split(['-', '_']).collect();
+    let well_formed = |p: &str, i: usize| match i {
+        0 => (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphabetic()),
+        _ => (p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic()))
+            || (p.len() == 2 && p.chars().all(|c| c.is_ascii_alphabetic()))
+            || (p.len() == 3 && p.chars().all(|c| c.is_ascii_digit())),
+    };
+    if tag.contains('_') || parts.len() > 3 || !parts.iter().enumerate().all(|(i, p)| well_formed(p, i)) {
+        return Err(not_supported(&format!("the boundary_scanner_locale [{tag}]")));
+    }
+    Ok(parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match (i, p.len()) {
+            (0, _) => p.to_ascii_lowercase(),
+            (_, 4) => p[..1].to_ascii_uppercase() + &p[1..].to_ascii_lowercase(),
+            _ => p.to_ascii_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("-"))
 }
 
 // ---------------------------------------------------------------------
@@ -1326,6 +1451,13 @@ pub(crate) fn hit_json_sorted(
         out.push_str(&string(name));
         out.push(':');
     };
+    // an explained hit names its shard (ShardId.toString) and node first
+    if let (Some(_), Some(t)) = (&h.explanation, &h.shard) {
+        field(out, "_shard");
+        out.push_str(&string(&format!("[{}][{}]", t.index, t.shard)));
+        field(out, "_node");
+        out.push_str(&t.node_id.as_deref().map_or_else(|| "null".to_string(), string));
+    }
     if let Some(t) = &h.shard {
         field(out, "_index");
         out.push_str(&string(&qualified_index(t)));
@@ -1393,6 +1525,28 @@ pub(crate) fn hit_json_sorted(
         }
         out.push('}');
     }
+    if !h.highlight_fields.is_empty() {
+        // HighlightField.toXContent of each, in the order of the HashMap
+        // that holds them: the node's own (HighlightPhase's), or the one
+        // SearchHit.readFrom reads them into (readMapValues)
+        field(out, "highlight");
+        let names: Vec<&str> = h.highlight_fields.iter().map(|(n, _)| n.as_str()).collect();
+        let order = if local { core_codec_lucene::java_hash::hash_map_order(&names) } else { sized_map_order(&names) };
+        out.push('{');
+        for (i, &at) in order.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let (name, fragments) = &h.highlight_fields[at];
+            out.push_str(&string(name));
+            out.push(':');
+            match fragments {
+                None => out.push_str("null"),
+                Some(f) => out.push_str(&format!("[{}]", f.iter().map(|t| string(t)).collect::<Vec<_>>().join(","))),
+            }
+        }
+        out.push('}');
+    }
     if let Some(sort) = sort {
         // SearchSortValues.toXContent: the array already rendered
         field(out, "sort");
@@ -1408,8 +1562,33 @@ pub(crate) fn hit_json_sorted(
             out.push_str(&format!("[{}]", names.join(",")));
         }
     }
+    if let Some(e) = &h.explanation {
+        field(out, "_explanation");
+        explanation_json(e, out);
+    }
     out.push('}');
     Ok(())
+}
+
+/// SearchHit.buildExplanation: the value (XContentBuilder.value of the
+/// Number Lucene.readExplanation made), the description, the details
+fn explanation_json(e: &search::Explanation, out: &mut String) {
+    out.push_str(r#"{"value":"#);
+    out.push_str(&match e.value {
+        search::ExplanationValue::Float(f) => crate::json::java_float(f),
+        search::ExplanationValue::Double(d) => java_double(d),
+        search::ExplanationValue::Long(l) => l.to_string(),
+    });
+    out.push_str(r#","description":"#);
+    out.push_str(&string(&e.description));
+    out.push_str(r#","details":["#);
+    for (i, d) in e.details.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        explanation_json(d, out);
+    }
+    out.push_str("]}");
 }
 
 /// SearchResponse.toXContent: the header, `_shards`, `_clusters`, hits.
@@ -1850,6 +2029,59 @@ mod tests {
         assert!(e.reason.contains("lookup where no node runs the query"), "{}", e.reason);
         let e = query_of(&serde_json::json!({"no_such_query": {}})).unwrap_err();
         assert!(e.reason.contains("[no_such_query] query"), "{}", e.reason);
+    }
+
+    #[test]
+    fn highlights_parse_into_the_builder_the_transport_writes() {
+        let h = highlight_of(&serde_json::json!({
+            "tags_schema": "default",
+            "order": "Score",
+            "boundary_scanner": "word",
+            "boundary_scanner_locale": "en-us",
+            "options": {"b": 1, "a": [true]},
+            "fields": [{"t": {"fragment_offset": 3, "matched_fields": ["t.k"], "number_of_fragments": "0"}}, {"u": {}}]
+        }))
+        .unwrap();
+        assert!(h.use_explicit_field_order);
+        let o = &h.options;
+        assert_eq!((o.pre_tags.clone(), o.post_tags.clone()), (Some(vec!["<em>".to_string()]), Some(vec!["</em>".to_string()])));
+        assert_eq!((o.order, o.boundary_scanner_type, o.boundary_scanner_locale.as_deref()), (Some(1), Some(1), Some("en-US")));
+        let Some(Generic::Map { linked: false, entries }) = &o.options else { panic!("{:?}", o.options) };
+        assert_eq!(entries.len(), 2);
+        let names: Vec<&str> = h.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["t", "u"]);
+        assert_eq!((h.fields[0].fragment_offset, h.fields[0].matched_fields.clone()), (3, Some(vec!["t.k".to_string()])));
+        assert_eq!((h.fields[0].options.number_of_fragments, h.fields[1].fragment_offset), (Some(0), -1));
+        // an object keeps no explicit order; the query is the transport's
+        let h = highlight_of(&serde_json::json!({"fields": {"t": {}}, "highlight_query": {"term": {"t": "x"}}})).unwrap();
+        assert!(!h.use_explicit_field_order);
+        assert!(matches!(h.options.highlight_query.as_deref(), Some(Query { kind: QueryKind::Term { .. }, .. })));
+        // the parser's own failures first
+        assert!(highlight_of(&serde_json::json!({"pre_tags": ["<b>"], "fields": {"t": {}}})).is_err());
+        assert_eq!(language_tag("zh-hant-tw").unwrap(), "zh-Hant-TW");
+        assert!(language_tag("en_US").is_err());
+    }
+
+    #[test]
+    fn explained_and_highlighted_hits_render_as_search_hit_does() {
+        let mut h = hit("i", 1, "", 1.5, "d1");
+        h.shard.as_mut().unwrap().node_id = Some("n1".into());
+        h.highlight_fields = vec![("b".into(), Some(vec!["x <em>y</em>".into()])), ("a".into(), None)];
+        h.explanation = Some(search::Explanation {
+            matched: true,
+            description: "sum of:".into(),
+            details: vec![search::Explanation { matched: true, description: "n".into(), details: Vec::new(), value: search::ExplanationValue::Long(3) }],
+            value: search::ExplanationValue::Float(1.5),
+        });
+        let mut out = String::new();
+        hit_json(&h, &SearchParams::default(), false, &mut out).unwrap();
+        assert_eq!(
+            out,
+            concat!(
+                r#"{"_shard":"[i][1]","_node":"n1","_index":"i","_id":"d1","_score":1.5,"highlight":{"a":null,"b":["x <em>y</em>"]},"#,
+                r#""_explanation":{"value":1.5,"description":"sum of:","details":[{"value":3,"description":"n","details":[]}]}}"#
+            )
+        );
     }
 
     fn hit(index: &str, shard: i32, alias: &str, score: f32, id: &str) -> search::SearchHit {

@@ -76,9 +76,9 @@ use crate::fetch_fields::{FieldFetcher, Fetched, HitData};
 use crate::update::Value;
 
 /// HighlightBuilder's defaults (defaultOptions)
-const DEFAULT_PRE_TAGS: &[&str] = &["<em>"];
-const DEFAULT_POST_TAGS: &[&str] = &["</em>"];
-const DEFAULT_STYLED_PRE_TAGS: &[&str] = &[
+pub(crate) const DEFAULT_PRE_TAGS: &[&str] = &["<em>"];
+pub(crate) const DEFAULT_POST_TAGS: &[&str] = &["</em>"];
+pub(crate) const DEFAULT_STYLED_PRE_TAGS: &[&str] = &[
     "<em class=\"hlt1\">",
     "<em class=\"hlt2\">",
     "<em class=\"hlt3\">",
@@ -90,7 +90,7 @@ const DEFAULT_STYLED_PRE_TAGS: &[&str] = &[
     "<em class=\"hlt9\">",
     "<em class=\"hlt10\">",
 ];
-const DEFAULT_STYLED_POST_TAGS: &[&str] = &["</em>"];
+pub(crate) const DEFAULT_STYLED_POST_TAGS: &[&str] = &["</em>"];
 const DEFAULT_FRAGMENT_CHAR_SIZE: i32 = 100;
 const DEFAULT_NUMBER_OF_FRAGMENTS: i32 = 5;
 const DEFAULT_NO_MATCH_SIZE: i32 = 0;

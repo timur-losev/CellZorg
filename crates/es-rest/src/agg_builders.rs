@@ -495,24 +495,18 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
         // TopHitsAggregationBuilder: what its parser read, the sorts as
         // FieldSortBuilders and ScoreSortBuilders write them
         AggKind::TopHits(t) => {
-            if t.explain {
-                return Err(not_supported("a [top_hits] aggregation's explain"));
-            }
-            if t.highlight.is_some() {
-                return Err(not_supported("a [top_hits] aggregation's highlight"));
-            }
             if t.script_fields.is_some() {
                 return Err(not_supported("a [top_hits] aggregation's script_fields"));
             }
             let fields = |f: &Option<Vec<crate::fetch_fields::FieldAndFormat>>| f.as_ref().map(|f| f.iter().map(crate::ccs::field_and_format).collect());
             BuilderKind::TopHits(Box::new(TopHitsBuilder {
-                explain: false,
+                explain: t.explain,
                 fetch_source: t.source.as_ref().map(crate::ccs::fetch_source_wire),
                 docvalue_fields: fields(&t.docvalue_fields),
                 stored_fields: t.stored_fields.as_ref().map(crate::ccs::stored_fields_wire),
                 from: t.from,
                 size: t.size,
-                highlight: None,
+                highlight: body.get("highlight").map(crate::ccs::highlight_of).transpose()?,
                 script_fields: None,
                 sorts: t.sort.as_ref().map(|s| s.iter().map(crate::sort::to_wire).collect::<Result<Vec<_>, _>>()).transpose()?,
                 track_scores: t.track_scores,
@@ -539,7 +533,7 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
 
 /// A value as XContentParser.map reads it: each object a HashMap (its
 /// entries in the order the map iterates them), each array an ArrayList
-fn hash_map_generic(v: &Value) -> Generic {
+pub(crate) fn hash_map_generic(v: &Value) -> Generic {
     use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
     match v {
         Value::Object(m) => {
@@ -1136,7 +1130,7 @@ mod tests {
         assert_eq!(f.filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
-        assert!(tree_of(&serde_json::json!({"h": {"top_hits": {"explain": true}}})).is_err());
+        assert!(tree_of(&serde_json::json!({"h": {"top_hits": {"script_fields": {"s": {"script": "1"}}}}})).is_err());
     }
 
     #[test]
@@ -1280,13 +1274,13 @@ mod tests {
         assert_eq!((s.from, s.size, s.sorts.as_ref().map(Vec::len), s.version), (1, 2, Some(1), true));
         assert_eq!(s.fetch_source.as_ref().map(|f| f.includes.clone()), Some(vec!["a".to_string()]));
         assert_eq!(s.fetch_fields.as_ref().map(|f| f[0].field.clone()), Some("k".to_string()));
-        for refused in [
-            serde_json::json!({"h": {"top_hits": {"explain": true}}}),
-            serde_json::json!({"h": {"top_hits": {"highlight": {"fields": {"k": {}}}}}}),
-            serde_json::json!({"h": {"top_hits": {"script_fields": {"x": {"script": "1"}}}}}),
-        ] {
-            assert_eq!(tree_of(&refused).unwrap_err().error_type, "feature_not_supported");
-        }
+        // explain and highlight are sent; script fields are refused
+        let tree = tree_of(&serde_json::json!({"h": {"top_hits": {"explain": true, "highlight": {"fields": {"k": {}}}}}})).unwrap();
+        let BuilderKind::TopHits(h) = &tree.aggs[0].kind else { panic!("top_hits") };
+        assert!(h.explain);
+        assert_eq!(h.highlight.as_ref().map(|h| h.fields[0].name.clone()), Some("k".to_string()));
+        let refused = serde_json::json!({"h": {"top_hits": {"script_fields": {"x": {"script": "1"}}}}});
+        assert_eq!(tree_of(&refused).unwrap_err().error_type, "feature_not_supported");
     }
 
     #[test]

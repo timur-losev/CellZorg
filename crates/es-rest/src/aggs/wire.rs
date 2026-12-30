@@ -2823,9 +2823,6 @@ fn shard_top_hits_of(t: TopHitsResult, params: &crate::search_params::SearchPara
     let sorted = t.top_docs.sort_fields.is_some();
     let mut hits = Vec::with_capacity(t.hits.hits.len());
     for (d, h) in t.top_docs.docs.iter().zip(&t.hits.hits) {
-        if h.explanation.is_some() || !h.highlight_fields.is_empty() {
-            return Err(not_supported("a top hit's explanation or highlighting from another node"));
-        }
         let mut json = String::new();
         crate::ccs::hit_json_sorted(h, params, false, sorted.then_some(SORT_MARK), &mut json)?;
         let (head, tail) = match json.split_once(&format!(",\"sort\":{SORT_MARK}")) {

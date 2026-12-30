@@ -40,15 +40,16 @@
 // significant_text, rare_terms, auto_date_histogram,
 // variable_width_histogram, matrix_stats, random_sampler (this node's
 // reduce taking the seeds of the builders sent), time_series, children,
-// parent, scripted_metric and top_hits (without explain, highlighting or
-// script fields), and the pipeline aggregations of
+// parent, scripted_metric and top_hits (without script fields), and the
+// pipeline aggregations of
 // bucket metrics, cumulative_sum, derivative, serial_diff, bucket_script,
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results
-// read back into this node's shard results and reduced as its own are); a
-// source asking for more (composite sources' scripts, a
-// collapse, highlighting, suggestions, rescoring), an index boost, or an
-// alias filter is refused as not supported.
+// read back into this node's shard results and reduced as its own are);
+// with highlighting and explanations, the hits rendering them as
+// SearchHit.toInnerXContent does; a source asking for more (composite
+// sources' scripts, a collapse, suggestions, rescoring), an index boost,
+// or an alias filter is refused as not supported.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
