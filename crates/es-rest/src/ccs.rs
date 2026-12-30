@@ -553,8 +553,24 @@ fn time_value(text: &str, setting: &str) -> Result<search::TimeValue, EsExceptio
     Ok(search::TimeValue { duration, unit })
 }
 
-fn field_and_format(f: &crate::fetch_fields::FieldAndFormat) -> search::FieldAndFormat {
+pub(crate) fn field_and_format(f: &crate::fetch_fields::FieldAndFormat) -> search::FieldAndFormat {
     search::FieldAndFormat { field: f.field.clone(), format: f.format.clone(), include_unmapped: f.include_unmapped }
+}
+
+/// FetchSourceContext as it goes on the wire
+pub(crate) fn fetch_source_wire(f: &crate::source_filter::FetchSourceContext) -> search::FetchSource {
+    search::FetchSource {
+        fetch_source: f.fetch,
+        exclude_vectors: f.exclude_vectors,
+        exclude_inference_fields: None,
+        includes: f.includes.clone(),
+        excludes: f.excludes.clone(),
+    }
+}
+
+/// StoredFieldsContext as it goes on the wire
+pub(crate) fn stored_fields_wire(f: &crate::fetch_doc_fields::StoredFieldsContext) -> search::StoredFields {
+    search::StoredFields { fetch_fields: f.fetch_fields, field_names: f.field_names.clone().unwrap_or_default() }
 }
 
 /// SearchSourceBuilder.from
@@ -690,16 +706,10 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
         s.stats = Some(stats.clone());
     }
     if let Some(f) = &params.fetch_source {
-        s.fetch_source = Some(search::FetchSource {
-            fetch_source: f.fetch,
-            exclude_vectors: f.exclude_vectors,
-            exclude_inference_fields: None,
-            includes: f.includes.clone(),
-            excludes: f.excludes.clone(),
-        });
+        s.fetch_source = Some(fetch_source_wire(f));
     }
     if let Some(f) = &params.stored_fields {
-        s.stored_fields = Some(search::StoredFields { fetch_fields: f.fetch_fields, field_names: f.field_names.clone().unwrap_or_default() });
+        s.stored_fields = Some(stored_fields_wire(f));
     }
     if let Some(f) = &params.docvalue_fields {
         s.docvalue_fields = Some(f.iter().map(field_and_format).collect());

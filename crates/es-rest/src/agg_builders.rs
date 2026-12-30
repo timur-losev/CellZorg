@@ -64,7 +64,7 @@ use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
-    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MatrixStatsBuilder, MetricType, ScriptedMetricBuilder, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
+    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MatrixStatsBuilder, MetricType, ScriptedMetricBuilder, TopHitsBuilder, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
 };
 use es_codec::stream::StreamOut;
 use serde_json::Value;
@@ -284,7 +284,7 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         "composite" => composite(body)?,
         "ip_range" | "ip_prefix" | "geo_bounds" | "geo_centroid" | "geohash_grid" | "geotile_grid" | "geo_distance" | "adjacency_matrix"
         | "sampler" | "diversified_sampler" | "significant_terms" | "significant_text" | "rare_terms" | "auto_date_histogram"
-        | "variable_width_histogram" | "matrix_stats" | "random_sampler" | "time_series" | "children" | "parent" | "scripted_metric" => {
+        | "variable_width_histogram" | "matrix_stats" | "random_sampler" | "time_series" | "children" | "parent" | "scripted_metric" | "top_hits" => {
             parsed(name, ty, body)?
         }
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
@@ -493,6 +493,35 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
         AggKind::RandomSampler(r) => BuilderKind::RandomSampler { probability: r.probability, seed: r.seed, shard_seed: r.shard_seed },
         AggKind::TimeSeries(t) => BuilderKind::TimeSeries { keyed: t.keyed, size: t.size },
         AggKind::Join(j) => BuilderKind::Join { children: j.children, source: source()?, child_type: j.child_type.clone() },
+        // TopHitsAggregationBuilder: what its parser read, the sorts as
+        // FieldSortBuilders and ScoreSortBuilders write them
+        AggKind::TopHits(t) => {
+            if t.explain {
+                return Err(not_supported("a [top_hits] aggregation's explain"));
+            }
+            if t.highlight.is_some() {
+                return Err(not_supported("a [top_hits] aggregation's highlight"));
+            }
+            if t.script_fields.is_some() {
+                return Err(not_supported("a [top_hits] aggregation's script_fields"));
+            }
+            let fields = |f: &Option<Vec<crate::fetch_fields::FieldAndFormat>>| f.as_ref().map(|f| f.iter().map(crate::ccs::field_and_format).collect());
+            BuilderKind::TopHits(Box::new(TopHitsBuilder {
+                explain: false,
+                fetch_source: t.source.as_ref().map(crate::ccs::fetch_source_wire),
+                docvalue_fields: fields(&t.docvalue_fields),
+                stored_fields: t.stored_fields.as_ref().map(crate::ccs::stored_fields_wire),
+                from: t.from,
+                size: t.size,
+                highlight: None,
+                script_fields: None,
+                sorts: t.sort.as_ref().map(|s| s.iter().map(crate::sort::to_wire).collect::<Result<Vec<_>, _>>()).transpose()?,
+                track_scores: t.track_scores,
+                version: t.version,
+                seq_no_primary_term: t.seq_no_primary_term,
+                fetch_fields: fields(&t.fields),
+            }))
+        }
         // ScriptedMetricAggregationBuilder.PARSER: the four scripts and the
         // params as XContentParser.map reads them
         AggKind::ScriptedMetric(_) => {
@@ -1108,7 +1137,7 @@ mod tests {
         assert_eq!(f.filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
-        assert!(tree_of(&serde_json::json!({"h": {"top_hits": {}}})).is_err());
+        assert!(tree_of(&serde_json::json!({"h": {"top_hits": {"explain": true}}})).is_err());
     }
 
     #[test]
@@ -1220,6 +1249,28 @@ mod tests {
         assert_eq!(tree.aggs[5].kind, BuilderKind::TimeSeries { keyed: true, size: 65536 });
         assert!(matches!(&tree.aggs[6].kind, BuilderKind::Join { children: true, child_type, .. } if child_type == "answer"));
         assert!(tree_of(&serde_json::json!({"m": {"matrix_stats": {"fields": ["v"], "value_type": "long"}}})).is_err());
+    }
+
+    #[test]
+    fn top_hits_take_their_builders_defaults_and_refuse_what_is_not_sent() {
+        let tree = tree_of(&serde_json::json!({
+            "h": {"top_hits": {}},
+            "s": {"top_hits": {"from": 1, "size": 2, "sort": [{"n": "desc"}], "_source": ["a"], "version": true, "fields": ["k"]}}
+        }))
+        .unwrap();
+        let BuilderKind::TopHits(h) = &tree.aggs[0].kind else { panic!("top_hits") };
+        assert_eq!((h.from, h.size, h.sorts.is_none(), h.fetch_source.is_none(), h.version, h.track_scores), (0, 3, true, true, false, false));
+        let BuilderKind::TopHits(s) = &tree.aggs[1].kind else { panic!("top_hits") };
+        assert_eq!((s.from, s.size, s.sorts.as_ref().map(Vec::len), s.version), (1, 2, Some(1), true));
+        assert_eq!(s.fetch_source.as_ref().map(|f| f.includes.clone()), Some(vec!["a".to_string()]));
+        assert_eq!(s.fetch_fields.as_ref().map(|f| f[0].field.clone()), Some("k".to_string()));
+        for refused in [
+            serde_json::json!({"h": {"top_hits": {"explain": true}}}),
+            serde_json::json!({"h": {"top_hits": {"highlight": {"fields": {"k": {}}}}}}),
+            serde_json::json!({"h": {"top_hits": {"script_fields": {"x": {"script": "1"}}}}}),
+        ] {
+            assert_eq!(tree_of(&refused).unwrap_err().error_type, "feature_not_supported");
+        }
     }
 
     #[test]

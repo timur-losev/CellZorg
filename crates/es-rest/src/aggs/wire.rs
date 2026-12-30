@@ -2785,11 +2785,70 @@ fn with_agg_params(script: &es_transport::update::Script, agg: Option<&Generic>)
 /// types read: terms, the numeric metrics, cardinality, the single bucket
 /// aggregations, filters, histograms and ranges; the others are not
 /// supported.
-pub(crate) fn shard_aggs_of(specs: &[super::AggSpec], aggs: Vec<InternalAggregation>) -> Result<Vec<ShardAgg>, EsException> {
+pub(crate) fn shard_aggs_of(
+    specs: &[super::AggSpec],
+    aggs: Vec<InternalAggregation>,
+    params: &crate::search_params::SearchParams,
+) -> Result<Vec<ShardAgg>, EsException> {
     if specs.len() != aggs.len() {
         return Err(EsException::internal(format!("{} aggregation results for {} aggregations", aggs.len(), specs.len())));
     }
-    specs.iter().zip(aggs).map(|(s, a)| shard_agg_of(s, a)).collect()
+    specs.iter().zip(aggs).map(|(s, a)| shard_agg_of(s, a, params)).collect()
+}
+
+/// A sort value as SearchSortValues.toXContent renders it
+fn sort_value_json(v: &SortFieldValue) -> String {
+    let string = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+    match v {
+        SortFieldValue::Null => "null".to_string(),
+        SortFieldValue::String(s) => string(s),
+        SortFieldValue::Int(i) => i.to_string(),
+        SortFieldValue::Long(l) => l.to_string(),
+        SortFieldValue::Float(f) => es_data::java_fmt::json_float(*f),
+        SortFieldValue::Double(d) => crate::sort::json_double(*d),
+        SortFieldValue::Bool(b) => b.to_string(),
+        SortFieldValue::BytesRef(bytes) => string(&String::from_utf8_lossy(bytes)),
+        SortFieldValue::BigInteger(digits) => digits.clone(),
+    }
+}
+
+/// A shard's InternalTopHits as another node sent it: its top docs (each
+/// with its sort values) and their fetched hits, rendered as this node
+/// renders its own (the sort values' place kept for the reduce)
+fn shard_top_hits_of(t: TopHitsResult, params: &crate::search_params::SearchParams) -> Result<super::top_hits::ShardTopHits, EsException> {
+    use super::top_hits::{TopHit, SORT_MARK};
+    if t.top_docs.docs.len() != t.hits.hits.len() {
+        return Err(EsException::internal(format!("a top_hits result of {} docs and {} hits", t.top_docs.docs.len(), t.hits.hits.len())));
+    }
+    let sorted = t.top_docs.sort_fields.is_some();
+    let mut hits = Vec::with_capacity(t.hits.hits.len());
+    for (d, h) in t.top_docs.docs.iter().zip(&t.hits.hits) {
+        if h.explanation.is_some() || !h.highlight_fields.is_empty() {
+            return Err(not_supported("a top hit's explanation or highlighting from another node"));
+        }
+        let mut json = String::new();
+        crate::ccs::hit_json_sorted(h, params, false, sorted.then_some(SORT_MARK), &mut json)?;
+        let (head, tail) = match json.split_once(&format!(",\"sort\":{SORT_MARK}")) {
+            Some((head, tail)) => (head.to_string(), tail.to_string()),
+            None => (json, String::new()),
+        };
+        hits.push(TopHit {
+            doc: d.doc,
+            score: d.score,
+            values: d.fields.iter().map(crate::sort::SortValue::from_wire).collect::<Result<Vec<_>, _>>()?,
+            formatted: h.sort_formatted.iter().map(sort_value_json).collect(),
+            head,
+            tail,
+        });
+    }
+    Ok(super::top_hits::ShardTopHits {
+        total: t.top_docs.total.max(0) as u64,
+        max_score: t.top_docs.max_score,
+        wire_sort: t.top_docs.sort_fields,
+        hits,
+        total_as_int: params.total_hits_as_int,
+        ..Default::default()
+    })
 }
 
 /// The Format of a DocValueFormat a shard result carries
@@ -2852,7 +2911,7 @@ fn result_fits(ty: &str, result: &str) -> bool {
         }
 }
 
-fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAgg, EsException> {
+fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation, params: &crate::search_params::SearchParams) -> Result<ShardAgg, EsException> {
     if a.name != spec.name {
         return Err(EsException::internal(format!("the result [{}] for the aggregation [{}]", a.name, spec.name)));
     }
@@ -2862,7 +2921,7 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
     if !result_fits(ty, result) {
         return Err(EsException::internal(format!("a [{result}] result for the [{ty}] aggregation [{}]", spec.name)));
     }
-    let subs = |aggs: Vec<InternalAggregation>| shard_aggs_of(&spec.subs, aggs);
+    let subs = |aggs: Vec<InternalAggregation>| shard_aggs_of(&spec.subs, aggs, params);
     let metric = |format: &DocValueFormat, mapped: bool, count: i64, min: f64, max: f64, sum: f64, sum_of_squares: f64| {
         Ok::<_, EsException>(ShardAgg::Metric { format: format_of(format)?, mapped, count: count.max(0) as u64, min, max, sum, sum_of_squares })
     };
@@ -3019,6 +3078,7 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
                 .map(|x| Ok((x.key, x.doc_count.max(0) as u64, subs(x.aggs)?)))
                 .collect::<Result<Vec<_>, EsException>>()?,
         })),
+        InternalBody::TopHits(t) => ShardAgg::TopHits(Box::new(shard_top_hits_of(*t, params)?)),
         // a shard's one combined value (a list of one null when the
         // shard's bucket was empty)
         InternalBody::ScriptedMetric { aggregations, .. } => {
@@ -3200,7 +3260,6 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
             };
             ShardAgg::Terms { buckets, other, shard_size, no_values: false }
         }
-        _ => return Err(not_supported(&format!("the [{}] aggregation", spec.kind.name()))),
     })
 }
 
@@ -3245,8 +3304,8 @@ mod tests {
         };
         let stats = |count: i64, min: f64, max: f64, sum: f64| agg("s", InternalBody::Stats { format: DocValueFormat::Raw, count, min, max, sum });
         let shards = vec![
-            shard_aggs_of(&request.aggs, vec![terms(vec![("a", 2, 5.0), ("b", 1, 1.0)]), stats(3, 1.0, 5.0, 9.0)]).unwrap(),
-            shard_aggs_of(&request.aggs, vec![terms(vec![("b", 3, 7.0)]), stats(3, 2.0, 7.0, 12.0)]).unwrap(),
+            shard_aggs_of(&request.aggs, vec![terms(vec![("a", 2, 5.0), ("b", 1, 1.0)]), stats(3, 1.0, 5.0, 9.0)], &Default::default()).unwrap(),
+            shard_aggs_of(&request.aggs, vec![terms(vec![("b", 3, 7.0)]), stats(3, 2.0, 7.0, 12.0)], &Default::default()).unwrap(),
         ];
         let json = crate::aggs::reduce(&request.aggs, &request.pipes, &shards, false).unwrap();
         assert_eq!(
@@ -3258,10 +3317,38 @@ mod tests {
             )
         );
         // a result in the wrong place, and a type not read
-        assert!(shard_aggs_of(&request.aggs, vec![stats(1, 1.0, 1.0, 1.0), terms(Vec::new())]).is_err());
+        assert!(shard_aggs_of(&request.aggs, vec![stats(1, 1.0, 1.0, 1.0), terms(Vec::new())], &Default::default()).is_err());
         let matrix = agg("t", InternalBody::MatrixStats { stats: None, results: None });
-        let e = shard_aggs_of(&request.aggs, vec![matrix, stats(1, 1.0, 1.0, 1.0)]).unwrap_err();
+        let e = shard_aggs_of(&request.aggs, vec![matrix, stats(1, 1.0, 1.0, 1.0)], &Default::default()).unwrap_err();
         assert!(e.reason.contains("a [matrix_stats] result for the [terms] aggregation [t]"), "{}", e.reason);
+    }
+
+    #[test]
+    fn top_hits_from_another_node_keep_their_place_for_the_sort_values() {
+        use es_transport::version::TransportVersion;
+        let read = |bytes: &[u8]| {
+            let mut aggs = es_transport::aggregations::read_aggregations(&mut es_codec::stream::StreamIn::new(bytes), TransportVersion::current()).unwrap();
+            let InternalBody::TopHits(t) = aggs.remove(0).body else { panic!("top_hits") };
+            *t
+        };
+        for (bytes, sorted) in [
+            (&include_bytes!("../../../es-transport/testdata/aggregations_top_hits.bin")[..], false),
+            (include_bytes!("../../../es-transport/testdata/aggregations_top_hits_sorted.bin"), true),
+        ] {
+            let t = read(bytes);
+            let n = t.hits.hits.len();
+            let shard = shard_top_hits_of(t, &Default::default()).unwrap();
+            assert_eq!((shard.hits.len(), shard.wire_sort.is_some()), (n, sorted));
+            assert!(n > 0);
+            for h in &shard.hits {
+                assert_eq!(h.values.len(), h.formatted.len());
+                assert_eq!(h.values.is_empty(), !sorted);
+                // the hit whole again, with its sort values where they were
+                let sort = if sorted { format!(",{}", crate::sort::render_formatted(&h.formatted)) } else { String::new() };
+                let json: serde_json::Value = serde_json::from_str(&format!("{}{sort}{}", h.head, h.tail)).unwrap();
+                assert_eq!(json.get("sort").is_some(), sorted);
+            }
+        }
     }
 
     #[test]

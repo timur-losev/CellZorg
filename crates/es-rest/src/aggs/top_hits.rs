@@ -260,6 +260,9 @@ pub struct ShardTopHits {
     pub max_score: f32,
     /// a sorted bucket's TopFieldDocs: the shard's sort
     pub sort: Option<ShardSort>,
+    /// a sorted bucket's TopFieldDocs as another node sent them: their
+    /// merged sort fields
+    pub wire_sort: Option<Vec<es_transport::search_phases::MergeSortField>>,
     pub hits: Vec<TopHit>,
     /// rest_total_hits_as_int (SearchHits renders the total as a number)
     pub total_as_int: bool,
@@ -340,7 +343,21 @@ pub(super) fn reduce(spec: &AggSpec, th: &TopHitsSpec, aggs: &[&ShardAgg]) -> Re
     let total: u64 = shards.iter().map(|s| s.total).sum();
     let max_score = shards.iter().map(|s| s.max_score).filter(|m| !m.is_nan()).fold(f32::NAN, f32::max);
     // (shard, position) of each merged hit
+    let wire = shards.iter().any(|s| s.wire_sort.is_some());
     let picked: Vec<(usize, usize)> = match shards.first().and_then(|s| s.sort.as_ref()) {
+        // results read from the wire: merged by their merged sort fields
+        _ if wire => {
+            let fields: Vec<_> = shards.iter().map(|s| s.wire_sort.clone().unwrap_or_default()).collect();
+            let lists: Vec<Vec<SortedHit>> = shards
+                .iter()
+                .map(|s| s.hits.iter().map(|h| SortedHit { doc: h.doc, score: h.score, values: h.values.clone() }).collect())
+                .collect();
+            let (_, merged) = crate::sort::merge_wire(&fields, lists, from, size).map_err(whole)?;
+            merged
+                .into_iter()
+                .map(|(s, h)| (s, shards[s].hits.iter().position(|x| x.doc == h.doc).expect("a shard hit")))
+                .collect()
+        }
         Some(leader) => {
             let sorts: Vec<&ShardSort> = shards.iter().map(|s| s.sort.as_ref().unwrap_or(leader)).collect();
             let lists: Vec<Vec<SortedHit>> = shards
@@ -362,7 +379,7 @@ pub(super) fn reduce(spec: &AggSpec, th: &TopHitsSpec, aggs: &[&ShardAgg]) -> Re
             all.into_iter().skip(from).take(size).map(|(_, s, _, p)| (s, p)).collect()
         }
     };
-    let sorted = shards.first().is_some_and(|s| s.sort.is_some());
+    let sorted = wire || shards.first().is_some_and(|s| s.sort.is_some());
     let mut hits_json = Vec::with_capacity(picked.len());
     let mut first: Option<FirstHit> = None;
     for &(s, p) in &picked {

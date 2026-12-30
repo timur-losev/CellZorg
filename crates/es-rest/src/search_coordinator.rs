@@ -40,12 +40,13 @@
 // significant_text, rare_terms, auto_date_histogram,
 // variable_width_histogram, matrix_stats, random_sampler (this node's
 // reduce taking the seeds of the builders sent), time_series, children,
-// parent and scripted_metric, and the pipeline aggregations of
+// parent, scripted_metric and top_hits (without explain, highlighting or
+// script fields), and the pipeline aggregations of
 // bucket metrics, cumulative_sum, derivative, serial_diff, bucket_script,
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results
 // read back into this node's shard results and reduced as its own are); a
-// source asking for more (other aggregations, a
+// source asking for more (value scripts, a
 // collapse, highlighting, suggestions, rescoring), an index boost, or an
 // alias filter is refused as not supported.
 
@@ -762,7 +763,7 @@ pub(crate) fn search(
         for o in &outcomes {
             let QueryOutcome::Result(Some(r), _) = o else { continue };
             let Some(aggs) = &r.aggs else { continue };
-            shard_aggs.push(crate::aggs::wire::shard_aggs_of(&agg_request.aggs, aggs.clone())?);
+            shard_aggs.push(crate::aggs::wire::shard_aggs_of(&agg_request.aggs, aggs.clone(), params)?);
         }
         if shard_aggs.is_empty() {
             None
