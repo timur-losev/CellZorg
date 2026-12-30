@@ -28,16 +28,18 @@
 // joined it answers the node level request (cluster:monitor/stats[n]),
 // and the response adds what the cluster state gives (the mapping,
 // analysis and version statistics, the snapshots in progress). A joined
-// node's failure is listed in the `_nodes` header. A joined node holds no
-// shard of this cluster; one reporting shards is refused explicitly.
+// node's failure is listed in the `_nodes` header; the copies it holds
+// count with this node's. This node answers the node level request of a
+// joined node that coordinates the statistics in turn (the elected
+// master's answer carries the cluster's status).
 //
 // The nodes section adds every answer as ClusterStatsNodes does (counts,
 // versions, OS, process, JVM, file systems deduplicated by address and
 // mount, plugins, network, discovery and packaging types, ingest). What
 // this node reports of itself follows the node info and stats APIs
-// (DIVERGENCES D-0054, as D-0034): no JVM (it adds no JVM version, heap,
-// threads or uptime), no network module types (no transport type
-// setting; the HTTP server is not a pluggable type). Indexing pressure is
+// (DIVERGENCES D-0054, as D-0034): its own figures in place of a JVM's,
+// no network module types (no transport type setting; the HTTP server is
+// not a pluggable type). Indexing pressure is
 // zero, as the node level request gathers none. Snapshot operations run
 // to their end within their request: each registered repository is
 // reported with no operation in progress (its oldest start time the
@@ -131,28 +133,12 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
             }
         }
     }
-    if let Some(r) = joined.iter().find(|r| !r.shards_stats.is_empty()) {
-        // this node allocates no shard to the nodes that join it
-        return Err(EsException::not_supported(format!(
-            "cluster statistics of the shards node [{}] holds are not supported yet",
-            r.node.name
-        )));
-    }
     // ClusterStatsNodes: each answering node's information and statistics,
     // as TransportClusterStatsAction.nodeOperation asks NodeService for them
     let mut parts: Vec<(NodeInfo, NodeStatsAnswer)> = Vec::new();
     if answers {
         let local = crate::local_node::wire_discovery_node(node);
-        let metrics: Vec<String> = ["settings", "os", "jvm", "transport", "plugins"].iter().map(|m| m.to_string()).collect();
-        let request = es_transport::node_stats::NodeStatsRequest {
-            flags: CommonStatsFlags::none(),
-            metrics: vec!["os", "process", "jvm", "fs", "ingest"],
-            include_shards_stats: false,
-        };
-        parts.push((
-            crate::nodes_info::wire_node_info(node, &local, &metrics)?,
-            crate::nodes_stats::wire_node_stats_answer(node, &local, &request)?,
-        ));
+            parts.push(node_info_and_stats(node, &local)?);
     }
     for r in &joined {
         parts.push((r.node_info.clone(), r.node_stats.clone()));
@@ -178,27 +164,25 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     }
 
     // the node's shards: every started copy of each index
-    let flags = CommonStatsFlags {
-        flags: [
-            Flag::Docs,
-            Flag::Store,
-            Flag::FieldData,
-            Flag::QueryCache,
-            Flag::Completion,
-            Flag::Segments,
-            Flag::DenseVector,
-            Flag::SparseVector,
-        ]
-        .into_iter()
-        .collect(),
-        ..CommonStatsFlags::none()
-    };
+    let flags = shard_stats_flags();
     let mut shards: Vec<(String, Vec<es_index::stats::ShardStats>)> = Vec::new();
     if answers {
         for svc in &services {
             let stats = svc.shard_stats(&flags)?;
             if !stats.is_empty() {
                 shards.push((svc.name().to_string(), stats.into_iter().map(|(_, s)| s).collect()));
+            }
+        }
+    }
+    // the copies each joined node holds (ClusterStatsIndices counts them
+    // by index uuid)
+    for r in &joined {
+        for s in &r.shards_stats {
+            let stats = crate::nodes_stats::shard_stats_from_wire(&r.node.id, "cluster statistics", s)?;
+            let name = &s.routing_shard.0.name;
+            match shards.iter_mut().find(|(n, _)| n == name) {
+                Some((_, copies)) => copies.push(stats),
+                None => shards.push((name.clone(), vec![stats])),
             }
         }
     }
@@ -261,24 +245,11 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
             b.end_object();
         }
     }
-    let mut types: Vec<&str> = Vec::new();
-    for r in &repositories {
-        if !types.contains(&r.repo_type.as_str()) {
-            types.push(&r.repo_type);
+    for (repo_type, features) in repository_usage(&repositories) {
+        b.start_object(Some(&repo_type));
+        for (name, n) in &features {
+            b.field_i64(name, *n);
         }
-    }
-    for i in core_codec_lucene::java_hash::hash_map_order(&types) {
-        let of_type: Vec<_> = repositories.iter().filter(|r| r.repo_type == types[i]).collect();
-        let read_only = of_type.iter().filter(|r| es_index::repositories_metadata::is_read_only(&r.settings)).count() as i64;
-        let read_write = of_type.len() as i64 - read_only;
-        b.start_object(Some(types[i]));
-        if read_write > 0 {
-            b.field_i64("read_write", read_write);
-        }
-        if read_only > 0 {
-            b.field_i64("read_only", read_only);
-        }
-        b.field_i64("count", of_type.len() as i64);
         b.end_object();
     }
     b.end_object();
@@ -318,6 +289,135 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     }
     b.end_object();
     Ok(Response::json(200, b.into_string()))
+}
+
+/// TransportClusterStatsAction.SHARD_STATS_FLAGS
+fn shard_stats_flags() -> CommonStatsFlags {
+    CommonStatsFlags {
+        flags: [
+            Flag::Docs,
+            Flag::Store,
+            Flag::FieldData,
+            Flag::QueryCache,
+            Flag::Completion,
+            Flag::Segments,
+            Flag::DenseVector,
+            Flag::SparseVector,
+        ]
+        .into_iter()
+        .collect(),
+        ..CommonStatsFlags::none()
+    }
+}
+
+/// nodeOperation's NodeService.info and NodeService.stats of this node
+fn node_info_and_stats(node: &Node, local: &es_transport::discovery::DiscoveryNode) -> Result<(NodeInfo, NodeStatsAnswer), EsException> {
+    let metrics: Vec<String> = ["settings", "os", "jvm", "transport", "plugins"].iter().map(|m| m.to_string()).collect();
+    let request = es_transport::node_stats::NodeStatsRequest {
+        flags: CommonStatsFlags::none(),
+        metrics: vec!["os", "process", "jvm", "fs", "ingest"],
+        include_shards_stats: false,
+    };
+    Ok((
+        crate::nodes_info::wire_node_info(node, local, &metrics)?,
+        crate::nodes_stats::wire_node_stats_answer(node, local, &request)?,
+    ))
+}
+
+/// RepositoriesService.getUsageStats: by repository type, the features of
+/// its repositories (read_only or read_write) and their count
+fn repository_usage(repositories: &[es_index::repositories_metadata::RepositoryMetadata]) -> Vec<(String, Vec<(String, i64)>)> {
+    let mut types: Vec<&str> = Vec::new();
+    for r in repositories {
+        if !types.contains(&r.repo_type.as_str()) {
+            types.push(&r.repo_type);
+        }
+    }
+    core_codec_lucene::java_hash::hash_map_order(&types)
+        .into_iter()
+        .map(|i| {
+            let of_type: Vec<_> = repositories.iter().filter(|r| r.repo_type == types[i]).collect();
+            let read_only = of_type.iter().filter(|r| es_index::repositories_metadata::is_read_only(&r.settings)).count() as i64;
+            let read_write = of_type.len() as i64 - read_only;
+            let mut features = Vec::new();
+            if read_write > 0 {
+                features.push(("read_write".to_string(), read_write));
+            }
+            if read_only > 0 {
+                features.push(("read_only".to_string(), read_only));
+            }
+            features.push(("count".to_string(), of_type.len() as i64));
+            (types[i].to_string(), features)
+        })
+        .collect()
+}
+
+/// TransportClusterStatsAction's handler of the node level request
+/// (cluster:monitor/stats[n]), for a joined node that coordinates the
+/// cluster statistics
+pub fn node_handler(
+    node: std::sync::Arc<Node>,
+    local: es_transport::discovery::DiscoveryNode,
+) -> es_transport::server::RequestHandler {
+    std::sync::Arc::new(move |body: &[u8], version| {
+        es_transport::cluster_stats::read_request(body).map_err(|e| es_transport::exception::WireException::illegal_state(e.0))?;
+        node_operation(&node, &local, version).map_err(|e| es_transport::exception::from_es_exception(&e))
+    })
+}
+
+/// TransportClusterStatsAction.nodeOperation
+fn node_operation(
+    node: &Node,
+    local: &es_transport::discovery::DiscoveryNode,
+    version: es_transport::version::TransportVersion,
+) -> Result<Vec<u8>, EsException> {
+    let indices = node.indices_service()?;
+    if !node.statics.is_empty() || !indices.foreign().is_empty() {
+        return Err(EsException::not_supported(
+            "cluster statistics of indices served read-only from their directory are not supported yet",
+        ));
+    }
+    let (node_info, node_stats) = node_info_and_stats(node, local)?;
+    // the started copies here, each with its routing as the published
+    // routing table holds it
+    let tables = crate::cluster_state::wire_routing_tables(node)?;
+    let flags = shard_stats_flags();
+    let mut shards_stats = Vec::new();
+    for svc in indices.all() {
+        let index = es_transport::routing_table::Index { name: svc.name().to_string(), uuid: svc.uuid().to_string() };
+        for (id, s) in svc.shard_stats(&flags)? {
+            let routing = tables
+                .iter()
+                .find(|t| t.index.uuid == index.uuid)
+                .and_then(|t| t.shards.get(id as usize))
+                .and_then(|copies| {
+                    copies.iter().find(|c| c.primary == s.shard_routing.primary && c.current_node_id.as_deref() == Some(local.id.as_str()))
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    EsException::java("illegal_state_exception", format!("no routing for the copy of [{}][{id}] on this node", index.name))
+                })?;
+            shards_stats.push(crate::nodes_stats::wire_shard_stats(index.clone(), id as i32, routing, &s));
+        }
+    }
+    let unwritable = |e: es_codec::stream::StreamError| EsException::java("illegal_state_exception", e.0);
+    let response = ClusterStatsNodeResponse {
+        node: local.clone(),
+        // this node is the elected master of the nodes that join it
+        cluster_status: es_transport::remote_cluster_stats::HealthStatus::of_name(crate::health::cluster_health_summary(node).status),
+        node_info,
+        node_stats,
+        shards_stats,
+        search_usage: node.search_usage.cluster_stats().to_wire(),
+        repository_usage: repository_usage(&indices.repositories()?),
+        search_ccs: node.ccs_usage.node_snapshot().to_wire().map_err(unwritable)?,
+        // this node runs no ES|QL query
+        esql_ccs: crate::ccs_telemetry::CcsUsageTelemetry::default().node_snapshot().to_wire().map_err(unwritable)?,
+        project_routing_usage: [0; 15],
+    };
+    let mut out = es_codec::stream::StreamOut::new();
+    response.write(&mut out, version).map_err(unwritable)?;
+    Ok(out.into_bytes())
 }
 
 /// ClusterStatsResponse.RemoteClusterStats of each registered remote

@@ -340,6 +340,25 @@ fn counts(b: &mut XContentBuilder, name: &str, map: &JavaHashMap<i64>) {
 }
 
 impl SearchUsageStats {
+    /// SearchUsageStats.writeTo of this node's: each map in its order
+    pub fn to_wire(&self) -> es_transport::cluster_stats::SearchUsage {
+        let pairs = |m: &JavaHashMap<i64>| m.iter().map(|(k, v)| (k.to_string(), *v)).collect::<Vec<_>>();
+        es_transport::cluster_stats::SearchUsage {
+            queries: pairs(&self.queries),
+            sections: pairs(&self.sections),
+            total_search_count: self.total,
+            rescorers: pairs(&self.rescorers),
+            retrievers: pairs(&self.retrievers),
+            extended: self
+                .extended
+                .iter()
+                .map(|(category, names)| {
+                    (category.to_string(), names.iter().map(|(name, values)| (name.to_string(), pairs(values))).collect())
+                })
+                .collect(),
+        }
+    }
+
     /// add of a node's SearchUsageStats read off the wire: its maps the
     /// HashMaps readMap sizes for their entries, iterated in their order;
     /// ExtendedSearchUsageStats.merge takes a new category's map as read

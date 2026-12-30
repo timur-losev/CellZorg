@@ -313,6 +313,32 @@ pub struct NodeSnapshot {
 }
 
 impl NodeSnapshot {
+    /// CCSTelemetrySnapshot.writeTo: the histograms in their compressed
+    /// encoding, the maps in their order
+    pub fn to_wire(&self) -> es_codec::stream::Result<es_transport::cluster_stats::CcsTelemetry> {
+        use es_transport::cluster_stats::{CcsTelemetry, LongMetricBytes, PerClusterTelemetry};
+        Ok(CcsTelemetry {
+            total_count: self.total,
+            success_count: self.success,
+            failure_reasons: self.failure_reasons.clone(),
+            took: LongMetricBytes::of(&self.took)?,
+            took_mrt_true: LongMetricBytes::of(&self.took_mrt_true)?,
+            took_mrt_false: LongMetricBytes::of(&self.took_mrt_false)?,
+            remotes_per_search_max: self.remotes_per_search_max,
+            remotes_per_search_avg: self.remotes_per_search_avg,
+            skipped_remotes: self.skipped_remotes,
+            feature_counts: self.features.clone(),
+            client_counts: self.clients.clone(),
+            by_remote_cluster: self
+                .by_cluster
+                .iter()
+                .map(|(alias, c)| {
+                    Ok((alias.clone(), PerClusterTelemetry { count: c.count, skipped_count: c.skipped, took: LongMetricBytes::of(&c.took)? }))
+                })
+                .collect::<es_codec::stream::Result<Vec<_>>>()?,
+        })
+    }
+
     /// CCSTelemetrySnapshot(StreamInput): the histograms decoded; the maps
     /// in the order of the HashMaps they are read into
     pub fn from_wire(w: &es_transport::cluster_stats::CcsTelemetry) -> es_codec::stream::Result<NodeSnapshot> {
