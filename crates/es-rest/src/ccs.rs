@@ -18,6 +18,7 @@
 //   server/src/main/java/org/elasticsearch/index/query/{Match,Term,Terms,Range,Bool,Exists,Ids,MatchAll,MatchNone}QueryBuilder.java (fromXContent)
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/highlight/{HighlightBuilder,AbstractHighlighterBuilder,HighlightField}.java
 //   server/src/main/java/org/elasticsearch/index/query/Rewriteable.java (rewriteAndFetch)
+//   server/src/main/java/org/elasticsearch/search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder,QueryRescoreMode}.java
 //   lucene/core/src/java/org/apache/lucene/search/TopDocs.java (merge, tieBreakLessThan; Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 //
 // The coordinating side of a cross-cluster search with
@@ -686,6 +687,14 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
             "profile" if v == &Value::Bool(false) => {}
             "aggs" | "aggregations" if sorts => s.aggregations = Some(crate::agg_builders::tree_of(v)?),
             "highlight" if sorts => s.highlight = Some(highlight_of(v)?),
+            // SearchSourceBuilder.parseXContent: one rescorer, or an array
+            "rescore" if sorts => {
+                let items = match v {
+                    Value::Array(items) => items.iter().collect(),
+                    other => vec![other],
+                };
+                s.rescorers = Some(items.into_iter().map(rescorer_of).collect::<Result<_, _>>()?);
+            }
             "sort" if sorts => {
                 let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
                 let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
@@ -752,6 +761,52 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
         s.fetch_fields = Some(f.iter().map(field_and_format).collect());
     }
     Ok(s)
+}
+
+/// RescorerBuilder.parseFromXContent: the window size and the one
+/// rescorer (QueryRescorerBuilder.fromXContent: its weights 1 and its
+/// score mode total unless given; ScriptRescorerBuilder.fromXContent),
+/// after this node's parser checked them
+fn rescorer_of(v: &Value) -> Result<search::Rescorer, EsException> {
+    let Value::Object(members) = v else { return Err(parse_failure("rescore", v)) };
+    let mut window_size = None;
+    let mut kind = None;
+    for (k, v) in members {
+        match (k.as_str(), v) {
+            ("window_size", _) => window_size = Some(int_of(v, k)?),
+            ("query", Value::Object(o)) => {
+                let mut query = None;
+                let (mut score_mode, mut rescore_query_weight, mut query_weight) = (3, 1.0, 1.0);
+                for (k, v) in o {
+                    match k.as_str() {
+                        "rescore_query" => {
+                            crate::search::rest_parse_query(v)?;
+                            query = Some(Box::new(query_of(v)?));
+                        }
+                        "query_weight" => query_weight = float_of(v, k)?,
+                        "rescore_query_weight" => rescore_query_weight = float_of(v, k)?,
+                        "score_mode" => {
+                            let mode = text_of(v, k)?.to_lowercase();
+                            score_mode = search::RESCORE_MODES
+                                .iter()
+                                .position(|m| *m == mode)
+                                .ok_or_else(|| EsException::illegal_argument(format!("illegal score_mode [{mode}]")))?;
+                        }
+                        other => return Err(not_supported(&format!("the [{other}] of a query rescorer"))),
+                    }
+                }
+                let query = query.ok_or_else(|| EsException::illegal_argument("rescore_query cannot be null"))?;
+                kind = Some(search::RescorerKind::Query { query, score_mode, rescore_query_weight, query_weight });
+            }
+            ("script", Value::Object(o)) => {
+                let script = o.get("script").ok_or_else(|| not_supported("a script rescorer without a script"))?;
+                kind = Some(search::RescorerKind::Script(crate::agg_builders::wire_script(script)?));
+            }
+            (other, _) => return Err(not_supported(&format!("the [{other}] rescorer"))),
+        }
+    }
+    let kind = kind.ok_or_else(|| EsException::parsing(1, 1, "missing rescore type"))?;
+    Ok(search::Rescorer { window_size, kind })
 }
 
 /// HighlightBuilder.fromXContent of the search body's `highlight`, after
@@ -2060,6 +2115,23 @@ mod tests {
         assert!(highlight_of(&serde_json::json!({"pre_tags": ["<b>"], "fields": {"t": {}}})).is_err());
         assert_eq!(language_tag("zh-hant-tw").unwrap(), "zh-Hant-TW");
         assert!(language_tag("en_US").is_err());
+    }
+
+    #[test]
+    fn rescorers_parse_into_the_builders_the_transport_writes() {
+        let r = rescorer_of(&serde_json::json!({"window_size": 7, "query": {"rescore_query": {"term": {"n": 3}}, "score_mode": "Max", "query_weight": "0.5"}}))
+            .unwrap();
+        let search::RescorerKind::Query { query, score_mode, rescore_query_weight, query_weight } = &r.kind else { panic!("{r:?}") };
+        assert_eq!((r.window_size, *score_mode, *rescore_query_weight, *query_weight), (Some(7), 1, 1.0, 0.5));
+        assert!(matches!(query.kind, QueryKind::Term { .. }));
+        // the defaults: no window size, total, weights 1
+        let r = rescorer_of(&serde_json::json!({"query": {"rescore_query": {"match_all": {}}}})).unwrap();
+        assert!(matches!(r.kind, search::RescorerKind::Query { score_mode: 3, .. }) && r.window_size.is_none());
+        let r = rescorer_of(&serde_json::json!({"script": {"script": {"source": "_score * 2"}}})).unwrap();
+        assert!(matches!(&r.kind, search::RescorerKind::Script(s) if s.id_or_code == "_score * 2"));
+        let e = rescorer_of(&serde_json::json!({"query": {"rescore_query": {"match_all": {}}, "score_mode": "bad"}})).unwrap_err();
+        assert_eq!(e.reason, "illegal score_mode [bad]");
+        assert_eq!(rescorer_of(&serde_json::json!({"window_size": 2})).unwrap_err().reason, "missing rescore type");
     }
 
     #[test]

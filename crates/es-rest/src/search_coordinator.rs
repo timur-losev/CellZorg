@@ -47,8 +47,9 @@
 // then queried alone, as with search.batched_query_phase false, its results
 // read back into this node's shard results and reduced as its own are);
 // with highlighting and explanations, the hits rendering them as
-// SearchHit.toInnerXContent does; a source asking for more (composite
-// sources' scripts, a collapse, suggestions, rescoring), an index boost,
+// SearchHit.toInnerXContent does; with rescorers, which the shards run;
+// a source asking for more (composite sources' scripts, a collapse,
+// suggestions), an index boost,
 // or an alias filter is refused as not supported.
 
 use std::sync::Arc;

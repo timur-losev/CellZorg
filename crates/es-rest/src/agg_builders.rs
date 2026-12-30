@@ -712,7 +712,7 @@ fn paths_map(v: Option<&Value>) -> (Vec<(String, String)>, Vec<String>) {
 
 /// A script as Script.writeTo writes it: its type, language, source or
 /// id, then the options and params in key order
-fn wire_script(v: &Value) -> Result<es_transport::update::Script, EsException> {
+pub(crate) fn wire_script(v: &Value) -> Result<es_transport::update::Script, EsException> {
     let s = crate::script::parse_script_json(v)?;
     let sorted = |mut entries: Vec<(String, Generic)>| {
         entries.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
