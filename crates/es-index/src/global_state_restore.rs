@@ -13,6 +13,7 @@
 //   common/settings/AbstractScopedSettings.java (validateUpdate)
 //   ingest/IngestMetadata.java (fromXContent, context)
 //   script/ScriptMetadata.java (fromXContent, context)
+//   persistent/ClusterPersistentTasksCustomMetadata.java (context: restorable)
 //
 // Restoring the global state of a snapshot: its persistent settings
 // replace the cluster's, its legacy templates are put over the cluster's
@@ -73,6 +74,9 @@ pub struct GlobalStateToRestore {
     pub ingest: Option<Vec<PipelineConfiguration>>,
     /// the snapshot's ScriptMetadata, when it holds one
     pub stored_scripts: Option<Vec<(String, StoredScriptSource)>>,
+    /// the snapshot's cluster scoped persistent tasks, in their stored
+    /// form, when it holds some
+    pub persistent_tasks: Option<SmileValue>,
 }
 
 /// Settings.toXContent of the persistent settings, read back flat
@@ -149,6 +153,19 @@ pub fn global_state_from_snapshot(doc: &SmileValue) -> Result<GlobalStateToResto
             }
             INGEST_CUSTOM => out.ingest = Some(pipelines_of(v)),
             STORED_SCRIPTS_CUSTOM => out.stored_scripts = Some(scripts_of(v)),
+            "persistent_tasks" => {
+                // Metadata.Builder splits the combined tasks by their
+                // executors' scope: the health node task is the only one
+                // this node runs, and it is cluster scoped
+                let tasks = crate::persistent_tasks::ClusterPersistentTasks::from_gateway(v)?;
+                if let Some(t) = tasks.tasks.iter().find(|t| t.task_name != crate::persistent_tasks::HEALTH_NODE_TASK) {
+                    return Err(EsException::not_supported(format!(
+                        "restoring the persistent task [{}] of a snapshot is not supported yet",
+                        t.task_name
+                    )));
+                }
+                out.persistent_tasks = Some(tasks.to_gateway());
+            }
             other => return Err(unsupported_custom(other)),
         }
     }
@@ -189,6 +206,9 @@ impl IndicesService {
                 match k.as_str() {
                     "version" | "cluster_uuid" | "cluster_uuid_committed" | "cluster_coordination" | "settings" | "projects"
                     | "reserved_state" => {}
+                    // restorable: replaced by the snapshot's tasks, then
+                    // assigned again
+                    crate::persistent_tasks::TYPE => {}
                     name if CLUSTER_CUSTOMS_KEPT.contains(&name) => {}
                     other => return Err(unsupported_custom(other)),
                 }
@@ -242,6 +262,10 @@ impl IndicesService {
                 None => gateway.remove_template_custom(custom).map_err(publish_failed)?,
             }
         }
+        // the cluster's persistent tasks: the snapshot's, unassigned (the
+        // caller assigns them again)
+        gateway.set_cluster_custom(crate::persistent_tasks::TYPE, state.persistent_tasks.clone()).map_err(publish_failed)?;
+        gateway.persistent_tasks = None;
         gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
         *self.cluster_settings.write().unwrap() = settings;
         Ok(())

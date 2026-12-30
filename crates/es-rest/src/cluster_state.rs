@@ -256,6 +256,23 @@ pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     Ok(Response::json(200, format!("{{{}}}", fields.join(","))))
 }
 
+/// PersistentTasksCustomMetadata.combine of the cluster's and the project's
+/// tasks (each in the API form): the larger last allocation id, the tasks
+/// of both
+fn combine_persistent_tasks(cluster: Option<Value>, project: Option<Value>) -> Option<Value> {
+    match (cluster, project) {
+        (None, None) => None,
+        (Some(t), None) | (None, Some(t)) => Some(t),
+        (Some(c), Some(p)) => {
+            let last = |v: &Value| v.get("last_allocation_id").and_then(Value::as_i64).unwrap_or(0);
+            let tasks = |v: &Value| v.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut all = tasks(&c);
+            all.extend(tasks(&p));
+            Some(serde_json::json!({ "last_allocation_id": last(&c).max(last(&p)), "tasks": all }))
+        }
+    }
+}
+
 /// DiscoveryNode.toXContent of a node that joined this one
 pub(crate) fn discovery_node_xcontent(n: &es_transport::discovery::DiscoveryNode) -> String {
     let attributes: Vec<String> = n.attributes.iter().map(|(k, v)| format!("{}:{}", string(k), string(v))).collect();
@@ -358,7 +375,9 @@ fn metadata_xcontent(
                     "index_template" => fields.push(index_templates_xcontent(svc, flat, human)?),
                     "data_stream" => fields.push(format!("{}:{}", string(name), json_value(&data_streams_api_form(v)))),
                     // Metadata.toXContentChunked reports the project's
-                    // persistent tasks with the cluster's (combined)
+                    // persistent tasks with the cluster's (combined), after
+                    // the cluster customs
+                    "persistent_tasks" => {}
                     _ => fields.push(format!("{}:{}", string(name), json_value(&v.to_json()))),
                 }
             }
@@ -386,6 +405,13 @@ fn metadata_xcontent(
                         fields.push(format!("{}:{}", string(k), json_value(&v.to_json())));
                     }
                 }
+            }
+            // PersistentTasksCustomMetadata.combine: the cluster's tasks
+            // (with their assignments) and the project's, under one key
+            let cluster_tasks = get(es_index::persistent_tasks::TYPE).is_some().then(|| svc.cluster_persistent_tasks()).transpose()?;
+            let project_tasks = view.project.iter().find(|(k, _)| k == "persistent_tasks").map(|(_, v)| v.to_json());
+            if let Some(combined) = combine_persistent_tasks(cluster_tasks.map(|t| t.api_json()), project_tasks) {
+                fields.push(format!(r#""persistent_tasks":{}"#, json_value(&combined)));
             }
             let reserved = get("reserved_state").map(SmileValue::to_json).unwrap_or_else(|| serde_json::json!({}));
             fields.push(format!(r#""reserved_state":{}"#, json_value(&reserved)));
@@ -1284,6 +1310,9 @@ fn whole_metadata(
                 if let Some(d) = svc.latest_desired_nodes()? {
                     md.cluster_customs.push(es_transport::metadata::ClusterCustom::DesiredNodes(d));
                 }
+            } else if k == es_index::persistent_tasks::TYPE {
+                // with their assignments, as the live state holds them
+                md.cluster_customs.push(es_transport::metadata::ClusterCustom::PersistentTasks(svc.cluster_persistent_tasks()?));
             } else if !known.contains(&k.as_str()) && !(k == "reserved_state" && empty) {
                 refused.push(k.clone());
             }

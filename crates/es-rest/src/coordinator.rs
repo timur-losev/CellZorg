@@ -485,6 +485,7 @@ impl Coordinator {
             removed.node.describe_without_attributes()
         );
         if let Some(node) = self.node.upgrade() {
+            node.health_info.node_left(&id);
             // the state without the node, its copies unassigned
             if let Err(e) = crate::replica_allocation::node_left(&node, &id) {
                 eprintln!("[WARN ][o.e.c.c.NodeLeftExecutor] [{}] unexpected failure during [node-left]: {}", self.local.name, e.reason);

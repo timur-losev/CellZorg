@@ -164,6 +164,8 @@ pub enum ProjectCustom {
 pub enum ClusterCustom {
     /// DesiredNodesMetadata ("desired_nodes"): the latest desired nodes
     DesiredNodes(es_index::desired_nodes::DesiredNodes),
+    /// ClusterPersistentTasksCustomMetadata ("cluster_persistent_tasks")
+    PersistentTasks(es_index::persistent_tasks::ClusterPersistentTasks),
 }
 
 impl ClusterCustom {
@@ -171,12 +173,15 @@ impl ClusterCustom {
     pub fn name(&self) -> &'static str {
         match self {
             ClusterCustom::DesiredNodes(_) => "desired_nodes",
+            ClusterCustom::PersistentTasks(_) => es_index::persistent_tasks::TYPE,
         }
     }
 
-    /// DesiredNodesMetadata.writeTo: DesiredNodes.writeTo
+    /// DesiredNodesMetadata.writeTo: DesiredNodes.writeTo;
+    /// PersistentTasks.doWriteTo
     fn write(&self, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
         match self {
+            ClusterCustom::PersistentTasks(t) => write_persistent_tasks(t, out)?,
             ClusterCustom::DesiredNodes(d) => {
                 if !version.supports(TransportVersion::from_name("remove_desired_node_version")) {
                     return err(format!("desired nodes for transport version [{version}] are not supported yet"));
@@ -252,9 +257,70 @@ impl ClusterCustom {
                 }
                 Ok(ClusterCustom::DesiredNodes(DesiredNodes::create(&history_id, nodes_version, nodes).map_err(es)?))
             }
+            es_index::persistent_tasks::TYPE => Ok(ClusterCustom::PersistentTasks(read_persistent_tasks(input)?)),
             other => err(format!("the cluster custom [{other}] is not supported yet")),
         }
     }
+}
+
+/// PersistentTasks.doWriteTo: the last allocation id, then the tasks as a
+/// map by id, each PersistentTask.writeTo. The params are a named
+/// writeable: the health node task's have no body.
+fn write_persistent_tasks(t: &es_index::persistent_tasks::ClusterPersistentTasks, out: &mut StreamOut) -> Result<()> {
+    out.write_long(t.last_allocation_id);
+    out.write_vint(t.tasks.len() as i32);
+    for task in &t.tasks {
+        if task.task_name != es_index::persistent_tasks::HEALTH_NODE_TASK {
+            return err(format!("the params of the persistent task [{}] over the transport protocol are not supported yet", task.task_name));
+        }
+        out.write_string(&task.id);
+        out.write_string(&task.id);
+        out.write_long(task.allocation_id);
+        out.write_string(&task.task_name);
+        // writeNamedWriteable(params): the name, then HealthNodeTaskParams
+        // (nothing)
+        out.write_string(&task.task_name);
+        // no state
+        out.write_bool(false);
+        out.write_optional_string(task.executor_node.as_deref());
+        out.write_string(&task.explanation);
+        out.write_optional_long(task.allocation_id_on_last_status_update);
+    }
+    Ok(())
+}
+
+/// ClusterPersistentTasksCustomMetadata(StreamInput)
+fn read_persistent_tasks(input: &mut StreamIn<'_>) -> Result<es_index::persistent_tasks::ClusterPersistentTasks> {
+    use es_index::persistent_tasks::{ClusterPersistentTasks, PersistentTask, HEALTH_NODE_TASK};
+    let last_allocation_id = input.read_long()?;
+    let n = input.read_vint()?;
+    let mut tasks = Vec::new();
+    for _ in 0..n.max(0) {
+        input.read_string()?;
+        let id = input.read_string()?;
+        let allocation_id = input.read_long()?;
+        let task_name = input.read_string()?;
+        let params = input.read_string()?;
+        if params != HEALTH_NODE_TASK {
+            return err(format!("the params of the persistent task [{params}] are not supported yet"));
+        }
+        if input.read_bool()? {
+            return err(format!("the state of the persistent task [{id}] is not supported yet"));
+        }
+        let executor_node = input.read_optional_string()?;
+        let explanation = input.read_string()?;
+        let allocation_id_on_last_status_update = input.read_optional_long()?;
+        tasks.push(PersistentTask {
+            id,
+            task_name,
+            params: es_codec::smile::SmileValue::Object(Vec::new()),
+            allocation_id,
+            executor_node,
+            explanation,
+            allocation_id_on_last_status_update,
+        });
+    }
+    Ok(ClusterPersistentTasks { last_allocation_id, tasks })
 }
 
 /// ByteSizeValue.writeTo: the size (in bytes from the version that always

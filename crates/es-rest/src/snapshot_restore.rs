@@ -917,6 +917,8 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
     // applyGlobalStateRestore
     if let Some(state) = &global_state {
         indices_service.restore_global_state(state)?;
+        // the restored persistent tasks assigned and run
+        crate::health_node::assign_and_run(node)?;
     }
     Ok(RestoreInfo {
         snapshot: id.name.clone(),

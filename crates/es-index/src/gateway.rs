@@ -267,6 +267,10 @@ pub struct GatewayState {
     /// ByteSizeValue.toString writes them) does not keep. None until they
     /// change in this process: a loaded state reads them from the custom.
     pub(crate) desired_nodes: Option<Option<crate::desired_nodes::DesiredNodes>>,
+    /// the cluster's persistent tasks as the live state holds them, with
+    /// their assignments (persistent_tasks.rs); None until they change in
+    /// this process
+    pub(crate) persistent_tasks: Option<crate::persistent_tasks::ClusterPersistentTasks>,
     /// the desired balance computations this node ran (desired_balance)
     pub(crate) balance: crate::desired_balance::Computations,
     /// the timings of the publications of the task holding the state
@@ -299,6 +303,7 @@ impl GatewayState {
                 component_order: JavaHashSet::new(),
                 index_template_order: JavaHashSet::new(),
                 desired_nodes: None,
+                persistent_tasks: None,
                 balance: Default::default(),
                 publication: None,
             };
@@ -405,6 +410,7 @@ impl GatewayState {
             component_order: JavaHashSet::new(),
             index_template_order: JavaHashSet::new(),
             desired_nodes: None,
+            persistent_tasks: None,
             balance: Default::default(),
             publication: None,
         };

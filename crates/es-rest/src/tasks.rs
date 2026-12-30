@@ -423,6 +423,20 @@ impl TaskManager {
         self.removed.notify_all();
     }
 
+    /// TaskManager.register of a task that outlives any request (a
+    /// persistent task's local task): unregistered by `unregister_detached`
+    pub fn register_detached(&self, new: NewTask<'_>) -> Arc<Task> {
+        let guard = self.register(new);
+        let task = guard.task.clone();
+        std::mem::forget(guard);
+        task
+    }
+
+    /// TaskManager.unregister of a task registered detached
+    pub fn unregister_detached(&self, id: i64) {
+        self.unregister(id);
+    }
+
     /// TaskManager.getTask
     pub fn get(&self, id: i64) -> Option<Arc<Task>> {
         self.lock().get(&id).cloned()

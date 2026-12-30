@@ -27,12 +27,13 @@
 //
 // * master_is_stable, the preflight indicator, is green: this node has
 //   been the master since it started, the only one in its history;
-// * repository_integrity: the registered repositories, as this node (the
-//   only one reporting repository health) finds them;
+// * repository_integrity: the registered repositories, as this node finds
+//   them and as the other nodes report them to it, the health node
+//   (health_node.rs);
 // * disk: Elasticsearch's nodes report their disk health to the health
-//   node every `health.reporting.local.monitor.interval` (30s); this node
-//   reads its own at the request, the report its monitor would send next
-//   (DIVERGENCES D-0060);
+//   node every `health.reporting.local.monitor.interval` (30s), and so do
+//   the nodes joined to this one; this node reads its own at the request,
+//   the report its monitor would send next (DIVERGENCES D-0060);
 // * shards_capacity: the shard limit groups over this one data node;
 // * file_settings: this node runs no file-based settings service
 //   (D-0060);
@@ -54,7 +55,7 @@
 // cluster.max_shards_per_node.frozen) cannot be set here: their defaults
 // apply.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use es_index::errors::EsException;
@@ -87,7 +88,7 @@ const CLUSTER_SHARD_LIMIT_DOCS: &str = "https://www.elastic.co/docs/reference/el
 
 /// HealthStatus, in the order of its values
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum HealthStatus {
+pub(crate) enum HealthStatus {
     Green,
     Unknown,
     Yellow,
@@ -108,6 +109,21 @@ impl HealthStatus {
 
     fn indicates_health_problem(self) -> bool {
         self > HealthStatus::Unknown
+    }
+
+    /// HealthStatus.writeTo's byte value
+    pub(crate) fn value(self) -> u8 {
+        self as u8
+    }
+
+    /// HealthStatus.from
+    fn from_value(value: u8) -> HealthStatus {
+        match value {
+            0 => HealthStatus::Green,
+            2 => HealthStatus::Yellow,
+            3 => HealthStatus::Red,
+            _ => HealthStatus::Unknown,
+        }
     }
 }
 
@@ -401,14 +417,33 @@ fn repository_integrity(node: &Node, svc: &IndicesService, verbose: bool, size: 
         .filter(|r| r.generation == es_index::repositories_metadata::CORRUPTED_REPO_GEN)
         .map(|r| r.name.clone())
         .collect();
+    // RepositoryHealthAnalyzer: the repositories health information of
+    // every node, this one's and what the others sent the health node
+    let mut by_node = vec![(node.local.id.clone(), crate::health_node::local_repositories_health(node)?)];
+    by_node.extend(crate::health_node::repositories_info_by_node(node));
+    let names: BTreeMap<String, String> =
+        crate::node_fanout::followers(node).into_iter().map(|(n, _)| (n.id.clone(), n.name.clone())).collect();
+    let name_of = |id: &str| if id == node.local.id { Some(node.local.name.clone()) } else { names.get(id).cloned() };
     let mut unknown = BTreeSet::new();
     let mut invalid = BTreeSet::new();
-    for r in &repos {
-        if r.repo_type != "fs" {
-            unknown.insert(r.name.clone());
-        } else if crate::repositories::create_repository(node, r).is_err() {
-            invalid.insert(r.name.clone());
+    let mut nodes_with_unknown = Vec::new();
+    let mut nodes_with_invalid = Vec::new();
+    for (id, info) in &by_node {
+        // a node no longer in the cluster is not resolved
+        let Some(name) = name_of(id) else { continue };
+        unknown.extend(info.unknown.iter().cloned());
+        if !info.unknown.is_empty() {
+            nodes_with_unknown.push((id.clone(), name.clone()));
         }
+        invalid.extend(info.invalid.iter().cloned());
+        if !info.invalid.is_empty() {
+            nodes_with_invalid.push((id.clone(), name));
+        }
+    }
+    // DISCOVERY_NODE_COMPARATOR: by name, then id
+    for nodes in [&mut nodes_with_unknown, &mut nodes_with_invalid] {
+        nodes.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        nodes.truncate(size);
     }
     let status = if corrupted.is_empty() && unknown.is_empty() && invalid.is_empty() { HealthStatus::Green } else { HealthStatus::Yellow };
     let symptom = if status == HealthStatus::Green {
@@ -457,7 +492,6 @@ fn repository_integrity(node: &Node, svc: &IndicesService, verbose: bool, size: 
     };
     let mut diagnosis = Vec::new();
     if verbose {
-        let this_node = || vec![(node.local.id.clone(), node.local.name.clone())];
         if !corrupted.is_empty() {
             diagnosis.push(Diagnosis {
                 definition: Definition::new(
@@ -481,7 +515,7 @@ fn repository_integrity(node: &Node, svc: &IndicesService, verbose: bool, size: 
                 ),
                 resources: vec![
                     Resource::SnapshotRepositories(unknown.iter().take(size).cloned().collect()),
-                    Resource::Nodes(this_node().into_iter().take(size).collect()),
+                    Resource::Nodes(nodes_with_unknown.clone()),
                 ],
             });
         }
@@ -496,7 +530,7 @@ fn repository_integrity(node: &Node, svc: &IndicesService, verbose: bool, size: 
                 ),
                 resources: vec![
                     Resource::SnapshotRepositories(invalid.iter().take(size).cloned().collect()),
-                    Resource::Nodes(this_node().into_iter().take(size).collect()),
+                    Resource::Nodes(nodes_with_invalid.clone()),
                 ],
             });
         }
@@ -508,77 +542,146 @@ fn repository_integrity(node: &Node, svc: &IndicesService, verbose: bool, size: 
 
 /// DiskHealthTracker.determineCurrentHealth for this node: its least
 /// available data path against the watermarks (no shard relocates here).
-fn node_disk_health(node: &Node, svc: &IndicesService) -> HealthStatus {
+pub(crate) fn node_disk_health(node: &Node, svc: &IndicesService) -> (HealthStatus, Option<i32>) {
+    use es_transport::health_info::{
+        CAUSE_NODE_HAS_NO_DISK_STATS, CAUSE_NODE_OVER_HIGH_THRESHOLD, CAUSE_NODE_OVER_THE_FLOOD_STAGE_THRESHOLD,
+    };
     let path = std::path::absolute(svc.data_path()).unwrap_or_else(|_| svc.data_path().to_path_buf());
     let Some(usage) = crate::fs_probe::fs_info(&path).filter(|fs| fs.total >= 0) else {
-        // Cause.NODE_HAS_NO_DISK_STATS
-        return HealthStatus::Unknown;
+        return (HealthStatus::Unknown, Some(CAUSE_NODE_HAS_NO_DISK_STATS));
     };
     let w = &node.settings.disk_watermarks;
     if usage.available < w.flood_stage.free_bytes_threshold(usage.total) {
-        HealthStatus::Red
+        (HealthStatus::Red, Some(CAUSE_NODE_OVER_THE_FLOOD_STAGE_THRESHOLD))
     } else if usage.available < w.high.free_bytes_threshold(usage.total) {
-        // a data node with no relocating shard
-        HealthStatus::Yellow
+        // a data node with no relocating shard (no shard relocates here)
+        (HealthStatus::Yellow, Some(CAUSE_NODE_OVER_HIGH_THRESHOLD))
     } else {
-        HealthStatus::Green
+        (HealthStatus::Green, None)
     }
 }
 
-/// DiskHealthIndicatorService.calculate with this node's disk health info
-/// (DiskHealthAnalyzer: the node is a data node), the only one known.
+/// A node of the cluster as DiskHealthAnalyzer reads it: its disk health
+/// info (None when the health node holds none for it) and the indices with
+/// a shard copy on it (RoutingNode.copyIndices).
+struct NodeDisk {
+    id: String,
+    name: String,
+    roles: Vec<String>,
+    health: Option<HealthStatus>,
+    indices: BTreeSet<String>,
+}
+
+impl NodeDisk {
+    fn can_contain_data(&self) -> bool {
+        self.roles.iter().any(|r| role_can_contain_data(r))
+    }
+}
+
+/// The cluster's nodes with their disk health info: this node's from its
+/// own disk, each other node's as it sent it to this node, the health node
+/// (health_node.rs)
+fn nodes_disk(node: &Node, svc: &IndicesService) -> Vec<NodeDisk> {
+    let mut local_indices = BTreeSet::new();
+    for index in svc.all() {
+        local_indices.insert(index.name().to_string());
+    }
+    for name in svc.foreign().keys() {
+        local_indices.insert(name.clone());
+    }
+    let mut nodes = vec![NodeDisk {
+        id: node.local.id.clone(),
+        name: node.local.name.clone(),
+        roles: node.local.roles.iter().map(|r| r.to_string()).collect(),
+        health: Some(node_disk_health(node, svc).0),
+        indices: local_indices,
+    }];
+    let reported = crate::health_node::disk_info_by_node(node);
+    for (n, _) in crate::node_fanout::followers(node) {
+        let mut indices = BTreeSet::new();
+        for index in svc.all() {
+            let on_node = index.replica_copies().iter().flatten().any(|c| c.assigned().is_some_and(|a| a.node_id == n.id));
+            if on_node {
+                indices.insert(index.name().to_string());
+            }
+        }
+        let health = reported.iter().find(|(id, _)| *id == n.id).map(|(_, d)| HealthStatus::from_value(d.status));
+        nodes.push(NodeDisk { id: n.id.clone(), name: n.name.clone(), roles: n.roles.clone(), health, indices });
+    }
+    nodes
+}
+
+/// DiskHealthIndicatorService.calculate: DiskHealthAnalyzer over the disk
+/// health info of the cluster's nodes (this node's always known).
 fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> IndicatorResult {
     const NAME: &str = "disk";
-    let node_health = node_disk_health(node, svc);
+    let nodes = nodes_disk(node, svc);
     // the indices with an INDEX_READ_ONLY_ALLOW_DELETE_BLOCK
     let mut blocked = BTreeSet::new();
-    // the indices with a shard copy on the node (RoutingNode.copyIndices)
-    let mut on_node = BTreeSet::new();
     for index in svc.all() {
-        on_node.insert(index.name().to_string());
         if index.setting_text("index.blocks.read_only_allow_delete").as_deref() == Some("true") {
             blocked.insert(index.name().to_string());
         }
     }
     for (name, f) in svc.foreign() {
-        on_node.insert(name.clone());
         if f.metadata.pointer("/settings/index.blocks.read_only_allow_delete").and_then(Value::as_str) == Some("true") {
             blocked.insert(name.clone());
         }
     }
-    let unhealthy = node_health.indicates_health_problem();
-    let status = if !unhealthy {
-        if blocked.is_empty() { HealthStatus::Green } else { HealthStatus::Red }
-    } else {
-        node_health.max(if blocked.is_empty() { HealthStatus::Green } else { HealthStatus::Red })
-    };
-    let roles = &node.local.roles;
-    // the unhealthy data nodes and the indices at risk on them
-    let data_nodes = usize::from(unhealthy);
-    let at_risk = if unhealthy { on_node } else { BTreeSet::new() };
+    // the unhealthy nodes: data nodes, master nodes (that cannot contain
+    // data) and the others, by status
+    let mut status = if blocked.is_empty() { HealthStatus::Green } else { HealthStatus::Red };
+    let mut data_nodes: Vec<&NodeDisk> = Vec::new();
+    let mut master_nodes: Vec<(HealthStatus, &NodeDisk)> = Vec::new();
+    let mut other_nodes: Vec<(HealthStatus, &NodeDisk)> = Vec::new();
+    let mut affected_roles: BTreeSet<&str> = BTreeSet::new();
+    for n in &nodes {
+        let Some(h) = n.health.filter(|h| h.indicates_health_problem()) else { continue };
+        status = status.max(h);
+        affected_roles.extend(n.roles.iter().map(String::as_str));
+        if n.can_contain_data() {
+            data_nodes.push(n);
+        } else if n.roles.iter().any(|r| r == "master") {
+            master_nodes.push((h, n));
+        } else {
+            other_nodes.push((h, n));
+        }
+    }
+    // DISCOVERY_NODE_COMPARATOR: by name, then id
+    let by_name = |a: &&NodeDisk, b: &&NodeDisk| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id));
+    data_nodes.sort_by(by_name);
+    master_nodes.sort_by(|a, b| by_name(&a.1, &b.1));
+    other_nodes.sort_by(|a, b| by_name(&a.1, &b.1));
+    let at_risk: BTreeSet<String> = data_nodes.iter().flat_map(|n| n.indices.iter().cloned()).collect();
+    let non_data = master_nodes.len() + other_nodes.len();
     let symptom = if status == HealthStatus::Green {
         "The cluster has enough available disk space.".to_string()
     } else if !blocked.is_empty() {
         let mut s = format!("{} {} {} not allowed to be updated.", blocked.len(), indices_noun(blocked.len()), are(blocked.len()));
-        if data_nodes > 0 {
-            s.push_str(&format!(
-                " {data_nodes} {} {} out of disk or running low on disk space.",
-                regular_noun("node", data_nodes),
-                are(data_nodes)
-            ));
+        if !data_nodes.is_empty() {
+            let n = data_nodes.len();
+            s.push_str(&format!(" {n} {} {} out of disk or running low on disk space.", regular_noun("node", n), are(n)));
         } else {
             s.push_str(" The cluster is recovering and ingest capabilities should be restored within a few minutes.");
         }
+        if non_data > 0 {
+            let roles: BTreeSet<&str> =
+                master_nodes.iter().chain(&other_nodes).flat_map(|(_, n)| n.roles.iter().map(String::as_str)).collect();
+            s.push_str(&format!(
+                " {non_data} {} with roles: [{}] {} out of disk or running low on disk space.",
+                regular_noun("node", non_data),
+                roles.into_iter().collect::<Vec<_>>().join(", "),
+                are(non_data)
+            ));
+        }
         s
     } else {
-        let mut sorted = roles.clone();
-        sorted.sort();
-        sorted.dedup();
+        let n = data_nodes.len() + non_data;
         format!(
-            "{data_nodes} {} with roles: [{}] {} out of disk or running low on disk space.",
-            regular_noun("node", data_nodes),
-            sorted.join(", "),
-            are(data_nodes)
+            "{n} {} with roles: [{}] {} out of disk or running low on disk space.",
+            regular_noun("node", n),
+            affected_roles.iter().copied().collect::<Vec<_>>().join(", "),
+            are(n)
         )
     };
     let mut impacts = Vec::new();
@@ -607,24 +710,24 @@ fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Indica
                     areas: &[ImpactArea::Ingest],
                 });
             }
-            if data_nodes > 0 {
+            if !data_nodes.is_empty() {
+                let n = data_nodes.len();
                 impacts.push(Impact {
                     indicator: NAME,
                     id: "ingest_capability_at_risk",
                     severity: 2,
                     description: format!(
-                        "{data_nodes} {} {} out of disk or running low on disk space. {} {} cannot be used to store data anymore.",
-                        regular_noun("node", data_nodes),
-                        are(data_nodes),
-                        these(data_nodes),
-                        regular_noun("node", data_nodes)
+                        "{n} {} {} out of disk or running low on disk space. {} {} cannot be used to store data anymore.",
+                        regular_noun("node", n),
+                        are(n),
+                        these(n),
+                        regular_noun("node", n)
                     ),
                     areas: &[ImpactArea::DeploymentManagement],
                 });
             }
         }
-        // the affected roles: the unhealthy node's
-        if unhealthy && roles.contains(&"master") {
+        if affected_roles.contains("master") {
             impacts.push(Impact {
                 indicator: NAME,
                 id: "cluster_stability_at_risk",
@@ -633,62 +736,77 @@ fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Indica
                 areas: &[ImpactArea::DeploymentManagement],
             });
         }
-        if unhealthy {
-            let mut other: Vec<&str> =
-                roles.iter().copied().filter(|r| !role_can_contain_data(r) && *r != "master").collect();
-            other.sort();
-            other.dedup();
-            if !other.is_empty() {
-                impacts.push(Impact {
-                    indicator: NAME,
-                    id: "cluster_functionality_unavailable",
-                    severity: 3,
-                    description: format!("The [{}] functionality might be impaired.", other.join(", ")),
-                    areas: &[ImpactArea::DeploymentManagement],
+        let other: Vec<&str> = affected_roles.iter().copied().filter(|r| !role_can_contain_data(r) && *r != "master").collect();
+        if !other.is_empty() {
+            impacts.push(Impact {
+                indicator: NAME,
+                id: "cluster_functionality_unavailable",
+                severity: 3,
+                description: format!("The [{}] functionality might be impaired.", other.join(", ")),
+                areas: &[ImpactArea::DeploymentManagement],
+            });
+        }
+    }
+    let mut diagnosis = Vec::new();
+    if verbose && status != HealthStatus::Green {
+        if !blocked.is_empty() || !data_nodes.is_empty() {
+            let affected: BTreeSet<String> = blocked.union(&at_risk).cloned().collect();
+            let mut resources = Vec::new();
+            if !data_nodes.is_empty() {
+                resources.push(Resource::Nodes(data_nodes.iter().take(size).map(|n| (n.id.clone(), n.name.clone())).collect()));
+            }
+            if !affected.is_empty() {
+                resources.push(index_resource(svc, &affected, size));
+            }
+            let n = affected.len();
+            let cause = if n == 0 {
+                "Disk is almost full.".to_string()
+            } else {
+                format!(
+                    "{n} {} {} on nodes that have run or are likely to run out of disk space, this can temporarily disable \
+                     writing on {} {}.",
+                    indices_noun(n),
+                    regular_verb("reside", n),
+                    these(n),
+                    indices_noun(n)
+                )
+            };
+            diagnosis.push(Diagnosis {
+                definition: Definition::new(
+                    NAME,
+                    "add_disk_capacity_data_nodes",
+                    cause,
+                    "Enable autoscaling (if applicable), add disk capacity or free up disk space to resolve this. If you have \
+                     already taken action please wait for the rebalancing to complete.",
+                    "https://ela.st/fix-data-disk",
+                ),
+                resources,
+            });
+        }
+        // createNonDataNodeDiagnosis: master nodes then the others, RED
+        // before YELLOW
+        for (group, master) in [(&master_nodes, true), (&other_nodes, false)] {
+            for s in [HealthStatus::Red, HealthStatus::Yellow] {
+                let of: Vec<(String, String)> =
+                    group.iter().filter(|(h, _)| *h == s).take(size).map(|(_, n)| (n.id.clone(), n.name.clone())).collect();
+                if of.is_empty() {
+                    continue;
+                }
+                diagnosis.push(Diagnosis {
+                    definition: Definition::new(
+                        NAME,
+                        if master { "add_disk_capacity_master_nodes" } else { "add_disk_capacity" },
+                        if s == HealthStatus::Red { "Disk is full." } else { "The cluster is running low on disk space." },
+                        "Please add capacity to the current nodes, or replace them with ones with higher capacity.",
+                        if master { "https://ela.st/fix-master-disk" } else { "https://ela.st/fix-disk-space" },
+                    ),
+                    resources: vec![Resource::Nodes(of)],
                 });
             }
         }
     }
-    let mut diagnosis = Vec::new();
-    if verbose && status != HealthStatus::Green && (!blocked.is_empty() || data_nodes > 0) {
-        let affected: BTreeSet<String> = blocked.union(&at_risk).cloned().collect();
-        let mut resources = Vec::new();
-        if data_nodes > 0 {
-            let nodes = vec![(node.local.id.clone(), node.local.name.clone())];
-            resources.push(Resource::Nodes(nodes.into_iter().take(size).collect()));
-        }
-        if !affected.is_empty() {
-            resources.push(index_resource(svc, &affected, size));
-        }
-        let n = affected.len();
-        let cause = if n == 0 {
-            "Disk is almost full.".to_string()
-        } else {
-            format!(
-                "{n} {} {} on nodes that have run or are likely to run out of disk space, this can temporarily disable writing \
-                 on {} {}.",
-                indices_noun(n),
-                regular_verb("reside", n),
-                these(n),
-                indices_noun(n)
-            )
-        };
-        diagnosis.push(Diagnosis {
-            definition: Definition::new(
-                NAME,
-                "add_disk_capacity_data_nodes",
-                cause,
-                "Enable autoscaling (if applicable), add disk capacity or free up disk space to resolve this. If you have \
-                 already taken action please wait for the rebalancing to complete.",
-                "https://ela.st/fix-data-disk",
-            ),
-            resources,
-        });
-    }
-    // countNodesByHealthStatus over the cluster's nodes: no other node
-    // reports its disk health info here (there is no health node), so
-    // each counts as UNKNOWN
-    let others = crate::node_fanout::followers(node).len() as i64;
+    // countNodesByHealthStatus over the cluster's nodes: a node without
+    // disk health info counts as UNKNOWN
     let details = if verbose {
         details(|b| {
             b.field_i64("indices_with_readonly_block", blocked.len() as i64);
@@ -699,8 +817,8 @@ fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Indica
                     HealthStatus::Yellow => "nodes_over_high_watermark",
                     HealthStatus::Red => "nodes_over_flood_stage_watermark",
                 };
-                let unknown = if s == HealthStatus::Unknown { others } else { 0 };
-                b.field_i64(key, i64::from(s == node_health) + unknown);
+                let count = nodes.iter().filter(|n| n.health.unwrap_or(HealthStatus::Unknown) == s).count();
+                b.field_i64(key, count as i64);
             }
         })
     } else {

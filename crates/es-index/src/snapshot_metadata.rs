@@ -16,6 +16,8 @@
 //   cluster/metadata/DataStream.java (snapshot, isAnyIndexMissing, toXContent)
 //   cluster/metadata/DataStreamAlias.java (intersect, toXContent)
 //   ingest/IngestMetadata.java (context, toXContentChunked)
+//   persistent/PersistentTasksCustomMetadata.java (combine; the tasks
+//     outside the API context)
 //
 // The global metadata a snapshot stores (meta-<snapshot uuid>.dat): the
 // cluster's metadata in the SNAPSHOT context, rendered without the binary
@@ -309,14 +311,24 @@ pub fn snapshot_global_metadata(
         }
         fields.extend(project_fields(project, data_streams)?);
         let mut reserved = SmileValue::Object(Vec::new());
+        let mut persistent_tasks = None;
         for (k, v) in stored {
             match k.as_str() {
                 name if METADATA_FIELDS.contains(&name) => {}
                 "projects" => {}
                 "reserved_state" => reserved = v.clone(),
                 name if CLUSTER_CUSTOMS_NOT_SNAPSHOTTED.contains(&name) => {}
+                // the stored form is the SNAPSHOT context's (no allocation
+                // ids or assignments)
+                crate::persistent_tasks::TYPE => persistent_tasks = Some(v.clone()),
                 other => return Err(unsupported_custom(other)),
             }
+        }
+        // the cluster's persistent tasks, combined with the project's (it
+        // has none here) under PersistentTasksCustomMetadata.TYPE, after
+        // the other customs
+        if let Some(tasks) = persistent_tasks {
+            fields.push(("persistent_tasks".to_string(), tasks));
         }
         // "make order deterministic": reserved state sorted by namespace
         if let SmileValue::Object(entries) = &mut reserved {
