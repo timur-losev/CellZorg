@@ -2867,6 +2867,54 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
                 }),
         ),
         InternalBody::WeightedAvg { format, sum, weight } => ShardAgg::WeightedAvg { sum, weight, format: format_of(&format)? },
+        // a shard's composite: one format a source for all its buckets
+        InternalBody::Composite(c) => {
+            use super::composite::{Part, PartFormat};
+            let formats = c
+                .formats
+                .iter()
+                .map(|f| {
+                    Ok(match f {
+                        DocValueFormat::Raw => PartFormat::Raw,
+                        DocValueFormat::Bool => PartFormat::Boolean,
+                        DocValueFormat::Ip => PartFormat::Ip,
+                        DocValueFormat::Tsid => PartFormat::Tsid,
+                        DocValueFormat::DateTime { pattern, locale, zone, nanos, .. } => {
+                            let locale =
+                                es_data::date::parse_locale(locale).ok_or_else(|| EsException::internal(format!("an unknown locale [{locale}]")))?;
+                            let f = es_data::date::mapped_formatter(pattern, locale)
+                                .map_err(|e| EsException::internal(format!("the date format [{pattern}] of a shard result: {e:?}")))?;
+                            let zone = es_data::java_time::TimeZone::of(zone)
+                                .ok_or_else(|| EsException::internal(format!("an unknown time zone [{zone}]")))?;
+                            PartFormat::Date { f, zone, nanos: *nanos }
+                        }
+                        other => return Err(not_supported(&format!("a composite key in the format {other:?} from another node"))),
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            let mut buckets = Vec::with_capacity(c.buckets.len());
+            for bk in c.buckets {
+                if bk.formats != c.formats {
+                    return Err(not_supported("a composite whose buckets have their own formats from another node"));
+                }
+                let key = bk
+                    .key
+                    .into_iter()
+                    .map(|g| {
+                        Ok(match g {
+                            Generic::Null => Part::Missing,
+                            Generic::Long(v) => Part::Long(v),
+                            Generic::Int(v) => Part::Long(v.into()),
+                            Generic::Double(v) => Part::Double(core_codec_lucene::segment_writer::double_to_sortable_long(v)),
+                            Generic::BytesRef(bytes) => Part::Bytes(bytes),
+                            other => return Err(EsException::internal(format!("a composite key part {other:?}"))),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, EsException>>()?;
+                buckets.push(super::Bucket { key, count: bk.doc_count.max(0) as u64, subs: subs(bk.aggs)? });
+            }
+            ShardAgg::Composite(Box::new(super::composite::ShardComposite::of_parts(formats, buckets, c.early_terminated)))
+        }
         // the t-digest percentiles and ranks: the state a shard sent, none
         // when it collected nothing
         InternalBody::Percentiles { format, state, .. } => {

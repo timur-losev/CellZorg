@@ -1031,6 +1031,12 @@ pub struct ShardComposite {
 }
 
 impl ShardComposite {
+    /// A shard result another node sent (its formats, buckets in order
+    /// and whether it terminated early)
+    pub(crate) fn of_parts(formats: Vec<PartFormat>, buckets: Vec<Bucket<Vec<Part>>>, early_terminated: bool) -> ShardComposite {
+        ShardComposite { formats, buckets, early_terminated }
+    }
+
     /// Each source's key format and the buckets, in order (what the
     /// transport form of the shard result is made of)
     pub(crate) fn parts(&self) -> (&[PartFormat], &[Bucket<Vec<Part>>]) {

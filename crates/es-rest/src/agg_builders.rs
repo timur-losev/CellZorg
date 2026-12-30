@@ -29,6 +29,9 @@
 //     (TDIGEST_PARSER, HDR_PARSER), metrics/PercentilesConfig.java (defaults),
 //     metrics/TDigestExecutionHint.java (parse),
 //     metrics/{MedianAbsoluteDeviation,WeightedAvg}AggregationBuilder.java
+//   bucket/composite/{CompositeAggregationBuilder,CompositeValuesSourceParserHelper,
+//     CompositeValuesSourceBuilder,DateHistogramValuesSourceBuilder,
+//     HistogramValuesSourceBuilder}.java (their parsers and defaults)
 //
 // and, under server/src/main/java/org/elasticsearch/search/aggregations/pipeline/:
 //   AbstractPipelineAggregationBuilder.java (writeTo), BucketHelpers.java
@@ -50,7 +53,7 @@ use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
-    FieldConfig, IncludeExclude, IntervalType, LongBounds, MetricType, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, TermsBuilder, ValuesSource, WireRange,
+    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MetricType, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
 };
 use es_codec::stream::StreamOut;
 use serde_json::Value;
@@ -151,8 +154,82 @@ fn values_source(body: &serde_json::Map<String, Value>) -> Result<ValuesSource, 
         value_type: body.get("value_type").map(|v| value_type(&text(v))).transpose()?,
         format: body.get("format").map(text),
         missing: body.get("missing").map(generic).unwrap_or(Generic::Null),
-        time_zone: body.get("time_zone").map(text),
+        time_zone: body.get("time_zone").map(zone_id),
     })
+}
+
+/// A time_zone as the parsers read it: a string as ZoneId.of keeps it, a
+/// number of hours as ZoneOffset.ofHours names it
+fn zone_id(v: &Value) -> String {
+    match v.as_i64() {
+        Some(0) => "Z".to_string(),
+        Some(h) => format!("{}{:02}:00", if h < 0 { '-' } else { '+' }, h.unsigned_abs()),
+        None => text(v),
+    }
+}
+
+/// CompositeAggregationBuilder.PARSER: its sources (each a name over a
+/// terms, histogram or date_histogram source with the fields
+/// CompositeValuesSourceParserHelper declares, missing_order and order
+/// by default "default" and "asc"), size (10) and after key
+fn composite(body: &serde_json::Map<String, Value>) -> Result<BuilderKind, EsException> {
+    let mut sources = Vec::new();
+    for item in body.get("sources").and_then(Value::as_array).into_iter().flatten() {
+        let Some((name, typed)) = item.as_object().and_then(|o| o.iter().next()) else { continue };
+        let Some((ty, s)) = typed.as_object().and_then(|o| o.iter().next()) else { continue };
+        let empty = serde_json::Map::new();
+        let s = s.as_object().unwrap_or(&empty);
+        if s.contains_key("script") {
+            return Err(not_supported("an aggregation's script"));
+        }
+        let kind = match ty.as_str() {
+            "terms" => CompositeSourceKind::Terms,
+            "histogram" => CompositeSourceKind::Histogram { interval: s.get("interval").and_then(Value::as_f64).unwrap_or(0.0) },
+            "date_histogram" => {
+                let (mut interval, mut interval_type) = (None, IntervalType::None);
+                if let Some(v) = s.get("calendar_interval") {
+                    (interval, interval_type) = (Some(text(v)), IntervalType::Calendar);
+                }
+                if let Some(v) = s.get("fixed_interval") {
+                    (interval, interval_type) = (Some(text(v)), IntervalType::Fixed);
+                }
+                let offset = match s.get("offset") {
+                    Some(Value::Number(n)) => n.as_i64().unwrap_or_default(),
+                    Some(other) => parse_string_offset(&text(other))?,
+                    None => 0,
+                };
+                CompositeSourceKind::DateHistogram { interval, interval_type, time_zone: s.get("time_zone").map(zone_id), offset }
+            }
+            other => return Err(not_supported(&format!("the [{other}] source of a composite aggregation"))),
+        };
+        let missing_order = match s.get("missing_order").map(|v| text(v).to_lowercase()) {
+            None => 0,
+            Some(o) => MISSING_ORDERS
+                .iter()
+                .position(|m| *m == o)
+                .ok_or_else(|| EsException::illegal_argument(format!("Unknown MissingOrder value [{o}]")))?,
+        };
+        let order = match s.get("order").map(|v| text(v).to_lowercase()).as_deref() {
+            None | Some("asc") => 0,
+            Some("desc") => 1,
+            Some(other) => return Err(EsException::illegal_argument(format!("Unknown SortOrder [{other}]"))),
+        };
+        sources.push(CompositeSource {
+            name: name.clone(),
+            field: s.get("field").map(text),
+            value_type: s.get("value_type").map(|v| value_type(&text(v))).transpose()?,
+            missing_bucket: s.get("missing_bucket").map(boolean).unwrap_or(false),
+            missing_order,
+            order,
+            format: s.get("format").map(text),
+            kind,
+        });
+    }
+    Ok(BuilderKind::Composite(Box::new(CompositeBuilder {
+        sources,
+        size: body.get("size").map(|v| int(v, "size")).transpose()?.unwrap_or(10) as i32,
+        after: body.get("after").map(generic),
+    })))
 }
 
 fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsException> {
@@ -193,6 +270,7 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
             hint: body.get("execution_hint").map(|h| execution_hint(&text(h))).transpose()?,
         },
         "weighted_avg" => weighted_avg(body)?,
+        "composite" => composite(body)?,
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -831,6 +909,29 @@ mod tests {
         assert_eq!(fields.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["weight", "value"]);
         assert!(tree_of(&serde_json::json!({"r": {"percentile_ranks": {"field": "v"}}})).is_err());
         assert!(tree_of(&serde_json::json!({"p": {"percentiles": {"field": "v", "tdigest": {}, "hdr": {}}}})).is_err());
+    }
+
+    #[test]
+    fn composite_sources_take_their_builders_defaults() {
+        let tree = tree_of(&serde_json::json!({"c": {"composite": {"sources": [
+            {"k": {"terms": {"field": "k"}}},
+            {"d": {"date_histogram": {"field": "d", "calendar_interval": "1d", "time_zone": -3, "offset": "+1h", "order": "desc", "missing_order": "LAST"}}}
+        ], "after": {"k": "a"}}}}))
+        .unwrap();
+        let BuilderKind::Composite(c) = &tree.aggs[0].kind else { panic!("composite") };
+        assert_eq!((c.size, c.sources.len(), c.after.is_some()), (10, 2, true));
+        assert_eq!((c.sources[0].order, c.sources[0].missing_order, c.sources[0].missing_bucket), (0, 0, false));
+        assert_eq!((c.sources[1].order, c.sources[1].missing_order), (1, 2));
+        assert_eq!(
+            c.sources[1].kind,
+            CompositeSourceKind::DateHistogram {
+                interval: Some("1d".into()),
+                interval_type: IntervalType::Calendar,
+                time_zone: Some("-03:00".into()),
+                offset: 3_600_000
+            }
+        );
+        assert!(tree_of(&serde_json::json!({"c": {"composite": {"sources": [{"g": {"geotile_grid": {"field": "p"}}}]}}})).is_err());
     }
 
     #[test]
