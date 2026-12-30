@@ -166,6 +166,11 @@ pub struct BinaryRange {
 }
 
 impl BinaryRange {
+    /// A range as another node's result carries it
+    pub(crate) fn of_parts(key: Option<String>, from: Option<[u8; 16]>, to: Option<[u8; 16]>) -> BinaryRange {
+        BinaryRange { key, from, to }
+    }
+
     /// The key and the encoded bounds (the transport form of the bucket)
     pub(crate) fn parts(&self) -> (Option<&str>, Option<&[u8; 16]>, Option<&[u8; 16]>) {
         (self.key.as_deref(), self.from.as_ref(), self.to.as_ref())

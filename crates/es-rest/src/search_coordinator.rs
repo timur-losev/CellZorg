@@ -34,7 +34,9 @@
 // aggregations (agg_builders.rs: terms, the numeric metrics, cardinality,
 // filter, filters, missing, global, nested, reverse_nested, histogram,
 // date_histogram, range, date_range, percentiles, percentile_ranks,
-// median_absolute_deviation, weighted_avg and composite, and the pipeline aggregations of
+// median_absolute_deviation, weighted_avg, composite, ip_range, ip_prefix,
+// geo_bounds, geo_centroid, geohash_grid, geotile_grid, geo_distance,
+// adjacency_matrix, sampler and diversified_sampler, and the pipeline aggregations of
 // bucket metrics, cumulative_sum, derivative, serial_diff, bucket_script,
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results

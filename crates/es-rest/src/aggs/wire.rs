@@ -2927,7 +2927,58 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
             digest: Some(sketch.digest).filter(|d| d.size() > 0).map(Box::new),
         },
         InternalBody::Hdr { format, state, .. } => ShardAgg::Hdr { format: format_of(&format)?, histogram: state.map(|s| Box::new(s.0)) },
+        // an UnmappedSampler carries no sub-aggregations
+        InternalBody::Single { kind: SingleKind::UnmappedSampler, doc_count, aggs } if aggs.is_empty() => {
+            ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: Vec::new() }
+        }
         InternalBody::Single { doc_count, aggs, .. } => ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: subs(aggs)? },
+        InternalBody::Adjacency(buckets) => ShardAgg::Adjacency(
+            buckets
+                .into_iter()
+                .map(|b| Ok((b.key.unwrap_or_default(), b.doc_count.max(0) as u64, subs(b.aggs)?)))
+                .collect::<Result<Vec<_>, EsException>>()?,
+        ),
+        InternalBody::IpRange { buckets, .. } => {
+            let bound = |b: Option<Vec<u8>>| -> Result<Option<[u8; 16]>, EsException> {
+                b.map(|v| <[u8; 16]>::try_from(v.as_slice()).map_err(|_| EsException::internal(format!("an ip range bound of {} bytes", v.len()))))
+                    .transpose()
+            };
+            let mut ranges = Vec::new();
+            let mut counts = Vec::new();
+            for x in buckets {
+                ranges.push(super::ip_range::BinaryRange::of_parts(x.key, bound(x.from)?, bound(x.to)?));
+                counts.push((x.doc_count.max(0) as u64, subs(x.aggs)?));
+            }
+            ShardAgg::IpRange(Box::new(super::ip_range::ShardIpRange { ranges, buckets: counts }))
+        }
+        InternalBody::IpPrefix { buckets, .. } => ShardAgg::IpPrefix(Box::new(super::ip_prefix::ShardIpPrefix {
+            buckets: buckets
+                .into_iter()
+                .map(|b| Ok((b.key, b.doc_count.max(0) as u64, subs(b.aggs)?)))
+                .collect::<Result<Vec<_>, EsException>>()?,
+        })),
+        InternalBody::GeoBounds { top, bottom, pos_left, pos_right, neg_left, neg_right, .. } => {
+            ShardAgg::GeoBounds { top, bottom, pos_left, pos_right, neg_left, neg_right }
+        }
+        InternalBody::GeoCentroid { centroid, count } => ShardAgg::GeoCentroid { centroid, count: count.max(0) as u64 },
+        // the cells by id, as this node's shards keep them
+        InternalBody::GeoGrid { buckets, .. } => {
+            let mut buckets = buckets
+                .into_iter()
+                .map(|b| Ok(super::Bucket { key: b.hash, count: b.doc_count.max(0) as u64, subs: subs(b.aggs)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by_key(|b| b.key);
+            ShardAgg::GeoGrid { buckets }
+        }
+        InternalBody::GeoDistance { buckets, .. } => {
+            let mut ranges = Vec::new();
+            let mut counts = Vec::new();
+            for x in buckets {
+                ranges.push(super::range::Built { key: x.key, from: x.from, to: x.to, original_from: x.from, original_to: x.to });
+                counts.push((x.doc_count.max(0) as u64, subs(x.aggs)?));
+            }
+            ShardAgg::Range(Box::new(super::range::ShardRange { format: super::range::RangeFormat::Numeric(HistFormat::Raw), ranges, buckets: counts }))
+        }
         // a histogram's buckets by key ascending, each double key as a
         // sortable long; with min_doc_count 0, the sub-aggregations' empty
         // results
@@ -3083,8 +3134,8 @@ mod tests {
         );
         // a result in the wrong place, and a type not read
         assert!(shard_aggs_of(&request.aggs, vec![stats(1, 1.0, 1.0, 1.0), terms(Vec::new())]).is_err());
-        let geo = agg("t", InternalBody::GeoCentroid { centroid: None, count: 0 });
-        assert!(shard_aggs_of(&request.aggs, vec![geo, stats(1, 1.0, 1.0, 1.0)]).is_err());
+        let matrix = agg("t", InternalBody::MatrixStats { stats: None, results: None });
+        assert!(shard_aggs_of(&request.aggs, vec![matrix, stats(1, 1.0, 1.0, 1.0)]).is_err());
     }
 
     #[test]

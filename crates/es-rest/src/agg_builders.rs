@@ -32,6 +32,15 @@
 //   bucket/composite/{CompositeAggregationBuilder,CompositeValuesSourceParserHelper,
 //     CompositeValuesSourceBuilder,DateHistogramValuesSourceBuilder,
 //     HistogramValuesSourceBuilder}.java (their parsers and defaults)
+//   bucket/range/{IpRangeAggregationBuilder,GeoDistanceAggregationBuilder}.java,
+//     bucket/prefix/IpPrefixAggregationBuilder.java,
+//     metrics/{GeoBoundsAggregationBuilder,GeoCentroidAggregationBuilder}.java,
+//     bucket/geogrid/GeoGridAggregationBuilder.java,
+//     bucket/sampler/{SamplerAggregationBuilder,DiversifiedAggregationBuilder}.java,
+//     ../common/unit/DistanceUnit.java (fromString), ../common/geo/GeoDistance.java,
+//     and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//     adjacency/AdjacencyMatrixAggregationBuilder.java (built from what this
+//     node's own parser read)
 //
 // and, under server/src/main/java/org/elasticsearch/search/aggregations/pipeline/:
 //   AbstractPipelineAggregationBuilder.java (writeTo), BucketHelpers.java
@@ -271,6 +280,8 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         },
         "weighted_avg" => weighted_avg(body)?,
         "composite" => composite(body)?,
+        "ip_range" | "ip_prefix" | "geo_bounds" | "geo_centroid" | "geohash_grid" | "geotile_grid" | "geo_distance" | "adjacency_matrix"
+        | "sampler" | "diversified_sampler" => parsed(name, ty, body)?,
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -353,6 +364,86 @@ fn bucket_order(v: &Value) -> Result<BucketOrder, EsException> {
             }
             BucketOrder::Compound(orders)
         }
+    })
+}
+
+/// The builders of the types this node's own parser reads (aggs.rs
+/// typed_kind), from what it read: IpRangeAggregationBuilder (a mask's
+/// range as its bounds' address strings), IpPrefixAggregationBuilder,
+/// GeoBoundsAggregationBuilder (wrap_longitude true),
+/// GeoCentroidAggregationBuilder, GeoGridAggregationBuilder (its precision,
+/// size and shard size, the bounding box unbounded as NaN),
+/// GeoDistanceAggregationBuilder (parseRange: from 0, to infinity, the
+/// key made from them; the unit by DistanceUnit.fromString, meters by
+/// default; arc by default),
+/// AdjacencyMatrixAggregationBuilder, SamplerAggregationBuilder and
+/// DiversifiedAggregationBuilder
+fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result<BuilderKind, EsException> {
+    use crate::aggs::AggKind;
+    use es_transport::aggregations::{GeoDistanceBuilder, GeoGridBuilder, IpPrefixBuilder, DISTANCE_UNITS};
+    let kind = crate::aggs::typed_kind(name, ty, body).map_err(crate::action::dsl_exception)?;
+    let source = || values_source(body);
+    Ok(match kind {
+        AggKind::IpRange(r) => BuilderKind::IpRange {
+            source: source()?,
+            ranges: r.ranges.into_iter().map(|d| (d.key, d.from, d.to)).collect(),
+            keyed: r.keyed,
+        },
+        AggKind::IpPrefix(p) => BuilderKind::IpPrefix(Box::new(IpPrefixBuilder {
+            source: source()?,
+            prefix_length: p.prefix_length,
+            is_ipv6: p.is_ipv6,
+            min_doc_count: p.min_doc_count,
+            append_prefix_length: p.append_prefix_length,
+            keyed: p.keyed,
+        })),
+        AggKind::GeoBounds { wrap_longitude } => BuilderKind::GeoBounds { source: source()?, wrap_longitude },
+        AggKind::GeoCentroid => BuilderKind::GeoCentroid(source()?),
+        AggKind::GeoGrid(g) => {
+            let (top, left, bottom, right) = g.bounds;
+            BuilderKind::GeoGrid(Box::new(GeoGridBuilder {
+                tile: g.tile,
+                source: source()?,
+                precision: g.precision,
+                size: g.size,
+                shard_size: g.shard_size,
+                top_left: (top, left),
+                bottom_right: (bottom, right),
+            }))
+        }
+        AggKind::GeoDistance(d) => {
+            // Range(key, Double from, Double to): the key made from the
+            // bounds when the request gave none, sent with them
+            let ranges = d.ranges.iter().map(|r| (Some(r.key.clone()), r.from, r.to)).collect();
+            const NAMES: [&[&str]; 9] =
+                [&["in", "inch"], &["yd", "yards"], &["ft", "feet"], &["km", "kilometers"], &["NM", "nmi", "nauticalmiles"], &["mm", "millimeters"], &["cm", "centimeters"], &["mi", "miles"], &["m", "meters"]];
+            debug_assert_eq!(NAMES.len(), DISTANCE_UNITS.len());
+            let unit = match body.get("unit").map(text) {
+                None => 8,
+                Some(u) => NAMES
+                    .iter()
+                    .position(|names| names.contains(&u.as_str()))
+                    .ok_or_else(|| EsException::illegal_argument(format!("No distance unit match [{u}]")))?,
+            };
+            let distance_type = match body.get("distance_type").map(|v| text(v).to_lowercase()).as_deref() {
+                None | Some("arc") => 1,
+                Some("plane") => 0,
+                Some(other) => return Err(EsException::illegal_argument(format!("No geo distance for [{other}]"))),
+            };
+            BuilderKind::GeoDistance(Box::new(GeoDistanceBuilder { source: source()?, origin: d.origin, ranges, keyed: d.keyed, distance_type, unit }))
+        }
+        AggKind::AdjacencyMatrix(a) => BuilderKind::Adjacency {
+            filters: a.filters.iter().map(|(k, q)| Ok((k.clone(), crate::ccs::query_of(q)?))).collect::<Result<Vec<_>, EsException>>()?,
+            separator: a.separator,
+        },
+        AggKind::Sampler(shard_size) => BuilderKind::Sampler(shard_size),
+        AggKind::Diversified(d) => BuilderKind::Diversified {
+            source: source()?,
+            shard_size: d.shard_size,
+            max_docs_per_value: d.max_docs_per_value,
+            execution_hint: d.execution_hint,
+        },
+        _ => return Err(not_supported(&format!("the [{ty}] aggregation"))),
     })
 }
 
@@ -888,7 +979,7 @@ mod tests {
         assert_eq!(f.filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
-        assert!(tree_of(&serde_json::json!({"h": {"geo_bounds": {"field": "p"}}})).is_err());
+        assert!(tree_of(&serde_json::json!({"h": {"rare_terms": {"field": "p"}}})).is_err());
     }
 
     #[test]
@@ -932,6 +1023,26 @@ mod tests {
             }
         );
         assert!(tree_of(&serde_json::json!({"c": {"composite": {"sources": [{"g": {"geotile_grid": {"field": "p"}}}]}}})).is_err());
+    }
+
+    #[test]
+    fn ip_geo_and_sampler_builders_take_what_this_nodes_parser_read() {
+        let tree = tree_of(&serde_json::json!({
+            "r": {"ip_range": {"field": "ip", "ranges": [{"mask": "10.0.0.0/8"}]}},
+            "d": {"geo_distance": {"field": "p", "origin": "1, 2", "unit": "km", "ranges": [{"to": 5}]}},
+            "g": {"geotile_grid": {"field": "p"}},
+            "s": {"diversified_sampler": {"field": "k"}}
+        }))
+        .unwrap();
+        let BuilderKind::IpRange { ranges, keyed, .. } = &tree.aggs[0].kind else { panic!("ip_range") };
+        assert_eq!((ranges.clone(), *keyed), (vec![(Some("10.0.0.0/8".into()), Some("10.0.0.0".into()), Some("11.0.0.0".into()))], false));
+        let BuilderKind::GeoDistance(d) = &tree.aggs[1].kind else { panic!("geo_distance") };
+        assert_eq!((d.origin, d.ranges.clone(), d.unit, d.distance_type), ((1.0, 2.0), vec![(Some("*-5.0".into()), 0.0, 5.0)], 3, 1));
+        let BuilderKind::GeoGrid(g) = &tree.aggs[2].kind else { panic!("geotile_grid") };
+        assert_eq!((g.precision, g.size, g.shard_size), (7, 10000, -1));
+        assert!(g.top_left.0.is_nan());
+        let BuilderKind::Diversified { shard_size, max_docs_per_value, .. } = &tree.aggs[3].kind else { panic!("diversified_sampler") };
+        assert_eq!((*shard_size, *max_docs_per_value), (100, 1));
     }
 
     #[test]

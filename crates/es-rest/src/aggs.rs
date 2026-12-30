@@ -912,6 +912,13 @@ fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<
     b.get("format").map(|v| histogram::string_value(ty, "format", v).map(str::to_string)).transpose()
 }
 
+/// The kind of aggregation type `ty` this node's parser reads from its
+/// body (the coordinator's builders of the types whose parsing is
+/// involved: their origins, masks and bounding boxes)
+pub(crate) fn typed_kind(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Result<AggKind, DslError> {
+    parse_typed(name, ty, b).map(|(kind, _)| kind)
+}
+
 /// The builder of aggregation type `ty` from its body: its kind and field.
 fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Result<(AggKind, String), DslError> {
     match ty {
