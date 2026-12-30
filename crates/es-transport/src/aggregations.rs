@@ -105,7 +105,7 @@
 // filters, histograms, ranges, cardinality, weighted_avg, the t-digest
 // and hdr percentiles and ranks, median_absolute_deviation, composite,
 // samplers, adjacency_matrix, ip_range, ip_prefix, geo_bounds,
-// geo_centroid, the geo grids, geo_distance) it also reads, as a
+// geo_centroid, the geo grids, geo_distance, significant and rare terms) it also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -3571,6 +3571,71 @@ impl InternalAggregation {
                 InternalBody::Cardinality { format, counts }
             }
             "composite" => InternalBody::Composite(Box::new(InternalComposite::read(input, version)?)),
+            // InternalRareTerms(StreamInput), then a mapped result's
+            // InternalMappedRareTerms fields: the format, the buckets (doc
+            // count, sub-aggregations, term), the filter (its set mode
+            // read; the cuckoo filters a node switches to past its
+            // threshold are not); getKeyAsString is not read
+            "srareterms" | "lrareterms" | "umrareterms" => {
+                let order = BucketOrder::read(input)?;
+                let max_doc_count = input.read_vlong()?;
+                let mapped = if writeable == "umrareterms" {
+                    None
+                } else {
+                    let long = writeable == "lrareterms";
+                    let format = DocValueFormat::read(input)?;
+                    let n = input.read_vint()?;
+                    let mut buckets = Vec::new();
+                    for _ in 0..n.max(0) {
+                        let doc_count = input.read_vlong()?;
+                        let aggs = read_aggregations(input, version)?;
+                        let key = if long { SignificantKey::Long(input.read_long()?) } else { SignificantKey::Bytes(input.read_byte_array()?) };
+                        buckets.push(RareBucket { doc_count, aggs, key, key_text: String::new() });
+                    }
+                    let threshold = input.read_vint()?;
+                    if !input.read_bool()? {
+                        return not_supported("reading the cuckoo filters of a rare_terms result");
+                    }
+                    let capacity = input.read_vint()?;
+                    let fpp = input.read_double()?;
+                    let n = input.read_vint()?;
+                    let hashes = (0..n.max(0)).map(|_| input.read_zlong()).collect::<std::result::Result<Vec<_>, _>>()?;
+                    Some(RareTerms { long, format, buckets, filter: RareFilter { threshold, capacity, fpp, hashes } })
+                };
+                InternalBody::RareTerms(Box::new(InternalRare { order, max_doc_count, mapped }))
+            }
+            // InternalSignificantTerms(StreamInput), then a mapped result's
+            // format, subset and superset sizes, heuristic and buckets
+            // (getKeyAsString is not read)
+            "sigsterms" | "siglterms" | "umsigterms" => {
+                let required_size = read_size(input)?;
+                let min_doc_count = input.read_vlong()?;
+                let mapped = if writeable == "umsigterms" {
+                    None
+                } else {
+                    let long = writeable == "siglterms";
+                    let format = DocValueFormat::read(input)?;
+                    let subset_size = input.read_vlong()?;
+                    let superset_size = input.read_vlong()?;
+                    let heuristic = SignificanceHeuristic::read(input)?;
+                    let n = input.read_vint()?;
+                    let mut buckets = Vec::new();
+                    for _ in 0..n.max(0) {
+                        let (key, subset_df, superset_df) = if long {
+                            let (subset_df, superset_df) = (input.read_vlong()?, input.read_vlong()?);
+                            (SignificantKey::Long(input.read_long()?), subset_df, superset_df)
+                        } else {
+                            let term = input.read_byte_array()?;
+                            (SignificantKey::Bytes(term), input.read_vlong()?, input.read_vlong()?)
+                        };
+                        let score = input.read_double()?;
+                        let aggs = read_aggregations(input, version)?;
+                        buckets.push(SignificantBucket { key, key_text: String::new(), subset_df, superset_df, score, aggs });
+                    }
+                    Some(SignificantTerms { long, format, subset_size, superset_size, heuristic, buckets })
+                };
+                InternalBody::Significant(Box::new(InternalSignificant { required_size, min_doc_count, mapped }))
+            }
             "mapped_sampler" => single(SingleKind::Sampler, input)?,
             "unmapped_sampler" => single(SingleKind::UnmappedSampler, input)?,
             // InternalAdjacencyMatrix: the buckets with their keys
@@ -4476,6 +4541,15 @@ mod tests {
         assert_eq!(written(&[sig(Some(long), 1)]), include_bytes!("../testdata/aggregations_significant_long.bin").to_vec());
         // "significant_terms":{"field":"nosuch"}: UnmappedSignificantTerms
         assert_eq!(written(&[sig(None, 3)]), include_bytes!("../testdata/aggregations_significant_unmapped.bin").to_vec());
+        // read back as a coordinator reads them (getKeyAsString aside, which
+        // is not written): the same bytes written again
+        for bytes in [
+            &include_bytes!("../testdata/aggregations_significant_chi_square.bin")[..],
+            include_bytes!("../testdata/aggregations_significant_long.bin"),
+            include_bytes!("../testdata/aggregations_significant_unmapped.bin"),
+        ] {
+            assert_eq!(written(&read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap()), bytes);
+        }
     }
 
     #[test]
@@ -4520,6 +4594,14 @@ mod tests {
         assert_eq!(written(&[rare(Some(long), 1)]), include_bytes!("../testdata/aggregations_rare_terms_long.bin").to_vec());
         // an unmapped field's UnmappedRareTerms
         assert_eq!(written(&[rare(None, 0)]), include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin").to_vec());
+        // read back as a coordinator reads them: the same bytes written again
+        for bytes in [
+            &include_bytes!("../testdata/aggregations_rare_terms.bin")[..],
+            include_bytes!("../testdata/aggregations_rare_terms_long.bin"),
+            include_bytes!("../testdata/aggregations_rare_terms_unmapped.bin"),
+        ] {
+            assert_eq!(written(&read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap()), bytes);
+        }
     }
 
     #[test]
