@@ -17,7 +17,8 @@
 //     recoverFromLocalShards)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (search idle, lease period defaults)
 //   server/src/main/java/org/elasticsearch/index/engine/NoOpEngine.java (trimUnreferencedTranslogFiles),
-//   server/src/main/java/org/elasticsearch/index/engine/ReadOnlyEngine.java (translogStats): closed shards
+//   server/src/main/java/org/elasticsearch/index/engine/ReadOnlyEngine.java (translogStats,
+//     getHistoryUUID, getMaxSeqNoOfUpdatesOrDeletes): closed shards
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (shard_inactive_time)
 //   server/src/main/java/org/elasticsearch/index/seqno/RetentionLeaseBackgroundSyncAction.java (a
 //     replication action: the global checkpoint updated after the sync)
@@ -847,6 +848,9 @@ fn check_shard_state(shard_path: &Path, index_uuid: &str) -> Result<(), BoxErr> 
 pub struct ClosedShard {
     shard_path: PathBuf,
     node_id: String,
+    allocation_id: String,
+    /// the user data of the commit the NoOpEngine serves
+    user_data: std::collections::BTreeMap<String, String>,
     primary_term: i64,
     translog_uuid: String,
     local_checkpoint: i64,
@@ -909,6 +913,8 @@ impl ClosedShard {
         Ok(ClosedShard {
             shard_path: shard_path.to_path_buf(),
             node_id: node_id.to_string(),
+            allocation_id: allocation_id.to_string(),
+            user_data: user_data.clone(),
             primary_term,
             translog_uuid,
             local_checkpoint,
@@ -977,6 +983,92 @@ impl ClosedShard {
         let safe_commit = (self.local_checkpoint, self.total_max_doc);
         self.tracker.expire_leases(&mut self.leases, &self.node_id, self.primary_term, now, period, safe_commit);
         persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+    }
+
+    /// ReadOnlyEngine.getHistoryUUID: the commit's
+    pub fn history_uuid(&self) -> Option<&str> {
+        self.user_data.get("history_uuid").map(String::as_str)
+    }
+
+    /// ReadOnlyEngine's seqNoStats max seq_no: the commit's (also its max
+    /// seq_no of updates or deletes)
+    pub fn max_seq_no(&self) -> i64 {
+        self.user_data.get("max_seq_no").and_then(|v| v.parse().ok()).unwrap_or(self.local_checkpoint)
+    }
+
+    /// The commit's user data
+    pub fn commit_user_data(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.user_data
+    }
+
+    pub fn primary_term(&self) -> i64 {
+        self.primary_term
+    }
+
+    /// The global checkpoint: a verified close left it at the commit's
+    /// local checkpoint
+    pub fn global_checkpoint(&self) -> i64 {
+        self.local_checkpoint
+    }
+
+    pub fn tracker(&self) -> &ReplicationTracker {
+        &self.tracker
+    }
+
+    /// ReplicationTracker.updateFromMaster for the copies on other nodes
+    pub fn update_copies_from_master(
+        &mut self,
+        cluster_state_version: i64,
+        in_sync_ids: &std::collections::BTreeSet<String>,
+        assigned: Vec<AssignedCopy>,
+        all_started: bool,
+    ) {
+        if self.tracker.applied_cluster_state_version() == 0 && cluster_state_version > 0 {
+            self.tracker.seed_in_sync(in_sync_ids, &self.allocation_id);
+        }
+        self.tracker.update_from_master(cluster_state_version, in_sync_ids, assigned, all_started);
+    }
+
+    /// ReplicationTracker.initiateTracking
+    pub fn initiate_tracking(&mut self, allocation_id: &str) -> Result<(), EsException> {
+        self.tracker.initiate_tracking(allocation_id)
+    }
+
+    /// ReplicationTracker.markAllocationIdAsInSync against the global
+    /// checkpoint
+    pub fn mark_allocation_in_sync(&mut self, allocation_id: &str, local_checkpoint: i64) -> Result<InSync, EsException> {
+        self.tracker.mark_in_sync(allocation_id, local_checkpoint, self.local_checkpoint)
+    }
+
+    /// ReplicationTracker.updateGlobalCheckpointForShard
+    pub fn update_global_checkpoint_for_shard(&mut self, allocation_id: &str, global_checkpoint: i64) {
+        self.tracker.update_global_checkpoint_for_shard(allocation_id, global_checkpoint);
+    }
+
+    /// RecoverySourceHandler's removal of the target's earlier lease
+    /// before a file-based recovery
+    pub fn remove_peer_recovery_lease(&mut self, node_id: &str) -> Result<(), EsException> {
+        if crate::replication_tracker::remove_peer_recovery_lease(&mut self.leases, node_id, self.primary_term).is_ok() {
+            persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+                .map_err(|e| EsException::internal(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// RecoverySourceHandler.createRetentionLease: the primary's own lease
+    /// cloned for the copy on `node_id`, else one from `starting_seq_no`
+    pub fn create_peer_recovery_lease(&mut self, node_id: &str, starting_seq_no: i64) -> Result<RetentionLease, EsException> {
+        let (own, term, now) = (self.node_id.clone(), self.primary_term, now_millis());
+        let lease = match crate::replication_tracker::clone_local_peer_recovery_lease(&mut self.leases, &own, node_id, term, now) {
+            Ok(lease) => lease,
+            Err(e) if e.error_type == "retention_lease_not_found_exception" => {
+                crate::replication_tracker::add_peer_recovery_lease(&mut self.leases, node_id, starting_seq_no - 1, term, now)?
+            }
+            Err(e) => return Err(e),
+        };
+        persist_leases_if_superseded(&self.shard_path, &self.leases, &mut self.persisted_leases)
+            .map_err(|e| EsException::internal(e.to_string()))?;
+        Ok(lease)
     }
 
     /// NoOpEngine.trimUnreferencedTranslogFiles: with a single commit and

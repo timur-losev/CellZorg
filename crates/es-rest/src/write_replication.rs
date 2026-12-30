@@ -24,6 +24,9 @@
 //     (ShardRefreshReplicaRequest)
 //   action/admin/indices/flush/TransportFlushAction.java (newShardRequest)
 //   action/admin/indices/flush/ShardFlushRequest.java (ActiveShardCount.NONE)
+//   action/admin/indices/close/TransportVerifyShardBeforeCloseAction.java
+//     (the replica's phases; ReplicasProxy fails no copy)
+//   action/support/master/AcknowledgedRequest.java (DEFAULT_ACK_TIMEOUT)
 //   cluster/routing/ShardRouting.java (shortSummary)
 //   cluster/routing/UnassignedInfo.java (shortSummary)
 //   cluster/routing/SplitShardCountSummary.java (forIndexing)
@@ -223,55 +226,8 @@ pub(crate) fn replicate(
             eprintln!("[WARN ][o.e.a.s.r.ReplicationOperation] [{}][{shard}] failed to mark [{allocation_id}] as stale: {}", svc.name(), e.reason);
         }
     }
-    let followers = crate::node_fanout::followers(node);
-    let targets: Vec<Target> = targets
-        .into_iter()
-        .map(|(allocation_id, node_id)| {
-            let connection = followers.iter().find(|(n, _)| n.id == node_id).map(|(_, c)| c.clone());
-            Target { allocation_id, node_id, connection }
-        })
-        .collect();
-    let replica_action = replica_action(action);
-    // ReplicasProxy.performOn: no timeout (TransportRequestOptions.EMPTY)
-    let answers: Vec<Result<ReplicaResponse, (EsException, Option<String>)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = targets
-            .iter()
-            .map(|t| {
-                let replica_action = replica_action.as_str();
-                scope.spawn(move || {
-                    let Some(connection) = &t.connection else {
-                        let e = EsException::new(
-                            "node_not_connected_exception",
-                            format!("[{}] Node not connected", t.node_id),
-                            500,
-                        );
-                        return Err((e, None));
-                    };
-                    let header = ReplicaTarget {
-                        target_allocation_id: t.allocation_id.clone(),
-                        primary_term,
-                        global_checkpoint,
-                        max_seq_no_of_updates_or_deletes,
-                    };
-                    let mut out = StreamOut::new();
-                    header.write(&mut out, |out| request(out, connection.version()));
-                    match connection.request(replica_action, &out.into_bytes(), Duration::MAX) {
-                        Ok(bytes) => ReplicaResponse::read(&bytes).map_err(|e| {
-                            (EsException::internal(format!("an unreadable [{replica_action}] response: {e}")), None)
-                        }),
-                        Err(error) => {
-                            let described = match &error {
-                                RequestError::Remote(r) => Some(r.describe()),
-                                _ => None,
-                            };
-                            Err((crate::recovery_source::remote_failure(replica_action, error), described))
-                        }
-                    }
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().expect("a replica request thread")).collect()
-    });
+    let header = (primary_term, global_checkpoint, max_seq_no_of_updates_or_deletes);
+    let (targets, answers) = send_to_copies(node, targets, header, &replica_action(action), request);
     let mut info = ShardsInfo::primary_only(total);
     let mut failed = Vec::new();
     for (target, answer) in targets.iter().zip(answers) {
@@ -321,6 +277,69 @@ pub(crate) fn replicate(
         }
     }
     info
+}
+
+/// ReplicasProxy.performOn for each copy, in parallel: the replica
+/// request (`request` written after the target's header) sent to the
+/// copies of `targets` (allocation id, node id) with the primary's term,
+/// global checkpoint and max seq_no of updates or deletes; their answers
+/// in the same order (a failure with its remote description)
+#[allow(clippy::type_complexity)]
+fn send_to_copies(
+    node: &Node,
+    targets: Vec<(String, String)>,
+    (primary_term, global_checkpoint, max_seq_no_of_updates_or_deletes): (i64, i64, i64),
+    replica_action: &str,
+    request: &(dyn Fn(&mut StreamOut, TransportVersion) + Sync),
+) -> (Vec<Target>, Vec<Result<ReplicaResponse, (EsException, Option<String>)>>) {
+    let followers = crate::node_fanout::followers(node);
+    let targets: Vec<Target> = targets
+        .into_iter()
+        .map(|(allocation_id, node_id)| {
+            let connection = followers.iter().find(|(n, _)| n.id == node_id).map(|(_, c)| c.clone());
+            Target { allocation_id, node_id, connection }
+        })
+        .collect();
+    // ReplicasProxy.performOn: no timeout (TransportRequestOptions.EMPTY)
+    let answers: Vec<Result<ReplicaResponse, (EsException, Option<String>)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = targets
+            .iter()
+            .map(|t| {
+                scope.spawn(move || {
+                    let Some(connection) = &t.connection else {
+                        let e = EsException::new(
+                            "node_not_connected_exception",
+                            format!("[{}] Node not connected", t.node_id),
+                            500,
+                        );
+                        return Err((e, None));
+                    };
+                    let header = ReplicaTarget {
+                        target_allocation_id: t.allocation_id.clone(),
+                        primary_term,
+                        global_checkpoint,
+                        max_seq_no_of_updates_or_deletes,
+                    };
+                    let mut out = StreamOut::new();
+                    header.write(&mut out, |out| request(out, connection.version()));
+                    match connection.request(replica_action, &out.into_bytes(), Duration::MAX) {
+                        Ok(bytes) => ReplicaResponse::read(&bytes).map_err(|e| {
+                            (EsException::internal(format!("an unreadable [{replica_action}] response: {e}")), None)
+                        }),
+                        Err(error) => {
+                            let described = match &error {
+                                RequestError::Remote(r) => Some(r.describe()),
+                                _ => None,
+                            };
+                            Err((crate::recovery_source::remote_failure(replica_action, error), described))
+                        }
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a replica request thread")).collect()
+    });
+    (targets, answers)
 }
 
 /// TransportShardBulkAction's replica request: the shard request with
@@ -573,6 +592,63 @@ fn replica_item(
     BulkItemRequest { id, request, primary_response: Some(BulkItemResponse { id, op_type, outcome }) }
 }
 
+/// TransportVerifyShardBeforeCloseAction's replication: a phase run on the
+/// copies on other nodes of a primary held here (its operations blocked),
+/// with the index's closing block; the close request's ack timeout is the
+/// request's (AcknowledgedRequest.DEFAULT_ACK_TIMEOUT, 30s, without one).
+/// ReplicasProxy fails no copy: a copy that fails, unless the shard is
+/// not available there, fails the closing of the index.
+fn verify_before_close(
+    node: &Node,
+    svc: &IndexService,
+    shard: u32,
+    primary: &mut es_index::shard::IndexShard,
+    block: &str,
+    phase1: bool,
+    ack_timeout: Option<i64>,
+) -> Result<(), EsException> {
+    use es_transport::replication::{VerifyShardBeforeCloseRequest, VERIFY_SHARD_BEFORE_CLOSE_ACTION_NAME};
+    let targets = primary.replication_targets();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let timeout = match ack_timeout {
+        Some(ms) => TimeValue::parse(&format!("{ms}ms"), "timeout")?,
+        None => TimeValue::parse("30s", "timeout")?,
+    };
+    let request = VerifyShardBeforeCloseRequest {
+        header: ReplicationHeader {
+            parent_task: None,
+            shard_id: Some(ShardId { index: svc.name().to_string(), index_uuid: svc.uuid().to_string(), shard: shard as i32 }),
+            wait_for_active_shards: -2,
+            timeout,
+            index: svc.name().to_string(),
+            routed_based_on_cluster_version: 0,
+        },
+        block: es_transport::blocks::WireBlock {
+            uuid: Some(block.to_string()),
+            ..es_transport::blocks::WireBlock::of_index_block(&es_index::blocks::INDEX_CLOSING_BLOCK)
+        },
+        phase1,
+    };
+    let header =
+        (primary.engine.primary_term(), primary.engine.global_checkpoint(), primary.engine.max_seq_no_of_updates_or_deletes());
+    let action = replica_action(VERIFY_SHARD_BEFORE_CLOSE_ACTION_NAME);
+    let (targets, answers) = send_to_copies(node, targets, header, &action, &|out, version| request.write(out, version));
+    for (target, answer) in targets.iter().zip(answers) {
+        match answer {
+            // ReplicationOperation.updateCheckPoints
+            Ok(r) => {
+                primary.update_local_checkpoint_for_shard(&target.allocation_id, r.local_checkpoint);
+                primary.update_global_checkpoint_for_shard(&target.allocation_id, r.global_checkpoint);
+            }
+            Err((cause, _)) if shard_not_available(&cause) => {}
+            Err((cause, _)) => return Err(cause),
+        }
+    }
+    Ok(())
+}
+
 /// Install the replication of the primaries' periodic syncs (the index
 /// scheduler's global checkpoint and retention lease tasks)
 pub fn install(node: &Arc<Node>) {
@@ -584,6 +660,11 @@ pub fn install(node: &Arc<Node>) {
         }
     });
     indices.set_replica_sync_hook(hook);
+    let weak = Arc::downgrade(node);
+    indices.set_close_verify_hook(Arc::new(move |svc, shard, primary, block, phase1, ack_timeout| match weak.upgrade() {
+        Some(node) => verify_before_close(&node, svc, shard, primary, block, phase1, ack_timeout),
+        None => Ok(()),
+    }));
     // the state the node started with, applied: its primaries learn of
     // their in-sync copies on other nodes before the first write
     indices.apply_copies_to_trackers();

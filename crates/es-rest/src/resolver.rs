@@ -66,6 +66,8 @@ pub struct IndexMeta {
     pub aliases: BTreeMap<String, AliasMetadata>,
     /// the data stream the index belongs to
     pub data_stream: Option<String>,
+    /// the UUID of its temporary closing block, while it has one
+    pub closing_block: Option<String>,
 }
 
 /// IndexAbstraction.Alias
@@ -168,10 +170,23 @@ impl IndexMeta {
     /// The index's cluster blocks (from its state and index.blocks.*
     /// settings).
     pub fn blocks(&self) -> Vec<&'static ClusterBlock> {
-        es_index::blocks::index_blocks(!self.open, |k| match self.settings.get(k) {
+        let mut blocks = es_index::blocks::index_blocks(!self.open, |k| match self.settings.get(k) {
             Some(SettingValue::Str(v)) => Some(v.as_str()),
             _ => None,
-        })
+        });
+        if self.closing_block.is_some() {
+            blocks.insert(0, &es_index::blocks::INDEX_CLOSING_BLOCK);
+        }
+        blocks
+    }
+
+    /// The UUID of a block of the index (its temporary closing block's)
+    pub fn block_uuid(&self, block: &ClusterBlock) -> Option<String> {
+        if std::ptr::eq(block, &es_index::blocks::INDEX_CLOSING_BLOCK) {
+            self.closing_block.clone()
+        } else {
+            None
+        }
     }
 }
 
@@ -221,6 +236,7 @@ impl Project {
                     mapping,
                     aliases: md.aliases.clone(),
                     data_stream: None,
+                    closing_block: svc.closing_block(),
                 },
             );
         }
@@ -251,6 +267,7 @@ impl Project {
                     mapping: f.mapping.clone(),
                     aliases: f.aliases.clone(),
                     data_stream: None,
+                    closing_block: None,
                 },
             );
         }
@@ -1602,6 +1619,7 @@ mod tests {
             mapping: None,
             aliases: BTreeMap::new(),
             data_stream: None,
+            closing_block: None,
         }
     }
 

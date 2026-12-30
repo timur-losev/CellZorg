@@ -459,6 +459,9 @@ pub struct IndexService {
     closed: AtomicBool,
     /// the copies of a closed index (NoOpEngine), by shard id
     closed_shards: Mutex<Vec<ClosedShard>>,
+    /// the UUID of the temporary block of a closing that has not closed
+    /// the index (MetadataIndexStateService.createIndexClosingBlock)
+    closing_block: Mutex<Option<String>>,
     /// each shard's Store size cache, by shard id (the service is built
     /// anew whenever its copies are, at creation, recovery, close and open)
     store_sizes: Vec<crate::shard_stats::StoreSizeCache>,
@@ -749,6 +752,7 @@ impl IndexService {
             shards,
             closed: AtomicBool::new(!closed_shards.is_empty()),
             closed_shards: Mutex::new(closed_shards),
+            closing_block: Mutex::new(None),
             store_sizes,
             timers: Mutex::new(Timers {
                 refresh_interval,
@@ -1050,7 +1054,16 @@ impl IndexService {
     /// state and index.blocks.* settings).
     pub fn blocks(&self) -> Vec<&'static ClusterBlock> {
         let meta = self.metadata.lock().unwrap();
-        crate::blocks::index_blocks(self.is_closed(), |k| meta.setting(k))
+        let mut blocks = crate::blocks::index_blocks(self.is_closed(), |k| meta.setting(k));
+        if self.closing_block().is_some() {
+            blocks.insert(0, &crate::blocks::INDEX_CLOSING_BLOCK);
+        }
+        blocks
+    }
+
+    /// The UUID of the index's temporary closing block, while it has one
+    pub fn closing_block(&self) -> Option<String> {
+        self.closing_block.lock().unwrap().clone()
     }
 
     pub fn number_of_shards(&self) -> u32 {
@@ -1169,6 +1182,18 @@ impl IndexService {
         }
         HELD.with(|h| h.borrow_mut().push(cell as *const ShardCell as usize));
         Ok(ShardGuard { guard, cell })
+    }
+
+    /// `f` over the copy of shard `id` of a closed index (its NoOpEngine
+    /// copy here); index_closed_exception's absence: the index is open
+    pub fn with_closed_shard<R>(&self, id: u32, f: impl FnOnce(&mut ClosedShard) -> R) -> Result<R, EsException> {
+        let mut copies = self.closed_shards.lock().unwrap();
+        match copies.get_mut(id as usize) {
+            Some(copy) => Ok(f(copy)),
+            None if self.is_closed() => Err(EsException::new("shard_not_found_exception", "no such shard", 404)
+                .with_shard(&self.name, &self.uuid, id)),
+            None => Err(EsException::illegal_argument(format!("index [{}] is not closed", self.name))),
+        }
     }
 
     /// Whether this thread holds the shard locked (locking it again would
@@ -1934,6 +1959,10 @@ pub struct IndicesService {
     /// what replicates a primary's periodic syncs to its copies on other
     /// nodes
     replica_sync_hook: RwLock<Option<ReplicaSyncHook>>,
+    /// what verifies a shard's copies on other nodes before it closes
+    close_verify_hook: RwLock<Option<CloseVerifyHook>>,
+    /// what waits for the other nodes to apply a published state version
+    publication_waiter: RwLock<Option<PublicationWaiter>>,
 }
 
 /// The periodic replication actions of a primary with copies on other
@@ -1949,6 +1978,19 @@ pub enum ReplicaSync {
 /// What runs a ReplicaSync of an index's shard (given the index and the
 /// shard), outside any shard lock
 pub type ReplicaSyncHook = Arc<dyn Fn(&Arc<IndexService>, u32, ReplicaSync) + Send + Sync>;
+
+/// TransportVerifyShardBeforeCloseAction's replication: a phase (phase 1:
+/// the translog synced; phase 2: verified and flushed) run on the copies
+/// on other nodes of a primary held here (the index, the shard id, the
+/// primary, the closing block's UUID, whether phase 1, the close request's
+/// ack timeout in milliseconds)
+/// The wait of a cluster state update task's listener for its publication:
+/// until the other nodes of the cluster applied the state version (or
+/// failed to)
+pub type PublicationWaiter = Arc<dyn Fn(i64) + Send + Sync>;
+
+pub type CloseVerifyHook =
+    Arc<dyn Fn(&IndexService, u32, &mut IndexShard, &str, bool, Option<i64>) -> Result<(), EsException> + Send + Sync>;
 
 /// IndicesService's beforeIndexShardRecovery listener: what an index's
 /// shards do before they recover (MapperService.reloadSearchAnalyzers with
@@ -2147,6 +2189,8 @@ impl IndicesService {
             stopped: AtomicBool::new(false),
             shard_start_hook: RwLock::new(None),
             replica_sync_hook: RwLock::new(None),
+            close_verify_hook: RwLock::new(None),
+            publication_waiter: RwLock::new(None),
             local_node: RwLock::new(crate::allocation_filters::NodeView::default()),
         };
         svc.local_node.write().unwrap().id = svc.env.node_id.clone();
@@ -2189,6 +2233,22 @@ impl IndicesService {
     /// Install what replicates the periodic syncs of the primaries
     pub fn set_replica_sync_hook(&self, hook: ReplicaSyncHook) {
         *self.replica_sync_hook.write().unwrap() = Some(hook);
+    }
+
+    pub fn set_close_verify_hook(&self, hook: CloseVerifyHook) {
+        *self.close_verify_hook.write().unwrap() = Some(hook);
+    }
+
+    pub fn set_publication_waiter(&self, waiter: PublicationWaiter) {
+        *self.publication_waiter.write().unwrap() = Some(waiter);
+    }
+
+    /// The current state version applied on the other nodes of the cluster
+    fn await_published(&self) {
+        let waiter = self.publication_waiter.read().unwrap().clone();
+        if let Some(waiter) = waiter {
+            waiter(self.state_view().version);
+        }
     }
 
     pub fn set_shard_start_hook(&self, hook: ShardStartHook) -> Vec<(String, EsException)> {
@@ -2316,7 +2376,9 @@ impl IndicesService {
                 // copy) and every replica
                 let all_started = shard_copies.iter().all(|c| c.assigned().is_some_and(|a| a.started));
                 let in_sync = svc.in_sync_ids(shard);
-                if let Ok(mut s) = svc.shard(shard) {
+                if svc.is_closed() {
+                    let _ = svc.with_closed_shard(shard, |s| s.update_copies_from_master(version, &in_sync, assigned, all_started));
+                } else if let Ok(mut s) = svc.shard(shard) {
                     s.update_copies_from_master(version, &in_sync, assigned, all_started);
                 }
             }
@@ -2330,7 +2392,7 @@ impl IndicesService {
 
     /// One cluster state update of the replica copies (a reroute, started
     /// or failed shards, a node that left): `change` updates the copies
-    /// of the open indices this node serves and says what changed. Each
+    /// of the indices this node serves and says what changed. Each
     /// index whose in-sync ids changed gets the next metadata version
     /// (Metadata.Builder.put of an updated IndexMetadata.Builder); the
     /// state is published when anything changed. A publication that fails
@@ -2341,7 +2403,9 @@ impl IndicesService {
         change: impl FnOnce(&[Arc<IndexService>]) -> Result<RoutingChange, EsException>,
     ) -> Result<bool, EsException> {
         let mut gateway = self.gateway.task();
-        let all: Vec<Arc<IndexService>> = self.all().into_iter().filter(|s| !s.is_closed()).collect();
+        // the copies of every index, closed ones included (a verified
+        // close keeps them allocated)
+        let all: Vec<Arc<IndexService>> = self.all();
         let before: Vec<(Vec<Vec<ReplicaCopy>>, IndexMetadata)> = all.iter().map(|s| (s.replica_copies(), s.metadata())).collect();
         let restore = |all: &[Arc<IndexService>]| {
             for (svc, (copies, meta)) in all.iter().zip(&before) {
@@ -3796,6 +3860,12 @@ impl IndicesService {
     /// force-flushed under the block; here the shards stay locked from their
     /// flush until they close, which keeps writes out as the block does.
     pub fn close_indices(&self, names: &[String]) -> Result<Vec<(String, String)>, EsException> {
+        self.close_indices_with(names, None)
+    }
+
+    /// close_indices, with the close request's ack timeout (milliseconds),
+    /// the timeout of the verification of the copies on other nodes
+    pub fn close_indices_with(&self, names: &[String], ack_timeout: Option<i64>) -> Result<Vec<(String, String)>, EsException> {
         let mut gateway = self.gateway.task();
         // addIndexClosedBlocks: the indices not closed yet
         let mut targets: Vec<Arc<IndexService>> = Vec::new();
@@ -3820,24 +3890,66 @@ impl IndicesService {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
-        gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
-        // TransportVerifyShardBeforeCloseAction on every shard: max_seq_no
-        // equals the global checkpoint (one copy: always), then a forced flush
-        let mut locked = Vec::with_capacity(targets.len());
+        // addIndexClosedBlocks: a closing block of its own for each index
         for svc in &targets {
-            let mut guards = Vec::with_capacity(svc.shards.len());
-            for (id, cell) in svc.shards.iter().enumerate() {
-                let mut guard = cell.shard.lock().unwrap();
-                let shard = guard.as_mut().ok_or_else(|| EsException::index_not_found(svc.name()))?;
-                // phase 1 syncs the translog (async durability may have
-                // left it behind) and its replication operation moves the
-                // global checkpoint up to the max seq_no
-                shard.engine.sync_translog().map_err(|e| svc.engine_error(id as u32, e))?;
-                shard.engine.update_global_checkpoint_on_primary();
-                shard.flush(true).map_err(|e| svc.engine_error(id as u32, e))?;
-                guards.push(guard);
+            *svc.closing_block.lock().unwrap() = Some(random_base64_uuid());
+        }
+        gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
+        // that task ends once its state is applied on the other nodes,
+        // whose copies the verification checks for the block; the next
+        // closes
+        drop(gateway);
+        self.await_published();
+        let mut gateway = self.gateway.task();
+        // TransportVerifyShardBeforeCloseAction on every shard, its
+        // operations blocked: phase 1 syncs the translog of each copy
+        // (async durability may have left it behind), which moves the
+        // global checkpoint up to the max seq_no; phase 2 checks that they
+        // are equal, then flushes each copy
+        let verify = self.close_verify_hook.read().unwrap().clone();
+        let mut locked = Vec::with_capacity(targets.len());
+        let verified = (|| -> Result<(), EsException> {
+            for svc in &targets {
+                let block = svc.closing_block().unwrap_or_default();
+                let mut guards = Vec::with_capacity(svc.shards.len());
+                for (id, cell) in svc.shards.iter().enumerate() {
+                    let mut guard = cell.shard.lock().unwrap();
+                    let shard = guard.as_mut().ok_or_else(|| EsException::index_not_found(svc.name()))?;
+                    shard.engine.sync_translog().map_err(|e| svc.engine_error(id as u32, e))?;
+                    if let Some(verify) = &verify {
+                        verify(svc, id as u32, shard, &block, true, ack_timeout)?;
+                    }
+                    shard.engine.update_global_checkpoint_on_primary();
+                    // Engine.verifyEngineBeforeIndexClosing
+                    let (global_checkpoint, max_seq_no) = (shard.engine.global_checkpoint(), shard.engine.max_seq_no());
+                    if global_checkpoint != max_seq_no {
+                        return Err(EsException::java(
+                            "illegal_state_exception",
+                            format!(
+                                "Global checkpoint [{global_checkpoint}] mismatches maximum sequence number [{max_seq_no}] on index shard [{}][{id}]",
+                                svc.name()
+                            ),
+                        ));
+                    }
+                    shard.flush(true).map_err(|e| svc.engine_error(id as u32, e))?;
+                    if let Some(verify) = &verify {
+                        verify(svc, id as u32, shard, &block, false, ack_timeout)?;
+                    }
+                    guards.push(guard);
+                }
+                locked.push(guards);
             }
-            locked.push(guards);
+            Ok(())
+        })();
+        if let Err(e) = verified {
+            // a failed verification leaves the indices open, without
+            // their closing blocks
+            drop(locked);
+            for svc in &targets {
+                *svc.closing_block.lock().unwrap() = None;
+            }
+            gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
+            return Err(e);
         }
         // closeRoutingTable; ProjectMetadata.put bumps the version
         let closed: Vec<IndexMetadata> = targets

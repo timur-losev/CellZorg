@@ -17,6 +17,8 @@
 //     the joining node's transport version)
 //   coordination/PublicationTransportHandler.java, Publication.java (a full
 //     state sent to each node, the commit sent to those that accepted it)
+//   service/MasterService.java (a task's listener told once its state is
+//     published: the wait for the nodes to apply it)
 //   coordination/FollowersChecker.java (the checks, their interval,
 //     timeout and retry count, the reasons a node is failed)
 //   coordination/LeaderChecker.java (handleLeaderCheck)
@@ -140,6 +142,12 @@ impl Coordinator {
                     c.changed.notify_all();
                 }
             }));
+            let weak = Arc::downgrade(&coordinator);
+            svc.set_publication_waiter(Arc::new(move |version| {
+                if let Some(c) = weak.upgrade() {
+                    c.await_applied(version, PUBLISH_TIMEOUT);
+                }
+            }));
         }
         let weak = Arc::downgrade(&coordinator);
         std::thread::Builder::new()
@@ -179,6 +187,24 @@ impl Coordinator {
             part.features.push((f.node.id.clone(), f.features.clone()));
         }
         part
+    }
+
+    /// A cluster state update task's wait for its publication: until
+    /// every node that joined this one applied the version (or left), at
+    /// most `timeout`
+    pub fn await_applied(&self, version: i64, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut inner = self.lock();
+        loop {
+            if inner.followers.iter().all(|f| f.applied >= version) {
+                return;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            inner = self.changed.wait_timeout(inner, deadline - now).unwrap_or_else(|p| p.into_inner()).0;
+        }
     }
 
     /// The nodes that joined this one, each with its connection.

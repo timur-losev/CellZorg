@@ -225,16 +225,14 @@ pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException>
             // ActiveShardsObserver.waitForActiveShards for the new index,
             // up to the master node timeout; NONE reports no shards
             // acknowledged
-            let reachable = match wait_for {
-                None | Some(0) | Some(1) => true,
-                Some(-1) => svc.number_of_replicas() == 0,
-                Some(_) => false,
-            };
             let timeout = match master_timeout {
                 Some(t) if t < 0 => Some(i64::MAX),
                 other => other,
             };
-            let shards = crate::ack::shards_acknowledged(wait_for == Some(0), reachable, true, timeout);
+            let waited = [svc.name().to_string()];
+            let shards = crate::ack::wait_for_active_shards(wait_for == Some(0), true, timeout, || {
+                crate::ack::enough_shards_active(node, &waited, wait_for)
+            });
             (true, wait_for != Some(0) && shards)
         }
     };

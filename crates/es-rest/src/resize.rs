@@ -135,12 +135,11 @@ pub fn resize(node: &Node, req: &RestRequest, ty: ResizeType) -> Result<Response
     let svc = indices.resize_index(&request, &crate::aliases::validate_alias_filter)?;
     let acknowledged = crate::ack::acknowledged(ack_timeout, true, started.elapsed());
     let wait_for = request.wait_for_active_shards;
-    let reachable = match wait_for {
-        None | Some(0) | Some(1) => true,
-        Some(-1) => svc.number_of_replicas() == 0,
-        Some(_) => false,
-    };
-    let shards = acknowledged && crate::ack::shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout);
+    let waited = [svc.name().to_string()];
+    let shards = acknowledged
+        && crate::ack::wait_for_active_shards(wait_for == Some(0), true, ack_timeout, || {
+            crate::ack::enough_shards_active(node, &waited, wait_for)
+        });
     Ok(Response::json(
         200,
         format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{shards},"index":{}}}"#, string(&request.target)),

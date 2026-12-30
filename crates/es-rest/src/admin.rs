@@ -231,18 +231,13 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let svc = indices.create_index(&create, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
     let acknowledged = crate::ack::acknowledged(ack_timeout, true, started.elapsed());
     // MetadataCreateIndexService.createIndex: an acknowledged creation then
-    // waits for its new copies. Only the primary ever becomes active on
-    // this node: ALL is met once the replicas expanded to none, a count
-    // above one copy never is, and the wait runs the timeout out.
-    let reachable = match wait_for {
-        None | Some(0) | Some(1) => true,
-        Some(-1) => svc.number_of_replicas() == 0,
-        Some(_) => false,
-    };
-    // a primary the enable decider keeps unassigned, or whose recovery
-    // failed, never becomes active
-    let reachable = reachable && !svc.has_unassigned_primary();
-    let shards = acknowledged && crate::ack::shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout);
+    // waits for its new copies (a primary the enable decider keeps
+    // unassigned, or whose recovery failed, never becomes active)
+    let waited = [svc.name().to_string()];
+    let shards = acknowledged
+        && crate::ack::wait_for_active_shards(wait_for == Some(0), true, ack_timeout, || {
+            crate::ack::enough_shards_active(node, &waited, wait_for)
+        });
     Ok(Response::json(
         200,
         format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{shards},"index":{}}}"#, string(&create.name)),
@@ -590,18 +585,6 @@ pub(crate) fn clear_shard_caches(
     }
     if request || (!query && !fielddata && fields.is_empty()) {
         node.request_cache.clear(&metrics.request_cache);
-    }
-    Ok(())
-}
-
-/// The actions that reach this node's copies only: an index with a copy
-/// assigned to another node is refused until they reach those too.
-pub(crate) fn refuse_copies_elsewhere(svc: &es_index::indices::IndexService, action: &str) -> Result<(), EsException> {
-    if svc.has_assigned_replicas() {
-        return Err(EsException::not_supported(format!(
-            "{action} index [{}], which has copies on other nodes, is not supported yet",
-            svc.name()
-        )));
     }
     Ok(())
 }

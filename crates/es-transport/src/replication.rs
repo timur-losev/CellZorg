@@ -24,6 +24,8 @@
 //   action/admin/indices/flush/FlushRequest.java
 //   action/support/broadcast/BroadcastRequest.java (StreamInput constructor,
 //     writeTo)
+//   action/admin/indices/close/TransportVerifyShardBeforeCloseAction.java
+//     (NAME, ShardRequest)
 //
 // What the replication actions' requests start with, the shard info
 // their responses carry, and the shard refresh request.
@@ -468,6 +470,34 @@ impl ShardInfo {
     }
 }
 
+/// TransportVerifyShardBeforeCloseAction.NAME
+pub const VERIFY_SHARD_BEFORE_CLOSE_ACTION_NAME: &str = "indices:admin/close[s]";
+
+/// TransportVerifyShardBeforeCloseAction.ShardRequest: the replication
+/// request, the index's closing block, and whether phase 1 (the translog
+/// synced) or phase 2 (verified and flushed)
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifyShardBeforeCloseRequest {
+    pub header: ReplicationHeader,
+    pub block: crate::blocks::WireBlock,
+    pub phase1: bool,
+}
+
+impl VerifyShardBeforeCloseRequest {
+    pub fn read_from(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<VerifyShardBeforeCloseRequest> {
+        let header = ReplicationHeader::read(input, version)?;
+        let block = crate::blocks::WireBlock::read(input)?;
+        let phase1 = input.read_bool()?;
+        Ok(VerifyShardBeforeCloseRequest { header, block, phase1 })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.header.write(out, version);
+        self.block.write(out);
+        out.write_bool(self.phase1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Method: original.
@@ -475,6 +505,32 @@ mod tests {
 
     fn shard() -> ShardId {
         ShardId { index: "i".to_string(), index_uuid: "u".to_string(), shard: 1 }
+    }
+
+    #[test]
+    fn a_verify_before_close_request_reads_back() {
+        let v = TransportVersion::current();
+        let r = VerifyShardBeforeCloseRequest {
+            header: ReplicationHeader {
+                parent_task: Some(("n".to_string(), 4)),
+                shard_id: Some(shard()),
+                wait_for_active_shards: -2,
+                timeout: TimeValue::parse("30s", "timeout").unwrap(),
+                index: "i".to_string(),
+                routed_based_on_cluster_version: 0,
+            },
+            block: crate::blocks::WireBlock {
+                uuid: Some("b".to_string()),
+                ..crate::blocks::WireBlock::of_index_block(&es_index::blocks::INDEX_CLOSING_BLOCK)
+            },
+            phase1: true,
+        };
+        let mut out = StreamOut::new();
+        r.write(&mut out, v);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(VerifyShardBeforeCloseRequest::read_from(&mut input, v).unwrap(), r);
+        assert_eq!(input.remaining(), 0);
     }
 
     #[test]

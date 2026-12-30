@@ -16,6 +16,9 @@
 //     (doExecute, masterOperation)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/close/CloseIndexResponse.java (toXContent)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardsObserver.java (what is waited for)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexStateService.java
+//     (closeIndices: the closing blocks' task, WaitForClosedBlocksApplied,
+//     then closeRoutingTable)
 //
 // POST /_close, /{index}/_close, /_open, /{index}/_open: the REST layer
 // and transport actions around IndicesService::close_indices and
@@ -29,7 +32,7 @@ use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::settings::parse_active_shard_count;
 
-use crate::ack::{acknowledged, shards_acknowledged};
+use crate::ack::{acknowledged, enough_shards_active, wait_for_active_shards};
 use crate::action::Node;
 use crate::admin::fail_destructive;
 use crate::http::Response;
@@ -45,28 +48,6 @@ const CLOSE_OPTIONS: IndicesOptions = IndicesOptions::STRICT_EXPAND_OPEN;
 /// false, true, false, true), wildcards expanding to closed indices only.
 const OPEN_OPTIONS: IndicesOptions =
     IndicesOptions { match_open: false, match_closed: true, ..IndicesOptions::STRICT_EXPAND_OPEN };
-
-/// Whether the primaries of `waited`, the only copies that ever become
-/// active here, can meet the requested count: ALL when no index has
-/// replicas, a count above one never (but for no index at all).
-fn reachable(project: &Project, wait_for: Option<i32>, waited: &[String]) -> bool {
-    let replicas = |name: &String| {
-        project
-            .indices
-            .get(name)
-            .and_then(|m| m.settings.get("index.number_of_replicas"))
-            .and_then(|v| match v {
-                es_codec::index_metadata::SettingValue::Str(s) => s.parse::<u32>().ok(),
-                _ => None,
-            })
-            .unwrap_or(1)
-    };
-    match wait_for {
-        None | Some(0) | Some(1) => true,
-        Some(-1) => !waited.iter().any(|n| replicas(n) > 0),
-        Some(_) => waited.is_empty(),
-    }
-}
 
 /// RestCloseIndexAction + TransportCloseIndexAction.
 pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
@@ -124,15 +105,9 @@ pub(crate) fn execute_close_index(
     }
     // the indices this request closes are the ones waited for
     let closing: Vec<String> = names.iter().filter(|n| project.indices.get(*n).is_some_and(|m| m.open)).cloned().collect();
-    let reachable = reachable(&project, wait_for, &closing);
     // TransportVerifyShardBeforeCloseAction reaches every copy
     let svc = node.indices_service()?;
-    for name in &closing {
-        if let Some(index) = svc.get(name) {
-            crate::admin::refuse_copies_elsewhere(&index, "closing")?;
-        }
-    }
-    let closed = svc.close_indices(&names)?;
+    let closed = svc.close_indices_with(&names, ack_timeout)?;
     if closed.is_empty() {
         // CloseIndexResponse.EMPTY
         return Ok((false, closed));
@@ -140,7 +115,8 @@ pub(crate) fn execute_close_index(
     // acknowledged: no shard failed its verification; the closed copies
     // are reassigned in the closed state, so they are initializing when
     // the observer first looks
-    Ok((shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout), closed))
+    let met = wait_for_active_shards(wait_for == Some(0), true, ack_timeout, || enough_shards_active(node, &closing, wait_for));
+    Ok((met, closed))
 }
 
 /// RestOpenIndexAction + TransportOpenIndexAction.
@@ -180,13 +156,12 @@ pub(crate) fn execute_open_index(
     }
     // every concrete index is waited for, open already or not; the copies
     // of the indices opened now are initializing when first looked at
-    let reachable = reachable(&project, wait_for, &names);
     let started = Instant::now();
     let indices = node.indices_service()?;
     let opened = indices.open_indices(&names)?;
     let acknowledged = acknowledged(ack_timeout, opened, started.elapsed());
     // a primary whose recovery failed never becomes active
-    let reachable = reachable && names.iter().all(|n| indices.get(n).is_none_or(|s| !s.has_unassigned_primary()));
-    let met = acknowledged && shards_acknowledged(wait_for == Some(0), reachable, opened, ack_timeout);
+    let met = acknowledged
+        && wait_for_active_shards(wait_for == Some(0), opened, ack_timeout, || enough_shards_active(node, &names, wait_for));
     Ok((acknowledged, met))
 }

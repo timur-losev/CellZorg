@@ -14,6 +14,9 @@
 //   indices/recovery/plan/PeerOnlyRecoveryPlannerService.java
 //   indices/recovery/RecoverySettings.java (the defaults)
 //   indices/recovery/StartRecoveryRequest.java (getDescription)
+//   index/engine/ReadOnlyEngine.java (hasCompleteOperationHistory,
+//     newChangesSnapshot, acquireSafeIndexCommit), index/engine/Engine.java
+//     (getMaxSeenAutoIdTimestamp): the recovery from a closed index's copy
 // and Apache Lucene 10.5.2 lucene/core/src/java/org/apache/lucene/store/RateLimiter.java
 //   (SimpleRateLimiter.pause), Apache-2.0, notice in THIRD_PARTY_LICENSES.md
 //
@@ -167,7 +170,11 @@ fn recover(node: &Node, request: &StartRecoveryRequest) -> Result<RecoveryRespon
         request_seq_no: 0,
         limiter: RateLimiter::new(MAX_BYTES_PER_SEC),
     };
-    source.recover_to_target()
+    if svc.is_closed() {
+        source.recover_closed()
+    } else {
+        source.recover_to_target()
+    }
 }
 
 /// StartRecoveryRequest.getDescription
@@ -373,6 +380,80 @@ impl Source<'_> {
         })
     }
 
+    /// recoverToTarget from this node's copy of a closed index, on a
+    /// NoOpEngine: its history is empty (ReadOnlyEngine: complete only when
+    /// no operation is missing, an empty changes snapshot, no auto-id
+    /// timestamp, its max seq_no that of updates or deletes too), its
+    /// last commit its safe commit
+    fn recover_closed(&mut self) -> Result<RecoveryResponse, EsException> {
+        let request = self.request;
+        let lease_id = es_index::shard::peer_recovery_lease_id(&request.target_node.id);
+        let (lease, history_uuid, max_seq_no) = self.svc.with_closed_shard(self.shard, |s| {
+            if !s.tracker().assigned().iter().any(|c| c.allocation_id == request.target_allocation_id) {
+                return Err(delay("source node does not have the shard listed in its state as allocated on the node"));
+            }
+            let lease: Option<RetentionLease> = s.retention_leases().leases.iter().find(|l| l.id == lease_id).cloned();
+            Ok((lease, s.history_uuid().map(str::to_string), s.max_seq_no()))
+        })??;
+        let seq_no_based = request.starting_seq_no != UNASSIGNED_SEQ_NO
+            && request.metadata_snapshot.user_data("history_uuid") == history_uuid.as_deref()
+            && request.starting_seq_no > max_seq_no
+            && lease.as_ref().is_some_and(|l| l.retaining_sequence_number <= request.starting_seq_no);
+        let (starting_seq_no, files) =
+            if seq_no_based { (request.starting_seq_no, SendFileResult::default()) } else { self.file_based_closed()? };
+
+        let started = Instant::now();
+        self.send(&RecoveryRequest::PrepareTranslog { total_translog_ops: 0 }, INTERNAL_ACTION_TIMEOUT)
+            .map_err(|e| recovery_engine(&request.shard_id, 1, "prepare target for translog failed", e))?;
+        let prepare_millis = started.elapsed().as_millis() as i64;
+
+        let mapping_version = self.svc.metadata().mapping_version;
+        let figures = self.svc.with_closed_shard(self.shard, |s| -> Result<_, EsException> {
+            s.initiate_tracking(&request.target_allocation_id)?;
+            // IndexRequest.UNSET_AUTO_GENERATED_TIMESTAMP
+            Ok((0, -1, s.max_seq_no(), s.retention_leases().clone(), mapping_version))
+        })??;
+        let started = Instant::now();
+        let (sent, target_local_checkpoint) = self
+            .phase2(starting_seq_no, max_seq_no, Vec::new(), figures)
+            .map_err(|e| recovery_engine(&request.shard_id, 2, "failed to send/replay operations", e))?;
+        let phase2_millis = started.elapsed().as_millis() as i64;
+
+        self.finalize(target_local_checkpoint, starting_seq_no - 1)?;
+        Ok(RecoveryResponse {
+            file_names: files.names,
+            file_sizes: files.sizes,
+            existing_file_names: files.existing_names,
+            existing_file_sizes: files.existing_sizes,
+            total_size: files.total_size,
+            existing_total_size: files.existing_total_size,
+            phase1_time: files.took_millis,
+            phase1_throttling_wait_time: 0,
+            start_time: prepare_millis,
+            phase2_operations: sent,
+            phase2_time: phase2_millis,
+        })
+    }
+
+    /// The file-based part of recoverToTarget from a NoOpEngine copy: its
+    /// last commit, the target's lease removed, then phase1 (no operation
+    /// to estimate)
+    fn file_based_closed(&mut self) -> Result<(i64, SendFileResult), EsException> {
+        let (dir, local_checkpoint) = self.svc.with_closed_shard(self.shard, |s| (s.index_dir(), s.local_checkpoint()))?;
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .map_err(|e| EsException::java("i_o_exception", e.to_string()))?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let (segments_file, _) = core_codec_lucene::segment_infos::latest_segments_file(&names)
+            .ok_or_else(|| EsException::java("index_not_found_exception", format!("no segments* file found in {}", dir.display())))?;
+        let starting_seq_no = local_checkpoint + 1;
+        let target = self.request.target_node.id.clone();
+        self.svc.with_closed_shard(self.shard, |s| s.remove_peer_recovery_lease(&target))??;
+        let result = self.phase1(&dir, &segments_file, starting_seq_no, 0)?;
+        Ok((starting_seq_no, result))
+    }
+
     /// estimateNumberOfHistoryOperations
     fn count_changes(&self, starting_seq_no: i64) -> Result<i32, EsException> {
         let mut shard = self.svc.shard(self.shard)?;
@@ -442,8 +523,14 @@ impl Source<'_> {
         self.send_files(dir, to_recover, ops)?;
         // createRetentionLease: the primary's own lease cloned for the
         // target, else one from the starting seq_no
-        self.svc.shard(self.shard)?.create_peer_recovery_lease(&self.request.target_node.id, starting_seq_no)?;
-        let global_checkpoint = self.svc.shard(self.shard)?.engine.global_checkpoint();
+        let target = &self.request.target_node.id;
+        let global_checkpoint = if self.svc.is_closed() {
+            self.svc.with_closed_shard(self.shard, |s| s.create_peer_recovery_lease(target, starting_seq_no))??;
+            self.svc.with_closed_shard(self.shard, |s| s.global_checkpoint())?
+        } else {
+            self.svc.shard(self.shard)?.create_peer_recovery_lease(target, starting_seq_no)?;
+            self.svc.shard(self.shard)?.engine.global_checkpoint()
+        };
         let snapshot = MetadataSnapshot {
             files: source_files,
             commit_user_data: commit.user_data.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -550,6 +637,21 @@ impl Source<'_> {
     /// which the primary then records for it
     fn finalize(&mut self, target_local_checkpoint: i64, trim_above_seq_no: i64) -> Result<(), EsException> {
         let aid = &self.request.target_allocation_id;
+        if self.svc.is_closed() {
+            let global_checkpoint = self.svc.with_closed_shard(self.shard, |s| -> Result<i64, EsException> {
+                if s.mark_allocation_in_sync(aid, target_local_checkpoint)? == es_index::shard::InSync::Pending {
+                    return Err(EsException::not_supported(format!(
+                        "the local checkpoint [{target_local_checkpoint}] of the recovered copy is below the global checkpoint \
+                         [{}], and waiting for it is not supported yet",
+                        s.global_checkpoint()
+                    )));
+                }
+                Ok(s.global_checkpoint())
+            })??;
+            self.send(&RecoveryRequest::Finalize { global_checkpoint, trim_above_seq_no }, INTERNAL_ACTION_LONG_TIMEOUT)?;
+            self.svc.with_closed_shard(self.shard, |s| s.update_global_checkpoint_for_shard(aid, global_checkpoint))?;
+            return Ok(());
+        }
         let global_checkpoint = {
             let mut shard = self.svc.shard(self.shard)?;
             if shard.mark_allocation_in_sync(aid, target_local_checkpoint)? == es_index::shard::InSync::Pending {

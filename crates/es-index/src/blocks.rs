@@ -12,7 +12,7 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java
 //     (APIBlock and its blocks)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexStateService.java
-//     (INDEX_CLOSED_BLOCK)
+//     (INDEX_CLOSED_BLOCK, createIndexClosingBlock)
 //   server/src/main/java/org/elasticsearch/common/ReferenceDocs.java (FLOOD_STAGE_WATERMARK
 //     as a 9.6 release renders it)
 //
@@ -71,6 +71,15 @@ pub static INDEX_CLOSED_BLOCK: ClusterBlock = ClusterBlock {
     status: FORBIDDEN,
     allow_release_resources: false,
     levels: &[BlockLevel::Read, BlockLevel::Write],
+};
+/// MetadataIndexStateService.createIndexClosingBlock: the temporary block
+/// of an index being closed (its UUID, random per closing, kept apart)
+pub static INDEX_CLOSING_BLOCK: ClusterBlock = ClusterBlock {
+    id: 4,
+    description: "index preparing to close. Reopen the index to allow writes again or retry closing the index to fully close the index.",
+    status: FORBIDDEN,
+    allow_release_resources: false,
+    levels: &[BlockLevel::Write],
 };
 /// IndexMetadata.INDEX_READ_ONLY_BLOCK
 pub static INDEX_READ_ONLY_BLOCK: ClusterBlock = ClusterBlock {

@@ -272,7 +272,7 @@ pub(crate) fn discovery_node_xcontent(n: &es_transport::discovery::DiscoveryNode
 }
 
 /// ClusterBlock.toXContent
-fn block_xcontent(b: &ClusterBlock) -> String {
+fn block_xcontent(b: &ClusterBlock, uuid: Option<&str>) -> String {
     // the levels are an EnumSet: in ClusterBlockLevel declaration order
     let order = [BlockLevel::Read, BlockLevel::Write, BlockLevel::MetadataRead, BlockLevel::MetadataWrite, BlockLevel::Refresh];
     let levels: Vec<String> = order
@@ -289,7 +289,8 @@ fn block_xcontent(b: &ClusterBlock) -> String {
         })
         .collect();
     // every index block is non-retryable and persisted
-    format!(r#""{}":{{"description":{},"retryable":false,"levels":[{}]}}"#, b.id, string(b.description), levels.join(","))
+    let uuid = uuid.map(|u| format!(r#""uuid":{},"#, string(u))).unwrap_or_default();
+    format!(r#""{}":{{{uuid}"description":{},"retryable":false,"levels":[{}]}}"#, b.id, string(b.description), levels.join(","))
 }
 
 /// ClusterState.blocksXContentSingleProject: no global block; the blocks
@@ -302,7 +303,7 @@ fn blocks_xcontent(project: &Project) -> String {
             continue;
         }
         blocks.sort_by_key(|b| b.id);
-        let members: Vec<String> = blocks.iter().map(|b| block_xcontent(b)).collect();
+        let members: Vec<String> = blocks.iter().map(|b| block_xcontent(b, meta.block_uuid(b).as_deref())).collect();
         indices.push(format!("{}:{{{}}}", string(name), members.join(",")));
     }
     if indices.is_empty() {
@@ -1048,7 +1049,11 @@ pub(crate) fn transport_parts(
                 continue;
             }
             blocks.sort_by_key(|b| b.id);
-            indices.push((name.clone(), blocks.into_iter().map(es_transport::blocks::WireBlock::of_index_block).collect()));
+            let wire = blocks
+                .into_iter()
+                .map(|b| es_transport::blocks::WireBlock { uuid: meta.block_uuid(b), ..es_transport::blocks::WireBlock::of_index_block(b) })
+                .collect();
+            indices.push((name.clone(), wire));
         }
         if !indices.is_empty() {
             parts.blocks.projects.push((
