@@ -33,7 +33,8 @@
 // track_total_hits, the fetch options), with its sorts and its
 // aggregations (agg_builders.rs: terms, the numeric metrics, cardinality,
 // filter, filters, missing, global, nested, reverse_nested, histogram,
-// date_histogram, range and date_range, and the pipeline aggregations of
+// date_histogram, range, date_range, percentiles, percentile_ranks,
+// median_absolute_deviation and weighted_avg, and the pipeline aggregations of
 // bucket metrics, cumulative_sum, derivative, serial_diff, bucket_script,
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results

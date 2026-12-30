@@ -24,6 +24,11 @@
 //     bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java,
 //     bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder}.java
+//   metrics/{AbstractPercentiles,Percentiles,PercentileRanks}AggregationBuilder.java
+//     (createParser, the default percents), metrics/PercentilesMethod.java
+//     (TDIGEST_PARSER, HDR_PARSER), metrics/PercentilesConfig.java (defaults),
+//     metrics/TDigestExecutionHint.java (parse),
+//     metrics/{MedianAbsoluteDeviation,WeightedAvg}AggregationBuilder.java
 //
 // and, under server/src/main/java/org/elasticsearch/search/aggregations/pipeline/:
 //   AbstractPipelineAggregationBuilder.java (writeTo), BucketHelpers.java
@@ -45,7 +50,7 @@ use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
-    IncludeExclude, IntervalType, LongBounds, MetricType, PipelineBuilder, RangeBuilder, TermsBuilder, ValuesSource, WireRange,
+    FieldConfig, IncludeExclude, IntervalType, LongBounds, MetricType, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, TermsBuilder, ValuesSource, WireRange,
 };
 use es_codec::stream::StreamOut;
 use serde_json::Value;
@@ -181,6 +186,13 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         "histogram" => BuilderKind::Histogram(Box::new(histogram(body)?)),
         "date_histogram" => BuilderKind::DateHistogram(Box::new(date_histogram(body)?)),
         "range" | "date_range" => BuilderKind::Range(Box::new(range(ty == "date_range", body)?)),
+        "percentiles" | "percentile_ranks" => BuilderKind::Percentiles(Box::new(percentiles(ty == "percentile_ranks", body)?)),
+        "median_absolute_deviation" => BuilderKind::Mad {
+            source: values_source(body)?,
+            compression: body.get("compression").and_then(Value::as_f64).unwrap_or(1000.0),
+            hint: body.get("execution_hint").map(|h| execution_hint(&text(h))).transpose()?,
+        },
+        "weighted_avg" => weighted_avg(body)?,
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -263,6 +275,76 @@ fn bucket_order(v: &Value) -> Result<BucketOrder, EsException> {
             }
             BucketOrder::Compound(orders)
         }
+    })
+}
+
+/// TDigestExecutionHint.parse, as its id
+fn execution_hint(hint: &str) -> Result<i32, EsException> {
+    match hint {
+        "default" | "DEFAULT" | "" => Ok(0),
+        "high_accuracy" | "HIGH_ACCURACY" => Ok(1),
+        other => Err(EsException::illegal_argument(format!("Invalid execution_hint [{other}], valid values are [default, high_accuracy]"))),
+    }
+}
+
+/// AbstractPercentilesAggregationBuilder's parser: the percents (by
+/// default 1, 5, 25, 50, 75, 95 and 99) or the values to rank, sorted;
+/// keyed by default; the t-digest (compression 100) unless a method says
+/// otherwise (hdr: 3 significant digits)
+fn percentiles(ranks: bool, body: &serde_json::Map<String, Value>) -> Result<PercentilesBuilder, EsException> {
+    let mut values: Vec<f64> = match body.get(if ranks { "values" } else { "percents" }) {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_f64).collect(),
+        Some(other) => vec![other.as_f64().unwrap_or(0.0)],
+        None if ranks => return Err(EsException::illegal_argument("[values] must not be null".to_string())),
+        None => vec![1.0, 5.0, 25.0, 50.0, 75.0, 95.0, 99.0],
+    };
+    values.sort_by(f64::total_cmp);
+    let config = match (body.get("tdigest"), body.get("hdr")) {
+        (Some(_), Some(_)) => return Err(EsException::illegal_argument("Only one percentiles method should be declared.".to_string())),
+        (_, Some(h)) => PercentilesConfig::Hdr {
+            digits: h.get("number_of_significant_value_digits").map(|v| int(v, "number_of_significant_value_digits")).transpose()?.unwrap_or(3) as i32,
+        },
+        (t, None) => PercentilesConfig::TDigest {
+            compression: t.and_then(|t| t.get("compression")).and_then(Value::as_f64).unwrap_or(100.0),
+            hint: t.and_then(|t| t.get("execution_hint")).map(|h| execution_hint(&text(h))).transpose()?,
+        },
+    };
+    Ok(PercentilesBuilder {
+        ranks,
+        source: values_source(body)?,
+        values,
+        keyed: body.get("keyed").map(boolean).unwrap_or(true),
+        config: Some(config),
+    })
+}
+
+/// WeightedAvgAggregationBuilder: its value and weight field configs, in
+/// the iteration order of the HashMap holding them, the value type and
+/// format
+fn weighted_avg(body: &serde_json::Map<String, Value>) -> Result<BuilderKind, EsException> {
+    let mut fields = Vec::new();
+    for key in ["value", "weight"] {
+        let Some(Value::Object(c)) = body.get(key) else { continue };
+        if c.contains_key("script") {
+            return Err(not_supported("an aggregation's script"));
+        }
+        fields.push((
+            key.to_string(),
+            FieldConfig {
+                field: c.get("field").map(text),
+                missing: c.get("missing").map(generic).unwrap_or(Generic::Null),
+                time_zone: c.get("time_zone").map(text),
+                value_type: None,
+                format: None,
+            },
+        ));
+    }
+    let hashes: Vec<i32> = fields.iter().map(|(k, _)| core_codec_lucene::java_hash::string_hash_code(k)).collect();
+    let fields = core_codec_lucene::java_hash::hash_code_order(&hashes).into_iter().map(|i| fields[i].clone()).collect();
+    Ok(BuilderKind::WeightedAvg {
+        fields,
+        value_type: body.get("value_type").map(|v| value_type(&text(v))).transpose()?,
+        format: body.get("format").map(text),
     })
 }
 
@@ -729,6 +811,26 @@ mod tests {
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
         assert!(tree_of(&serde_json::json!({"h": {"geo_bounds": {"field": "p"}}})).is_err());
+    }
+
+    #[test]
+    fn percentiles_take_their_builders_defaults() {
+        let tree = tree_of(&serde_json::json!({
+            "p": {"percentiles": {"field": "v", "percents": [99, 5]}},
+            "r": {"percentile_ranks": {"field": "v", "values": [3], "hdr": {}, "keyed": false}},
+            "w": {"weighted_avg": {"value": {"field": "v"}, "weight": {"field": "n"}}}
+        }))
+        .unwrap();
+        let BuilderKind::Percentiles(p) = &tree.aggs[0].kind else { panic!("percentiles") };
+        assert_eq!((p.values.clone(), p.keyed), (vec![5.0, 99.0], true));
+        assert_eq!(p.config, Some(PercentilesConfig::TDigest { compression: 100.0, hint: None }));
+        let BuilderKind::Percentiles(r) = &tree.aggs[1].kind else { panic!("percentile_ranks") };
+        assert_eq!((r.ranks, r.keyed, r.config.clone()), (true, false, Some(PercentilesConfig::Hdr { digits: 3 })));
+        // as their HashMap iterates: "weight" in bucket 9, "value" in 13
+        let BuilderKind::WeightedAvg { fields, .. } = &tree.aggs[2].kind else { panic!("weighted_avg") };
+        assert_eq!(fields.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["weight", "value"]);
+        assert!(tree_of(&serde_json::json!({"r": {"percentile_ranks": {"field": "v"}}})).is_err());
+        assert!(tree_of(&serde_json::json!({"p": {"percentiles": {"field": "v", "tdigest": {}, "hdr": {}}}})).is_err());
     }
 
     #[test]

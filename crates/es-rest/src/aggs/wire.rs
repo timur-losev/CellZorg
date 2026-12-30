@@ -2866,6 +2866,19 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
                     Box::new(h)
                 }),
         ),
+        InternalBody::WeightedAvg { format, sum, weight } => ShardAgg::WeightedAvg { sum, weight, format: format_of(&format)? },
+        // the t-digest percentiles and ranks: the state a shard sent, none
+        // when it collected nothing
+        InternalBody::Percentiles { format, state, .. } => {
+            ShardAgg::Digest { format: format_of(&format)?, digest: state.map(|s| Box::new(s.digest)) }
+        }
+        // median_absolute_deviation: a shard's sketch, the empty one of a
+        // shard that collected nothing as none
+        InternalBody::Mad { format, sketch, .. } => ShardAgg::Digest {
+            format: format_of(&format)?,
+            digest: Some(sketch.digest).filter(|d| d.size() > 0).map(Box::new),
+        },
+        InternalBody::Hdr { format, state, .. } => ShardAgg::Hdr { format: format_of(&format)?, histogram: state.map(|s| Box::new(s.0)) },
         InternalBody::Single { doc_count, aggs, .. } => ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: subs(aggs)? },
         // a histogram's buckets by key ascending, each double key as a
         // sortable long; with min_doc_count 0, the sub-aggregations' empty
