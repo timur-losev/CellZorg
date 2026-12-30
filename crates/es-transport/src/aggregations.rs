@@ -101,7 +101,8 @@
 // median_absolute_deviation and top_hits metrics, at any depth), and the aggregation
 // results this node answers with (InternalAggregation's named writeables),
 // some of which (terms, the numeric metrics, the single bucket ones,
-// filters, ranges, cardinality) it also reads, as a coordinator.
+// filters, histograms, ranges, cardinality) it also reads, as a
+// coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
 
@@ -2667,6 +2668,20 @@ pub enum Rounding {
 }
 
 impl Rounding {
+    /// Rounding.read: a TimeUnitRounding, a TimeIntervalRounding or an
+    /// OffsetRounding, by id
+    fn read(input: &mut StreamIn<'_>) -> Result<Rounding> {
+        Ok(match input.read_byte()? {
+            1 => Rounding::TimeUnit { unit: input.read_byte()?, zone: input.read_string()? },
+            2 => Rounding::TimeInterval { interval: input.read_vlong()?, zone: input.read_string()? },
+            3 => {
+                let delegate = Box::new(Rounding::read(input)?);
+                Rounding::Offset { delegate, offset: input.read_zlong()? }
+            }
+            id => return Err(StreamError(format!("unknown rounding id [{id}]")).into()),
+        })
+    }
+
     fn write(&self, out: &mut StreamOut) {
         match self {
             Rounding::TimeUnit { unit, zone } => {
@@ -3336,6 +3351,70 @@ impl InternalAggregation {
                 sum_of_squares: input.read_double()?,
                 sigma: input.read_double()?,
             },
+            // InternalHistogram(StreamInput): the EmptyBucketInfo with
+            // min_doc_count 0
+            "histogram" => {
+                let order = BucketOrder::read(input)?;
+                let min_doc_count = input.read_vlong()?;
+                let empty = if min_doc_count == 0 {
+                    Some(HistogramEmpty {
+                        interval: input.read_double()?,
+                        offset: input.read_double()?,
+                        min_bound: input.read_double()?,
+                        max_bound: input.read_double()?,
+                        aggs: read_aggregations(input, version)?,
+                    })
+                } else {
+                    None
+                };
+                let format = DocValueFormat::read(input)?;
+                let keyed = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    buckets.push(HistogramBucket {
+                        key: input.read_double()?,
+                        doc_count: input.read_vlong()?,
+                        aggs: read_aggregations(input, version)?,
+                    });
+                }
+                InternalBody::Histogram(Box::new(InternalHistogram { order, min_doc_count, empty, format, keyed, buckets }))
+            }
+            // InternalDateHistogram(StreamInput)
+            "date_histogram" => {
+                let order = BucketOrder::read(input)?;
+                let min_doc_count = input.read_vlong()?;
+                let empty = if min_doc_count == 0 {
+                    let rounding = Rounding::read(input)?;
+                    let aggs = read_aggregations(input, version)?;
+                    Some(DateHistogramEmpty { rounding, aggs, bounds: LongBounds::read_optional(input)? })
+                } else {
+                    None
+                };
+                let offset = input.read_long()?;
+                let format = DocValueFormat::read(input)?;
+                let keyed = input.read_bool()?;
+                let downsampled_results_offset = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    buckets.push(DateHistogramBucket {
+                        key: input.read_long()?,
+                        doc_count: input.read_vlong()?,
+                        aggs: read_aggregations(input, version)?,
+                    });
+                }
+                InternalBody::DateHistogram(Box::new(InternalDateHistogram {
+                    order,
+                    min_doc_count,
+                    empty,
+                    offset,
+                    format,
+                    keyed,
+                    downsampled_results_offset,
+                    buckets,
+                }))
+            }
             "filter" => single(SingleKind::Filter, input)?,
             "missing" => single(SingleKind::Missing, input)?,
             "global" => single(SingleKind::Global, input)?,
@@ -4491,6 +4570,47 @@ mod tests {
                 },
             ),
             agg("card", InternalBody::Cardinality { format: DocValueFormat::Raw, counts: None }),
+            agg(
+                "h",
+                InternalBody::Histogram(Box::new(InternalHistogram {
+                    order: BucketOrder::KeyAsc,
+                    min_doc_count: 0,
+                    empty: Some(HistogramEmpty { interval: 5.0, offset: 1.0, min_bound: f64::INFINITY, max_bound: f64::NEG_INFINITY, aggs: sub.clone() }),
+                    format: DocValueFormat::Raw,
+                    keyed: false,
+                    buckets: vec![HistogramBucket { key: 1.0, doc_count: 2, aggs: sub.clone() }],
+                })),
+            ),
+            agg(
+                "dh",
+                InternalBody::DateHistogram(Box::new(InternalDateHistogram {
+                    order: BucketOrder::KeyDesc,
+                    min_doc_count: 0,
+                    empty: Some(DateHistogramEmpty {
+                        rounding: Rounding::Offset { delegate: Box::new(Rounding::TimeUnit { unit: 5, zone: "Z".into() }), offset: -3600 },
+                        aggs: Vec::new(),
+                        bounds: Some(LongBounds { min: Some(0), max: None, min_text: None, max_text: Some("now".into()) }),
+                    }),
+                    offset: 7,
+                    format: DocValueFormat::Raw,
+                    keyed: true,
+                    downsampled_results_offset: false,
+                    buckets: vec![DateHistogramBucket { key: 86_400_000, doc_count: 1, aggs: Vec::new() }],
+                })),
+            ),
+            agg(
+                "dh2",
+                InternalBody::DateHistogram(Box::new(InternalDateHistogram {
+                    order: BucketOrder::KeyAsc,
+                    min_doc_count: 1,
+                    empty: None,
+                    offset: 0,
+                    format: DocValueFormat::Raw,
+                    keyed: false,
+                    downsampled_results_offset: false,
+                    buckets: Vec::new(),
+                })),
+            ),
             agg(
                 "card2",
                 InternalBody::Cardinality {
