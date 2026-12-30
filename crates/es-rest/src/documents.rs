@@ -1545,8 +1545,8 @@ pub(crate) struct ShardBulk {
 /// TransportShardBulkAction's primary stage for the items of one shard
 /// request (each with the timestamp of its generated id): the items in
 /// order, an update item translated against the shard as the items before
-/// it left it, the shard's bulk statistics, the replication of the index
-/// and delete items to the copies on other nodes, then PostWriteRefresh.
+/// it left it, the shard's bulk statistics, the replication of the items
+/// to the copies on other nodes, then PostWriteRefresh.
 /// `split_summary` is the shard request's split shard count summary, when
 /// it came over the transport protocol.
 pub(crate) fn shard_bulk(
@@ -1573,6 +1573,10 @@ pub(crate) fn shard_bulk(
     let mut results: Vec<Result<(WriteResult, Option<String>), EsException>> = Vec::with_capacity(items.len());
     // the _id each operation's parse derived (a time_series document's)
     let mut parsed_ids: Vec<Option<String>> = Vec::with_capacity(items.len());
+    // the request each update item that wrote was translated to
+    // (BulkPrimaryExecutionContext's requestToExecute), which its copies
+    // on other nodes run
+    let mut translated: Vec<Option<WriteItem>> = Vec::with_capacity(items.len());
     let mut batch: Vec<usize> = Vec::new();
     for i in 0..=items.len() {
         if i < items.len() && items[i].0.update.is_none() {
@@ -1581,8 +1585,7 @@ pub(crate) fn shard_bulk(
         }
         if !batch.is_empty() {
             let ops: Vec<WriteOp> = batch.iter().map(|&b| write_op(items[b].0, items[b].1)).collect();
-            // replicated below (an update item is not yet: it stays
-            // refused while the shard has copies on other nodes)
+            // replicated below
             let written = {
                 let _replicated = es_index::shard::replicated_writes();
                 indices.write_ops_with_ids(svc, shard, &ops)
@@ -1592,18 +1595,25 @@ pub(crate) fn shard_bulk(
                     for (result, id) in r {
                         results.push(result.map(|w| (w, None)));
                         parsed_ids.push(id);
+                        translated.push(None);
                     }
                 }
                 Err(e) => {
                     results.extend(ops.iter().map(|_| Err(e.clone())));
                     parsed_ids.extend(ops.iter().map(|_| None));
+                    translated.extend(ops.iter().map(|_| None));
                 }
             }
             batch.clear();
         }
         if i < items.len() {
-            results.push(execute_update(indices, svc, shard, items[i].0));
+            let (result, request) = match execute_update(indices, svc, shard, items[i].0) {
+                Ok((w, get, request)) => (Ok((w, get)), request),
+                Err(e) => (Err(e), None),
+            };
+            results.push(result);
             parsed_ids.push(None);
+            translated.push(request);
         }
     }
     if let Err(e) = indices.finish_shard_request(svc, shard) {
@@ -1611,7 +1621,7 @@ pub(crate) fn shard_bulk(
             *r = Err(e.clone());
         }
     }
-    let shards = crate::write_replication::replicate_bulk(node, svc, shard, items, &results, refresh, split_summary);
+    let shards = crate::write_replication::replicate_bulk(node, svc, shard, items, &translated, &results, refresh, split_summary);
     // ShardBulkStats.afterBulk: BulkShardRequest.totalSizeInBytes
     // counts index sources and update items' partial documents
     let size: usize = items
@@ -1731,14 +1741,16 @@ fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
 /// UpdateHelper.prepare against the shard, the translated index request
 /// run on it, again from the read while a version conflict leaves
 /// retry_on_conflict retries (onComplete's resetForUpdateRetry); then
-/// processUpdateResponse's get result. A failure to translate fails the
-/// item.
+/// processUpdateResponse's get result, and the request that wrote (none
+/// for a noop). A failure to translate fails the item. The write is
+/// replicated with the shard request (as the request it was translated
+/// to).
 fn execute_update(
     indices: &es_index::indices::IndicesService,
     svc: &IndexService,
     shard: u32,
     item: &WriteItem,
-) -> Result<(WriteResult, Option<String>), EsException> {
+) -> Result<(WriteResult, Option<String>, Option<WriteItem>), EsException> {
     let mut update = (**item.update.as_ref().expect("an update item")).clone();
     // the concrete index and the routing as BulkOperation resolved them
     update.index = item.index.clone();
@@ -1748,11 +1760,14 @@ fn execute_update(
         match prepare(&update, svc)? {
             Prepared::Noop { version, seq_no, primary_term, get } => {
                 svc.shard_metrics(shard)?.noop_update();
-                return Ok((WriteResult { id: update.id.clone(), version, seq_no, primary_term, result: DocResult::Noop }, get));
+                return Ok((WriteResult { id: update.id.clone(), version, seq_no, primary_term, result: DocResult::Noop }, get, None));
             }
             Prepared::Index(translated) => {
                 let op = write_op(&translated, UNSET_AUTO_GENERATED_TIMESTAMP);
-                let result = indices.write_ops(svc, shard, std::slice::from_ref(&op))?.pop().expect("one operation");
+                let result = {
+                    let _replicated = es_index::shard::replicated_writes();
+                    indices.write_ops(svc, shard, std::slice::from_ref(&op))?.pop().expect("one operation")
+                };
                 match result {
                     Err(e) if e.error_type == "version_conflict_engine_exception" && retries < update.retry_on_conflict => {
                         retries += 1;
@@ -1760,13 +1775,16 @@ fn execute_update(
                     Err(e) => return Err(e),
                     Ok(w) => {
                         let get = get_result(&update, w.seq_no, w.primary_term, &translated.source, &translated.source)?;
-                        return Ok((w, get));
+                        return Ok((w, get, Some(translated)));
                     }
                 }
             }
             Prepared::Delete { item: translated, source } => {
                 let op = write_op(&translated, UNSET_AUTO_GENERATED_TIMESTAMP);
-                let result = indices.write_ops(svc, shard, std::slice::from_ref(&op))?.pop().expect("one operation");
+                let result = {
+                    let _replicated = es_index::shard::replicated_writes();
+                    indices.write_ops(svc, shard, std::slice::from_ref(&op))?.pop().expect("one operation")
+                };
                 match result {
                     Err(e) if e.error_type == "version_conflict_engine_exception" && retries < update.retry_on_conflict => {
                         retries += 1;
@@ -1774,7 +1792,7 @@ fn execute_update(
                     Err(e) => return Err(e),
                     Ok(w) => {
                         let get = crate::update::get_result_of(&update, w.seq_no, w.primary_term, None, &source)?;
-                        return Ok((w, get));
+                        return Ok((w, get, Some(translated)));
                     }
                 }
             }

@@ -14,6 +14,9 @@
 //   action/support/TransportActions.java (isShardNotAvailableException)
 //   action/bulk/TransportShardBulkAction.java (the replica request: the shard
 //     request with each item's primary response)
+//   action/bulk/BulkPrimaryExecutionContext.java (markAsCompleted: an update
+//     item that wrote carries the request it was translated to)
+//   action/update/UpdateHelper.java (the translated requests' fields)
 //   index/shard/IndexShard.java (maybeSyncGlobalCheckpoint)
 //   index/seqno/GlobalCheckpointSyncAction.java
 //   index/seqno/RetentionLeaseBackgroundSyncAction.java
@@ -319,14 +322,16 @@ pub(crate) fn replicate(
 }
 
 /// TransportShardBulkAction's replica request: the shard request with
-/// each item's primary response, replicated to the copies on other nodes
-/// (the index and delete items and the failed ones, which the replicas
-/// skip; an update item is refused on a shard with copies elsewhere).
+/// each item's primary response (an update item that wrote as the request
+/// it was translated to, `translated`), replicated to the copies on other
+/// nodes; the replicas skip the failed items and the noops.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn replicate_bulk(
     node: &Node,
     svc: &IndexService,
     shard: u32,
     items: &[(&WriteItem, i64)],
+    translated: &[Option<WriteItem>],
     results: &[Result<(WriteResult, Option<String>), EsException>],
     refresh: RefreshPolicy,
     split_summary: Option<i32>,
@@ -350,10 +355,11 @@ pub(crate) fn replicate_bulk(
         },
         items: items
             .iter()
+            .zip(translated)
             .zip(results)
             .enumerate()
-            .map(|(i, ((item, auto_generated_timestamp), result))| {
-                Some(replica_item(svc.name(), i as i32, item, *auto_generated_timestamp, result))
+            .map(|(i, (((item, auto_generated_timestamp), translated), result))| {
+                Some(replica_item(svc.name(), i as i32, item, translated.as_ref(), *auto_generated_timestamp, result))
             })
             .collect(),
         is_simulated: false,
@@ -381,11 +387,14 @@ pub(crate) fn replicate_refresh(node: &Node, svc: &IndexService, shard: u32) -> 
 
 /// A BulkItemRequest of the replica request: the item's request as the
 /// coordinating node resolved it (the _id the primary gave it, the
-/// pipelines run), with the primary's response
+/// pipelines run), with the primary's response. An update item that wrote
+/// carries the index or delete request it was translated to
+/// (BulkPrimaryExecutionContext.markAsCompleted), with the UPDATE response.
 fn replica_item(
     index: &str,
     id: i32,
     item: &WriteItem,
+    translated: Option<&WriteItem>,
     auto_generated_timestamp: i64,
     result: &Result<(WriteResult, Option<String>), EsException>,
 ) -> BulkItemRequest {
@@ -402,89 +411,113 @@ fn replica_item(
         Ok((w, _)) => Some(w.id.clone()),
         Err(_) => item.id.clone(),
     };
-    let version_type = match item.version_type {
+    let wire_version_type = |v: VersionType| match v {
         VersionType::Internal => WireVersionType::Internal,
         VersionType::External => WireVersionType::External,
         VersionType::ExternalGte => WireVersionType::ExternalGte,
     };
-    let (request, op_type) = if let Some(update) = &item.update {
-        // refused before its translation: the replicas skip it, and
-        // only its identity travels (see DIVERGENCES.md)
-        let request = WireUpdateRequest {
-            parent_task: None,
-            index: index.to_string(),
-            shard_id: None,
-            timeout: TimeValue::parse("1m", "timeout").expect("a time value"),
-            concrete_index: None,
-            wait_for_active_shards: -2,
-            id: update.id.clone(),
-            routing: item.routing.clone(),
-            script: None,
-            retry_on_conflict: update.retry_on_conflict,
-            refresh_policy: WireRefreshPolicy::None,
-            doc: None,
-            fetch_source: None,
-            upsert: None,
-            doc_as_upsert: false,
-            if_seq_no: update.if_seq_no,
-            if_primary_term: update.if_primary_term,
-            detect_noop: true,
-            scripted_upsert: false,
-            require_alias: item.require_alias,
-            split_shard_count_summary: None,
-        };
-        (DocWriteRequest::Update(Box::new(request)), OP_UPDATE)
-    } else if item.delete {
-        let request = DeleteRequest {
+    // the request the replicas run: the item's own, or, for an update
+    // that wrote, the one it was translated to; a noop or failed update
+    // keeps its update request
+    let (written, translated_from) = match (&item.update, translated, result) {
+        (None, _, _) => (Some(item), None),
+        (Some(update), Some(t), Ok(_)) => (Some(t), Some(update)),
+        (Some(_), _, _) => (None, None),
+    };
+    let request = match written {
+        None => {
+            let update = item.update.as_ref().expect("an update item");
+            // the replicas skip it: only its identity travels (see
+            // DIVERGENCES.md)
+            let request = WireUpdateRequest {
+                parent_task: None,
+                index: index.to_string(),
+                shard_id: None,
+                timeout: TimeValue::parse("1m", "timeout").expect("a time value"),
+                concrete_index: None,
+                wait_for_active_shards: -2,
+                id: update.id.clone(),
+                routing: item.routing.clone(),
+                script: None,
+                retry_on_conflict: update.retry_on_conflict,
+                refresh_policy: WireRefreshPolicy::None,
+                doc: None,
+                fetch_source: None,
+                upsert: None,
+                doc_as_upsert: false,
+                if_seq_no: update.if_seq_no,
+                if_primary_term: update.if_primary_term,
+                detect_noop: true,
+                scripted_upsert: false,
+                require_alias: item.require_alias,
+                split_shard_count_summary: None,
+            };
+            DocWriteRequest::Update(Box::new(request))
+        }
+        Some(r) if r.delete => DocWriteRequest::Delete(DeleteRequest {
             header,
             refresh_policy: WireRefreshPolicy::None,
-            id: doc_id.clone().unwrap_or_default(),
-            routing: item.routing.clone(),
-            version: item.version,
-            version_type,
-            if_seq_no: item.if_seq_no,
-            if_primary_term: item.if_primary_term,
-        };
-        (DocWriteRequest::Delete(request), OP_DELETE)
-    } else {
-        let op_type = if item.create { OP_CREATE } else { OP_INDEX };
-        let request = IndexRequest {
-            header,
-            refresh_policy: WireRefreshPolicy::None,
-            id: doc_id.clone(),
-            routing: item.routing.clone(),
-            content_type: Some(0),
-            source: item.source.clone(),
-            op_type,
-            // IndexRequest.resolveVersionDefaults ran on the coordinating node
-            version: item.request_version(),
-            version_type,
-            // the pipelines ran on this node
-            pipeline: Some("_none".to_string()),
-            final_pipeline: Some("_none".to_string()),
-            is_pipeline_resolved: true,
-            is_retry: false,
-            auto_generated_timestamp,
-            if_seq_no: item.if_seq_no,
-            if_primary_term: item.if_primary_term,
-            require_alias: item.require_alias,
-            dynamic_templates: item.templates.names.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            list_executed_pipelines: item.list_executed_pipelines,
-            executed_pipelines: item.list_executed_pipelines.then(|| item.executed_pipelines.clone()),
-            require_data_stream: item.require_data_stream,
-            include_source_on_error: true,
-            tsid: None,
-            dynamic_template_params: item
-                .templates
-                .params
-                .iter()
-                .map(|(k, v)| (k.clone(), v.iter().map(|(a, b)| (a.clone(), b.clone())).collect()))
-                .collect(),
-        };
-        (DocWriteRequest::Index(request), op_type)
+            id: r.id.clone().or(doc_id.clone()).unwrap_or_default(),
+            routing: r.routing.clone(),
+            version: r.version,
+            version_type: wire_version_type(r.version_type),
+            if_seq_no: r.if_seq_no,
+            if_primary_term: r.if_primary_term,
+        }),
+        Some(r) => {
+            // the pipelines of the request: an index request the ingest
+            // phase resolved (and ran) reads "_none"; UpdateHelper's new
+            // index request of a merged or scripted source (a scripted
+            // upsert's too) never went through it. An upsert writes the
+            // update's own upsert (or doc_as_upsert) request.
+            let resolved = match translated_from {
+                None => true,
+                Some(u) => r.create && !u.is_scripted_upsert(),
+            };
+            let none = || resolved.then(|| "_none".to_string());
+            DocWriteRequest::Index(IndexRequest {
+                header,
+                refresh_policy: WireRefreshPolicy::None,
+                id: r.id.clone().or(doc_id.clone()),
+                routing: r.routing.clone(),
+                content_type: Some(0),
+                source: r.source.clone(),
+                op_type: if r.create { OP_CREATE } else { OP_INDEX },
+                // the version as requested (IndexRequest.writeTo writes
+                // the field, not resolveVersionDefaults)
+                version: r.version,
+                version_type: wire_version_type(r.version_type),
+                pipeline: none(),
+                final_pipeline: none(),
+                is_pipeline_resolved: resolved,
+                is_retry: false,
+                auto_generated_timestamp: if translated_from.is_some() { -1 } else { auto_generated_timestamp },
+                if_seq_no: r.if_seq_no,
+                if_primary_term: r.if_primary_term,
+                require_alias: r.require_alias,
+                dynamic_templates: r.templates.names.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                list_executed_pipelines: r.list_executed_pipelines,
+                executed_pipelines: r.list_executed_pipelines.then(|| r.executed_pipelines.clone()),
+                require_data_stream: r.require_data_stream,
+                include_source_on_error: true,
+                tsid: None,
+                dynamic_template_params: r
+                    .templates
+                    .params
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.iter().map(|(a, b)| (a.clone(), b.clone())).collect()))
+                    .collect(),
+            })
+        }
+    };
+    let op_type = match () {
+        _ if item.update.is_some() => OP_UPDATE,
+        _ if item.delete => OP_DELETE,
+        _ if item.create => OP_CREATE,
+        _ => OP_INDEX,
     };
     let outcome = match result {
-        Ok((w, _)) => Ok(DocWriteResponse {
+        Ok((w, get)) => Ok(DocWriteResponse {
             shard_info: ShardInfo::new(0, 0),
             id: w.id.clone(),
             version: w.version,
@@ -493,7 +526,11 @@ fn replica_item(
             forced_refresh: false,
             result: crate::shard_bulk::wire_result(w.result),
             kind: match op_type {
-                OP_UPDATE => ResponseKind::Update { get: None },
+                // processUpdateResponse: the get result over the source
+                // written (UpdateHelper's, for a noop)
+                OP_UPDATE => ResponseKind::Update {
+                    get: crate::shard_bulk::wire_get(index, &w.id, w.version, w.seq_no, w.primary_term, get.clone()),
+                },
                 OP_DELETE => ResponseKind::Delete,
                 _ => ResponseKind::Index { executed_pipelines: None, failure_store_status: 0 },
             },
@@ -669,6 +706,7 @@ fn unassigned_info_string(u: &UnassignedReplica) -> String {
 mod tests {
     // Method: original.
     use super::*;
+    use crate::documents::MATCH_ANY;
     use es_index::engine::DocResult;
 
     #[test]
@@ -686,8 +724,60 @@ mod tests {
         item.id = Some("10".to_string());
         item.source = br#"{"t":"d10","n":10}"#.to_vec();
         let written = WriteResult { id: "10".to_string(), version: 1, seq_no: 10, primary_term: 1, result: DocResult::Created };
-        assert_eq!(replica_item("zz-rc", 0, &item, -1, &Ok((written, None))), expected);
+        assert_eq!(replica_item("zz-rc", 0, &item, None, -1, &Ok((written, None))), expected);
         assert_eq!(captured.split_shard_count_summary, Some(1));
+    }
+
+    #[test]
+    fn an_update_that_wrote_replicates_as_its_translated_request() {
+        let update = crate::update::UpdateRequest::from_wire(
+            "zz-rc".to_string(),
+            "7".to_string(),
+            None,
+            None,
+            false,
+            Some((br#"{"n":0}"#.as_slice(), MATCH_ANY)),
+            Some((br#"{"n":1}"#.as_slice(), MATCH_ANY, None)),
+            false,
+            true,
+            None,
+            0,
+            UNASSIGNED_SEQ_NO,
+            0,
+            false,
+        )
+        .unwrap();
+        let mut item = WriteItem::new("zz-rc".to_string());
+        item.id = Some("7".to_string());
+        item.update = Some(Box::new(update));
+        // the merge: a new index request conditioned on the document read
+        let mut merged = WriteItem::new("zz-rc".to_string());
+        merged.id = Some("7".to_string());
+        merged.if_seq_no = 3;
+        merged.if_primary_term = 1;
+        merged.source = br#"{"n":1}"#.to_vec();
+        let written = WriteResult { id: "7".to_string(), version: 2, seq_no: 4, primary_term: 1, result: DocResult::Updated };
+        let r = replica_item("zz-rc", 0, &item, Some(&merged), -1, &Ok((written.clone(), None)));
+        let DocWriteRequest::Index(request) = &r.request else { panic!("an index request: {:?}", r.request) };
+        assert_eq!((request.op_type, request.version, request.if_seq_no, request.if_primary_term), (OP_INDEX, MATCH_ANY, 3, 1));
+        assert_eq!((request.pipeline.as_deref(), request.is_pipeline_resolved, request.auto_generated_timestamp), (None, false, -1));
+        let response = r.primary_response.unwrap();
+        assert_eq!(response.op_type, OP_UPDATE);
+        assert!(matches!(response.outcome, Ok(DocWriteResponse { kind: ResponseKind::Update { get: None }, seq_no: 4, .. })));
+        // the upsert: the update's own upsert request, a create
+        let mut upsert = WriteItem::new("zz-rc".to_string());
+        upsert.id = Some("7".to_string());
+        upsert.create = true;
+        upsert.source = br#"{"n":0}"#.to_vec();
+        let created = WriteResult { result: DocResult::Created, ..written.clone() };
+        let r = replica_item("zz-rc", 0, &item, Some(&upsert), -1, &Ok((created, None)));
+        let DocWriteRequest::Index(request) = &r.request else { panic!("an index request") };
+        assert_eq!((request.op_type, request.version, request.pipeline.as_deref(), request.is_pipeline_resolved), (OP_CREATE, MATCH_ANY, Some("_none"), true));
+        // a noop keeps its update request, which the replicas skip
+        let noop = WriteResult { result: DocResult::Noop, ..written };
+        let r = replica_item("zz-rc", 0, &item, None, -1, &Ok((noop, None)));
+        assert!(matches!(r.request, DocWriteRequest::Update(_)));
+        assert_eq!(r.primary_response.unwrap().op_type, OP_UPDATE);
     }
 
     #[test]

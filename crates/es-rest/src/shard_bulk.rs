@@ -270,7 +270,7 @@ fn get_index<'a>(r: &es_index::engine::WriteResult, concrete: &'a str, requested
 /// UpdateHelper.extractGetResult on the wire: the given index, the
 /// update's id, the written (or, for a noop, the current) sequence
 /// number, primary term and version, the source fetched and no fields
-fn wire_get(index: &str, id: &str, version: i64, seq_no: i64, primary_term: i64, get: Option<String>) -> Option<GetResult> {
+pub(crate) fn wire_get(index: &str, id: &str, version: i64, seq_no: i64, primary_term: i64, get: Option<String>) -> Option<GetResult> {
     get.map(|get| GetResult {
         index: index.to_string(),
         id: id.to_string(),

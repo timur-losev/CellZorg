@@ -465,7 +465,7 @@ impl IndexShard {
     fn refuse_unreplicated_write(&self) -> Result<(), EngineError> {
         if self.tracker.tracked().next().is_some() && !REPLICATED_WRITES.with(|r| r.get()) {
             return Err(EngineError::NotSupported(
-                "this write to a shard with a copy on another node is not supported yet: only the index and delete items of a bulk shard request are replicated".into(),
+                "this write to a shard with a copy on another node is not supported yet: only the writes of a bulk shard request are replicated".into(),
             ));
         }
         Ok(())

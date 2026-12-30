@@ -751,6 +751,12 @@ impl UpdateRequest {
         UPDATE_REQUEST_SHALLOW_SIZE + size_of_string(Some(&self.id)) + doc + upsert
     }
 
+    /// A scripted upsert: the script creates the missing document
+    /// (UpdateHelper.prepareUpsert's new index request of its source)
+    pub(crate) fn is_scripted_upsert(&self) -> bool {
+        self.scripted_upsert && self.script.is_some()
+    }
+
     pub(crate) fn doc_size_in_bytes(&self) -> usize {
         self.doc.as_ref().map_or(0, |(bytes, _)| bytes.len())
     }
