@@ -85,9 +85,16 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
                     routing.name
                 )));
             }
+            // the stores of copies on other nodes come from those nodes
+            if routing.copies[shard].iter().any(|c| c.assigned().is_some()) {
+                return Err(EsException::not_supported(format!(
+                    "the shard stores of [{}][{shard}], which has copies on other nodes, are not supported yet",
+                    routing.name
+                )));
+            }
             // ClusterShardHealth: the primary started here, its replicas
             // unassigned
-            let health = if routing.replicas.is_empty() { Health::Green } else { Health::Yellow };
+            let health = if routing.copies[shard].is_empty() { Health::Green } else { Health::Yellow };
             if !wanted.contains(&health) {
                 continue;
             }

@@ -125,7 +125,14 @@ pub(crate) fn execute_close_index(
     // the indices this request closes are the ones waited for
     let closing: Vec<String> = names.iter().filter(|n| project.indices.get(*n).is_some_and(|m| m.open)).cloned().collect();
     let reachable = reachable(&project, wait_for, &closing);
-    let closed = node.indices_service()?.close_indices(&names)?;
+    // TransportVerifyShardBeforeCloseAction reaches every copy
+    let svc = node.indices_service()?;
+    for name in &closing {
+        if let Some(index) = svc.get(name) {
+            crate::admin::refuse_copies_elsewhere(&index, "closing")?;
+        }
+    }
+    let closed = svc.close_indices(&names)?;
     if closed.is_empty() {
         // CloseIndexResponse.EMPTY
         return Ok((false, closed));

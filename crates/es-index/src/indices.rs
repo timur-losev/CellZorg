@@ -463,8 +463,9 @@ pub struct IndexService {
     /// anew whenever its copies are, at creation, recovery, close and open)
     store_sizes: Vec<crate::shard_stats::StoreSizeCache>,
     timers: Mutex<Timers>,
-    /// why each replica copy is unassigned, by copy (every shard alike)
-    unassigned: Mutex<Vec<UnassignedReplica>>,
+    /// by shard, each replica copy: unassigned (why), or assigned to a
+    /// node other than this one
+    copies: Mutex<Vec<Vec<ReplicaCopy>>>,
     /// by shard id: why the primary has no started copy here (its cell
     /// is empty), None for a started primary (and every copy of a closed
     /// index)
@@ -507,12 +508,89 @@ pub struct UnassignedReplica {
     pub at_millis: i64,
     /// ShardRouting.RecoveryPriority
     pub priority: &'static str,
+    /// UnassignedInfo.failedAllocations: the copy's failed recoveries in
+    /// a row
+    pub failed_allocations: u32,
+    /// UnassignedInfo.message ("failed shard on node [..]: ..."), and the
+    /// failure's description (its details)
+    pub message: Option<String>,
+    pub failure: Option<String>,
+    /// UnassignedInfo.failedNodeIds and lastAllocatedNodeId
+    pub failed_node_ids: Vec<String>,
+    pub last_node: Option<String>,
+    /// UnassignedInfo.delayed: a copy of a node that left, not allocated
+    /// before index.unassigned.node_left.delayed_timeout passes
+    pub delayed: bool,
+    /// UnassignedInfo.lastAllocationStatus, its lower-case name
+    pub allocation_status: &'static str,
+}
+
+/// A replica copy the routing table assigns to another node
+/// (ShardRouting of an initializing or started replica)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignedReplica {
+    pub node_id: String,
+    pub allocation_id: String,
+    /// STARTED, else INITIALIZING (recovering from the primary)
+    pub started: bool,
+    /// the UnassignedInfo an initializing copy keeps until it starts
+    pub unassigned_info: Option<UnassignedReplica>,
+    /// ExpectedShardSizeEstimator: the primary's size when the copy was
+    /// assigned, -1 when unknown
+    pub expected_shard_size: i64,
+}
+
+/// One replica copy of a shard
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplicaCopy {
+    Unassigned(UnassignedReplica),
+    Assigned(AssignedReplica),
+}
+
+impl ReplicaCopy {
+    pub fn assigned(&self) -> Option<&AssignedReplica> {
+        match self {
+            ReplicaCopy::Assigned(a) => Some(a),
+            ReplicaCopy::Unassigned(_) => None,
+        }
+    }
+
+    pub fn unassigned(&self) -> Option<&UnassignedReplica> {
+        match self {
+            ReplicaCopy::Unassigned(u) => Some(u),
+            ReplicaCopy::Assigned(_) => None,
+        }
+    }
 }
 
 impl UnassignedReplica {
     fn now(reason: &'static str, priority: &'static str) -> UnassignedReplica {
-        UnassignedReplica { reason, at_millis: now_millis(), priority }
+        UnassignedReplica::at(reason, now_millis(), priority)
     }
+
+    /// An unassigned copy with no failure
+    pub fn at(reason: &'static str, at_millis: i64, priority: &'static str) -> UnassignedReplica {
+        UnassignedReplica {
+            reason,
+            at_millis,
+            priority,
+            failed_allocations: 0,
+            message: None,
+            failure: None,
+            failed_node_ids: Vec::new(),
+            last_node: None,
+            delayed: false,
+            allocation_status: "no_attempt",
+        }
+    }
+}
+
+/// What a change of IndicesService.update_replica_routing changed besides
+/// the in-sync ids (which it finds itself)
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RoutingChange {
+    /// the routing table: a copy assigned, started, failed or updated
+    pub routing: bool,
 }
 
 /// What IndicesService.state_view reads of the cluster state.
@@ -645,7 +723,10 @@ impl IndexService {
         // initializeAsRecovery: the routing of an index of the recovered
         // state (creation, close and open replace it)
         let recovered = UnassignedReplica::now("CLUSTER_RECOVERED", "UNASSIGNED_UNEXPECTED");
-        let unassigned = Mutex::new(vec![recovered; metadata.number_of_replicas() as usize]);
+        let copies = Mutex::new(vec![
+            vec![ReplicaCopy::Unassigned(recovered); metadata.number_of_replicas() as usize];
+            metadata.number_of_shards() as usize
+        ]);
         let primaries = Mutex::new(vec![None; metadata.number_of_shards() as usize]);
         let store_interval = crate::settings::store_stats_refresh_interval(&|k| metadata.setting(k).map(str::to_string))
             .map_err(|e| e.reason)?;
@@ -681,7 +762,7 @@ impl IndexService {
                     .then(|| now + sync_interval),
                 next_global_checkpoint_sync: now + GLOBAL_CHECKPOINT_SYNC_INTERVAL,
             }),
-            unassigned,
+            copies,
             primaries,
         })
     }
@@ -707,18 +788,212 @@ impl IndexService {
         self.primaries.lock().unwrap().iter().filter(|p| p.is_none()).count() as u32
     }
 
-    /// The unassigned replica copies of each shard (UnassignedInfo and
-    /// RecoveryPriority), in copy order.
-    pub fn unassigned_replicas(&self) -> Vec<UnassignedReplica> {
-        self.unassigned.lock().unwrap().clone()
+    /// The replica copies of each shard, by shard, in copy order.
+    pub fn replica_copies(&self) -> Vec<Vec<ReplicaCopy>> {
+        self.copies.lock().unwrap().clone()
+    }
+
+    /// Whether a replica copy is assigned to another node
+    pub fn has_assigned_replicas(&self) -> bool {
+        self.copies.lock().unwrap().iter().flatten().any(|c| c.assigned().is_some())
+    }
+
+    /// The unassigned replica copies of shard `shard`
+    pub fn unassigned_replicas_of(&self, shard: u32) -> Vec<UnassignedReplica> {
+        let copies = self.copies.lock().unwrap();
+        copies.get(shard as usize).map_or_else(Vec::new, |c| c.iter().filter_map(|c| c.unassigned().cloned()).collect())
+    }
+
+    /// The in-sync allocation id of each shard's primary: the in-sync id
+    /// that is not a replica copy's ("" when there is none)
+    pub fn primary_allocation_ids(&self) -> Vec<String> {
+        let meta = self.metadata.lock().unwrap();
+        let copies = self.copies.lock().unwrap();
+        (0..meta.number_of_shards() as usize)
+            .map(|s| {
+                let replica_ids: Vec<&str> = copies
+                    .get(s)
+                    .map(|c| c.iter().filter_map(|c| c.assigned().map(|a| a.allocation_id.as_str())).collect())
+                    .unwrap_or_default();
+                meta.in_sync_allocations
+                    .get(&(s as i32))
+                    .and_then(|ids| ids.iter().find(|id| !replica_ids.contains(&id.as_str())))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// RoutingNodes.initializeShard of the unassigned replica copy
+    /// `copy` of `shard` on `node_id`: the copy, with a new allocation id,
+    /// keeps its UnassignedInfo while it initializes. The allocation id,
+    /// or None when that copy is not unassigned.
+    pub fn initialize_replica(&self, shard: u32, copy: usize, node_id: &str, expected_shard_size: i64) -> Option<String> {
+        let mut copies = self.copies.lock().unwrap();
+        let copy = copies.get_mut(shard as usize)?.get_mut(copy)?;
+        let info = copy.unassigned().cloned()?;
+        let allocation_id = crate::uuids::random_base64_uuid();
+        *copy = ReplicaCopy::Assigned(AssignedReplica {
+            node_id: node_id.to_string(),
+            allocation_id: allocation_id.clone(),
+            started: false,
+            unassigned_info: Some(info),
+            expected_shard_size,
+        });
+        Some(allocation_id)
+    }
+
+    /// The unassigned replica copy `copy` of `shard`, updated in place
+    /// (UnassignedIterator.updateUnassigned). Whether it changed.
+    pub fn update_unassigned(&self, shard: u32, copy: usize, update: impl FnOnce(&mut UnassignedReplica)) -> bool {
+        let mut copies = self.copies.lock().unwrap();
+        let Some(ReplicaCopy::Unassigned(info)) = copies.get_mut(shard as usize).and_then(|c| c.get_mut(copy)) else {
+            return false;
+        };
+        let before = info.clone();
+        update(info);
+        *info != before
+    }
+
+    /// RoutingNodes.startShard of an initializing replica, and
+    /// IndexMetadataUpdater.shardStarted: its allocation id joins the
+    /// in-sync ones. Whether the copy was initializing.
+    pub fn start_replica(&self, shard: u32, allocation_id: &str) -> bool {
+        let mut copies = self.copies.lock().unwrap();
+        let Some(copy) = copies.get_mut(shard as usize).and_then(|c| {
+            c.iter_mut().find(|c| c.assigned().is_some_and(|a| a.allocation_id == allocation_id && !a.started))
+        }) else {
+            return false;
+        };
+        if let ReplicaCopy::Assigned(a) = copy {
+            a.started = true;
+            a.unassigned_info = None;
+            // RoutingNodes.startShard: UNAVAILABLE_EXPECTED_SHARD_SIZE
+            a.expected_shard_size = -1;
+        }
+        let mut meta = self.metadata.lock().unwrap();
+        let ids = meta.in_sync_allocations.entry(shard as i32).or_default();
+        if !ids.iter().any(|id| id == allocation_id) {
+            ids.push(allocation_id.to_string());
+        }
+        true
+    }
+
+    /// The replica copy of `shard` with `allocation_id`, if assigned
+    pub fn assigned_replica(&self, shard: u32, allocation_id: &str) -> Option<AssignedReplica> {
+        let copies = self.copies.lock().unwrap();
+        copies.get(shard as usize)?.iter().filter_map(ReplicaCopy::assigned).find(|a| a.allocation_id == allocation_id).cloned()
+    }
+
+    /// AllocationService.applyFailedShards of an assigned replica copy:
+    /// unassigned (ALLOCATION_FAILED, or RECOVERY_CANCELLED when the master
+    /// cancelled its recovery) with "failed shard on node [..]: message",
+    /// one more failed allocation and its node among the failed ones (both
+    /// carried over from the UnassignedInfo an initializing copy keeps),
+    /// and out of the in-sync ids when `mark_as_stale`. Whether the copy
+    /// was assigned.
+    pub fn fail_replica(
+        &self,
+        shard: u32,
+        allocation_id: &str,
+        message: &str,
+        failure: Option<String>,
+        mark_as_stale: bool,
+        cancelled: bool,
+    ) -> bool {
+        let mut copies = self.copies.lock().unwrap();
+        let Some(copy) = copies
+            .get_mut(shard as usize)
+            .and_then(|c| c.iter_mut().find(|c| c.assigned().is_some_and(|a| a.allocation_id == allocation_id)))
+        else {
+            return false;
+        };
+        let Some(failed) = copy.assigned().cloned() else { return false };
+        let current = failed.unassigned_info.as_ref();
+        let failed_allocations = current.map_or(0, |i| i.failed_allocations);
+        let failed_node_ids = match current {
+            Some(i) if !cancelled => {
+                let mut ids = i.failed_node_ids.clone();
+                if !ids.contains(&failed.node_id) {
+                    ids.push(failed.node_id.clone());
+                }
+                ids
+            }
+            Some(i) => i.failed_node_ids.clone(),
+            None => Vec::new(),
+        };
+        let mut info = UnassignedReplica::now(
+            if cancelled { "RECOVERY_CANCELLED" } else { "ALLOCATION_FAILED" },
+            // RoutingNodes.failShard: moveToUnassigned
+            "UNASSIGNED_UNEXPECTED",
+        );
+        info.message = Some(format!("failed shard on node [{}]: {message}", failed.node_id));
+        info.failure = if cancelled { None } else { failure };
+        info.failed_allocations = if cancelled { failed_allocations } else { failed_allocations + 1 };
+        info.failed_node_ids = failed_node_ids;
+        info.last_node = Some(failed.node_id.clone());
+        *copy = ReplicaCopy::Unassigned(info);
+        drop(copies);
+        if mark_as_stale {
+            self.remove_in_sync_id(shard, allocation_id);
+        }
+        true
+    }
+
+    /// IndexMetadataUpdater.removeStaleIdsWithoutRoutings and
+    /// RoutingAllocation.removeAllocationId: `allocation_id` leaves the
+    /// in-sync ids of `shard`. Whether it was one.
+    pub fn remove_in_sync_id(&self, shard: u32, allocation_id: &str) -> bool {
+        let mut meta = self.metadata.lock().unwrap();
+        let Some(ids) = meta.in_sync_allocations.get_mut(&(shard as i32)) else { return false };
+        let before = ids.len();
+        ids.retain(|id| id != allocation_id);
+        ids.len() != before
+    }
+
+    /// AllocationService.disassociateDeadNodes: the replica copies on a
+    /// node that left, unassigned (NODE_LEFT, "node_left [id]", delayed
+    /// while index.unassigned.node_left.delayed_timeout is positive). Whether
+    /// any was.
+    pub fn disassociate_node(&self, node_id: &str) -> bool {
+        let delayed = self.node_left_delayed_timeout() > 0;
+        let mut copies = self.copies.lock().unwrap();
+        let mut changed = false;
+        for copy in copies.iter_mut().flatten() {
+            if copy.assigned().is_some_and(|a| a.node_id == node_id) {
+                let mut info = UnassignedReplica::now("NODE_LEFT", "UNASSIGNED_UNEXPECTED");
+                info.message = Some(format!("node_left [{node_id}]"));
+                info.last_node = Some(node_id.to_string());
+                info.delayed = delayed;
+                *copy = ReplicaCopy::Unassigned(info);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// index.unassigned.node_left.delayed_timeout, in milliseconds
+    pub fn node_left_delayed_timeout(&self) -> i64 {
+        const SETTING: &str = "index.unassigned.node_left.delayed_timeout";
+        let meta = self.metadata.lock().unwrap();
+        // validated when set
+        meta.setting(SETTING).and_then(|v| crate::settings::parse_time_value(v, SETTING).ok()).unwrap_or(60_000)
+    }
+
+    /// The in-sync allocation ids of `shard`
+    pub fn in_sync_ids(&self, shard: u32) -> std::collections::BTreeSet<String> {
+        let meta = self.metadata.lock().unwrap();
+        meta.in_sync_allocations.get(&(shard as i32)).map(|ids| ids.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// IndexRoutingTable.Builder.initializeEmpty: every replica copy
     /// unassigned for `reason` from now on.
     fn initialize_routing(&self, reason: &'static str, priority: &'static str) {
-        let mut unassigned = self.unassigned.lock().unwrap();
-        let n = unassigned.len();
-        *unassigned = vec![UnassignedReplica::now(reason, priority); n];
+        let mut copies = self.copies.lock().unwrap();
+        for shard in copies.iter_mut() {
+            let n = shard.len();
+            *shard = vec![ReplicaCopy::Unassigned(UnassignedReplica::now(reason, priority)); n];
+        }
     }
 
     /// The index is closed (IndexMetadata.State.CLOSE).
@@ -1022,14 +1297,23 @@ impl IndexService {
         self.replicas.store(metadata.number_of_replicas(), Ordering::SeqCst);
         {
             // RoutingTable.Builder.updateNumberOfReplicas: added copies are
-            // unassigned as REPLICA_ADDED, removed ones go last first
-            let mut unassigned = self.unassigned.lock().unwrap();
+            // unassigned as REPLICA_ADDED; IndexRoutingTable.removeReplica
+            // removes the first unassigned copy, else the first
+            // initializing one, else the first
+            let mut copies = self.copies.lock().unwrap();
             let n = metadata.number_of_replicas() as usize;
-            if n < unassigned.len() {
-                unassigned.truncate(n);
-            }
-            while unassigned.len() < n {
-                unassigned.push(UnassignedReplica::now("REPLICA_ADDED", "UNASSIGNED_EXPECTED"));
+            for shard in copies.iter_mut() {
+                while shard.len() > n {
+                    let at = shard
+                        .iter()
+                        .position(|c| c.unassigned().is_some())
+                        .or_else(|| shard.iter().position(|c| c.assigned().is_some_and(|a| !a.started)))
+                        .unwrap_or(0);
+                    shard.remove(at);
+                }
+                while shard.len() < n {
+                    shard.push(ReplicaCopy::Unassigned(UnassignedReplica::now("REPLICA_ADDED", "UNASSIGNED_EXPECTED")));
+                }
             }
         }
         *self.metadata.lock().unwrap() = metadata;
@@ -1957,9 +2241,97 @@ impl IndicesService {
         self.gateway.discovery_figures()
     }
 
+    /// IndexShard.updateShardState on this node's primaries, for the
+    /// published cluster state: each primary's tracker takes the copies
+    /// the routing table assigns to other nodes and the in-sync ids
+    /// (ReplicationTracker.updateFromMaster)
+    pub fn apply_copies_to_trackers(&self) {
+        let version = self.state_view().version;
+        for svc in self.all() {
+            let copies = svc.replica_copies();
+            for shard in 0..svc.number_of_shards() {
+                let shard_copies = copies.get(shard as usize).map(Vec::as_slice).unwrap_or_default();
+                let assigned: Vec<crate::replication_tracker::AssignedCopy> = shard_copies
+                    .iter()
+                    .filter_map(ReplicaCopy::assigned)
+                    .map(|a| crate::replication_tracker::AssignedCopy {
+                        node_id: a.node_id.clone(),
+                        allocation_id: a.allocation_id.clone(),
+                        started: a.started,
+                    })
+                    .collect();
+                // IndexShardRoutingTable.allShardsStarted: the primary (this
+                // copy) and every replica
+                let all_started = shard_copies.iter().all(|c| c.assigned().is_some_and(|a| a.started));
+                let in_sync = svc.in_sync_ids(shard);
+                if let Ok(mut s) = svc.shard(shard) {
+                    s.update_copies_from_master(version, &in_sync, assigned, all_started);
+                }
+            }
+        }
+    }
+
     pub fn publish_reroute(&self) -> Result<(), EsException> {
         let mut gateway = self.gateway.task();
         gateway.publish_routing(&self.owned_metadata(None, &[])).map_err(publish_failed)
+    }
+
+    /// One cluster state update of the replica copies (a reroute, started
+    /// or failed shards, a node that left): `change` updates the copies
+    /// of the open indices this node serves and says what changed. Each
+    /// index whose in-sync ids changed gets the next metadata version
+    /// (Metadata.Builder.put of an updated IndexMetadata.Builder); the
+    /// state is published when anything changed. A publication that fails
+    /// leaves the copies and the metadata as they were. Whether a state
+    /// was published.
+    pub fn update_replica_routing(
+        &self,
+        change: impl FnOnce(&[Arc<IndexService>]) -> Result<RoutingChange, EsException>,
+    ) -> Result<bool, EsException> {
+        let mut gateway = self.gateway.task();
+        let all: Vec<Arc<IndexService>> = self.all().into_iter().filter(|s| !s.is_closed()).collect();
+        let before: Vec<(Vec<Vec<ReplicaCopy>>, IndexMetadata)> = all.iter().map(|s| (s.replica_copies(), s.metadata())).collect();
+        let restore = |all: &[Arc<IndexService>]| {
+            for (svc, (copies, meta)) in all.iter().zip(&before) {
+                *svc.copies.lock().unwrap() = copies.clone();
+                *svc.metadata.lock().unwrap() = meta.clone();
+            }
+        };
+        let changed = match change(&all) {
+            Ok(changed) => changed,
+            Err(e) => {
+                restore(&all);
+                return Err(e);
+            }
+        };
+        let metadata_changed: Vec<&Arc<IndexService>> = all
+            .iter()
+            .zip(&before)
+            .filter(|(svc, (_, meta))| svc.metadata.lock().unwrap().in_sync_allocations != meta.in_sync_allocations)
+            .map(|(svc, _)| svc)
+            .collect();
+        if metadata_changed.is_empty() && !changed.routing {
+            return Ok(false);
+        }
+        for svc in &metadata_changed {
+            svc.metadata.lock().unwrap().version += 1;
+        }
+        let published = if metadata_changed.is_empty() {
+            gateway.publish_routing(&self.owned_metadata(None, &[]))
+        } else {
+            gateway.publish(&self.owned_metadata(None, &[]), &[])
+        };
+        if let Err(e) = published {
+            restore(&all);
+            return Err(publish_failed(e));
+        }
+        // the data node applies the new metadata
+        for svc in metadata_changed {
+            let meta = svc.metadata();
+            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())
+                .map_err(|e| EsException::internal(format!("failed to write the metadata of [{}]: {e}", svc.name())))?;
+        }
+        Ok(true)
     }
 
     pub fn node_id(&self) -> &str {
@@ -5181,6 +5553,104 @@ mod tests {
         assert_eq!(idx.shard(1).unwrap().engine.max_seq_no(), -1);
         drop(idx);
         svc.delete_index("r1").unwrap();
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn replica_copies_initialize_start_fail_and_leave_with_their_node() {
+        let data = std::env::temp_dir().join(format!("cz-replica-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "rc".into(),
+            provided_name: None,
+            settings: BTreeMap::from([("number_of_replicas".into(), SettingRaw::Str("2".into()))]),
+            mapping: None,
+            aliases: Vec::new(),
+            wait_for_active_shards: None,
+            ack_timeout: None,
+            system: false,
+            data_stream: None,
+            data_stream_generation: None,
+            failure_index: false,
+            initialize_failure_store: false,
+            past_backing_index: false,
+        };
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
+        let primary = idx.primary_allocation_ids()[0].clone();
+        let version = idx.metadata().version;
+        let state = svc.state_view().version;
+        // a routing change alone: the next state, the metadata unchanged
+        let mut ids = Vec::new();
+        let published = svc
+            .update_replica_routing(|all| {
+                ids.push(all[0].initialize_replica(0, 0, "n1", 42).unwrap());
+                ids.push(all[0].initialize_replica(0, 1, "n2", 42).unwrap());
+                // a copy already assigned is not initialized again
+                assert!(all[0].initialize_replica(0, 0, "n3", 42).is_none());
+                Ok(RoutingChange { routing: true })
+            })
+            .unwrap();
+        assert!(published);
+        assert_eq!((svc.state_view().version, idx.metadata().version), (state + 1, version));
+        let copies = idx.replica_copies();
+        let a = copies[0][0].assigned().unwrap();
+        assert_eq!((a.node_id.as_str(), a.started, a.expected_shard_size), ("n1", false, 42));
+        assert_eq!(a.unassigned_info.as_ref().map(|i| i.reason), Some("INDEX_CREATED"));
+        // nothing changed: nothing published
+        assert!(!svc.update_replica_routing(|_| Ok(RoutingChange::default())).unwrap());
+        // a copy started: its id in sync, the next metadata version, persisted
+        assert!(svc.update_replica_routing(|all| Ok(RoutingChange { routing: all[0].start_replica(0, &ids[0]) })).unwrap());
+        assert!(!idx.start_replica(0, &ids[0]), "started once");
+        assert_eq!(idx.in_sync_ids(0), std::collections::BTreeSet::from([primary.clone(), ids[0].clone()]));
+        assert_eq!(idx.metadata().version, version + 1);
+        let (_, _, indices, _) = persisted(&data);
+        assert_eq!(indices.get(idx.uuid()), Some(&idx.metadata().to_gateway_smile()));
+        assert_eq!(idx.primary_allocation_ids(), vec![primary.clone()]);
+        // an initializing copy fails: its UnassignedInfo carried over
+        assert!(idx.fail_replica(0, &ids[1], "recovery failed", Some("boom".into()), true, false));
+        let failed = idx.unassigned_replicas_of(0).remove(0);
+        assert_eq!((failed.reason, failed.priority, failed.failed_allocations), ("ALLOCATION_FAILED", "UNASSIGNED_UNEXPECTED", 1));
+        assert_eq!(failed.message.as_deref(), Some("failed shard on node [n2]: recovery failed"));
+        assert_eq!((failed.failure.as_deref(), failed.failed_node_ids.clone(), failed.last_node.as_deref()), (Some("boom"), vec!["n2".to_string()], Some("n2")));
+        // again on the same node: two failures, the node once
+        let again = idx.initialize_replica(0, 1, "n2", -1).unwrap();
+        assert!(idx.fail_replica(0, &again, "again", None, false, false));
+        let failed = idx.unassigned_replicas_of(0).remove(0);
+        assert_eq!((failed.failed_allocations, failed.failed_node_ids.clone()), (2, vec!["n2".to_string()]));
+        // a cancelled recovery: no failure counted, none kept
+        let third = idx.initialize_replica(0, 1, "n4", -1).unwrap();
+        assert!(idx.fail_replica(0, &third, "cancelled", Some("x".into()), false, true));
+        let cancelled = idx.unassigned_replicas_of(0).remove(0);
+        assert_eq!((cancelled.reason, cancelled.failed_allocations, cancelled.failure.clone()), ("RECOVERY_CANCELLED", 2, None));
+        assert_eq!(cancelled.failed_node_ids, vec!["n2".to_string()]);
+        // a started copy fails, marked stale: out of the in-sync ids; it
+        // kept no UnassignedInfo, so no failed nodes
+        assert!(idx.fail_replica(0, &ids[0], "stale", None, true, false));
+        assert_eq!(idx.in_sync_ids(0), std::collections::BTreeSet::from([primary.clone()]));
+        let stale = idx.unassigned_replicas_of(0).remove(0);
+        assert_eq!((stale.failed_allocations, stale.failed_node_ids.is_empty()), (1, true));
+        assert!(!idx.fail_replica(0, &ids[0], "gone", None, false, false), "no longer assigned");
+        // a node leaves: its copies unassigned, delayed (the 1m default)
+        let on_n5 = idx.initialize_replica(0, 0, "n5", -1).unwrap();
+        assert!(idx.assigned_replica(0, &on_n5).is_some());
+        assert!(idx.disassociate_node("n5") && !idx.disassociate_node("n5"));
+        let left = idx.unassigned_replicas_of(0).into_iter().find(|u| u.reason == "NODE_LEFT").unwrap();
+        assert_eq!((left.message.as_deref(), left.last_node.as_deref(), left.delayed), (Some("node_left [n5]"), Some("n5"), true));
+        assert_eq!(idx.node_left_delayed_timeout(), 60_000);
+        assert!(idx.update_unassigned(0, 0, |u| u.delayed = false) && !idx.update_unassigned(0, 0, |u| u.delayed = false));
+        // a change that fails leaves the copies and the in-sync ids as they were
+        let before = (idx.replica_copies(), idx.in_sync_ids(0));
+        let e = svc
+            .update_replica_routing(|all| {
+                all[0].initialize_replica(0, 0, "n6", -1);
+                all[0].remove_in_sync_id(0, &primary);
+                Err(EsException::internal("no"))
+            })
+            .unwrap_err();
+        assert_eq!(e.reason, "no");
+        assert_eq!((idx.replica_copies(), idx.in_sync_ids(0)), before);
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

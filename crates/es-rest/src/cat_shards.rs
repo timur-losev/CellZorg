@@ -182,11 +182,11 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
                 )));
             };
             let stats: Vec<(u32, ShardStats)> = svc.shard_stats(&CommonStatsFlags::all())?;
-            let unassigned: Vec<Unassigned> = svc
-                .unassigned_replicas()
-                .into_iter()
-                .map(|r| Unassigned { reason: r.reason, at_millis: r.at_millis, details: None, source: "peer" })
-                .collect();
+            if svc.has_assigned_replicas() {
+                return Err(EsException::not_supported(format!(
+                    "the shards of index [{name}], which has copies on other nodes, are not supported yet"
+                )));
+            }
             let primaries = svc.unassigned_primaries();
             // IndexRoutingTable: each shard's copies, the primary (started
             // on this node unless it is unassigned) first, then the
@@ -262,6 +262,16 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
                     source: if p.existing_store { "existing_store" } else { "empty_store" },
                 });
                 row(&mut table, primary, true, unassigned_primary.as_ref());
+                let unassigned: Vec<Unassigned> = svc
+                    .unassigned_replicas_of(shard)
+                    .into_iter()
+                    .map(|r| Unassigned {
+                        reason: r.reason,
+                        at_millis: r.at_millis,
+                        details: crate::cluster_state::unassigned_details(&r),
+                        source: "peer",
+                    })
+                    .collect();
                 for r in &unassigned {
                     row(&mut table, None, false, Some(r));
                 }

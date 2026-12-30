@@ -190,6 +190,7 @@ pub fn indices_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
                 "statistics of index [{name}], served read-only from its directory, are not supported yet"
             )));
         };
+        crate::admin::refuse_copies_elsewhere(&svc, "the statistics of")?;
         total_shards += svc.number_of_shards() * (1 + svc.number_of_replicas());
         let shards = svc.shard_stats(&r.flags)?;
         successful += shards.len() as u32;

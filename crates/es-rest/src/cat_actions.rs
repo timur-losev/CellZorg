@@ -217,8 +217,9 @@ pub fn health(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         t.add_cell(data_nodes as i32);
         t.add_cell(h.active_shards as i32);
         t.add_cell(h.active_primary_shards as i32);
+        // relocating, initializing
         t.add_cell(0);
-        t.add_cell(0);
+        t.add_cell(h.initializing_shards as i32);
         t.add_cell(h.unassigned_shards as i32);
         t.add_cell(0);
         t.add_cell(0);

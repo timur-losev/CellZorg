@@ -124,7 +124,14 @@ pub(crate) fn allocation_figures(indices: &IndicesService) -> Result<AllocationF
         let primaries = svc.number_of_shards() as i32;
         let active = svc.active_primaries() as i32;
         figures.shards += active;
-        figures.unassigned += primaries - active + primaries * svc.unassigned_replicas().len() as i32;
+        if svc.has_assigned_replicas() {
+            return Err(EsException::not_supported(format!(
+                "the allocation of index [{}], which has copies on other nodes, is not supported yet",
+                svc.name()
+            )));
+        }
+        let unassigned_replicas: usize = (0..svc.number_of_shards()).map(|s| svc.unassigned_replicas_of(s).len()).sum();
+        figures.unassigned += primaries - active + unassigned_replicas as i32;
         for (_, stats) in svc.shard_stats(&store_flags)? {
             figures.store_bytes += stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
         }

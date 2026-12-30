@@ -75,6 +75,12 @@ pub fn search_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
                 targets[t].0
             )));
         };
+        if routing.copies[shard as usize].iter().any(|c| c.assigned().is_some_and(|a| a.started)) {
+            return Err(EsException::not_supported(format!(
+                "the search shards of [{}][{shard}], which has started copies on other nodes, are not supported yet",
+                routing.name
+            )));
+        }
         // a shard group holds the active copies: none for an unassigned
         // primary
         if routing.primary_started(shard as usize) {

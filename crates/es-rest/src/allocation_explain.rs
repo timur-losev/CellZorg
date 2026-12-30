@@ -393,7 +393,8 @@ pub(crate) struct IndexRouting {
     /// each shard's primary allocation id
     pub(crate) primaries: Vec<String>,
     /// the unassigned replica copies of every shard
-    pub(crate) unassigned: Vec<UnassignedReplica>,
+    /// by shard, its unassigned replica copies
+    pub(crate) unassigned: Vec<Vec<UnassignedReplica>>,
     /// by shard: the primary's UnassignedInfo when it has not started
     pub(crate) unassigned_primaries: Vec<Option<UnassignedPrimary>>,
     /// index.routing.allocation.enable, if set
@@ -1027,17 +1028,19 @@ pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>,
     let mut out = Vec::new();
     for index in svc.all() {
         let md = index.metadata();
-        let primaries = (0..index.number_of_shards())
-            .map(|s| {
-                md.in_sync_allocations.get(&(s as i32)).and_then(|ids| ids.first()).cloned().unwrap_or_default()
-            })
-            .collect();
+        if index.has_assigned_replicas() {
+            return Err(EsException::not_supported(format!(
+                "explaining the allocation of index [{}], which has copies on other nodes, is not supported yet",
+                index.name()
+            )));
+        }
+        let primaries = index.primary_allocation_ids();
         out.push(IndexRouting {
             name: index.name().to_string(),
             uuid: index.uuid().to_string(),
             replicas: index.number_of_replicas(),
             primaries,
-            unassigned: index.unassigned_replicas(),
+            unassigned: (0..index.number_of_shards()).map(|s| index.unassigned_replicas_of(s)).collect(),
             unassigned_primaries: index.unassigned_primaries(),
             allocation_enable: index
                 .setting_text(es_index::settings::INDEX_ROUTING_ALLOCATION_ENABLE)
@@ -1105,7 +1108,7 @@ fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &LocalNode) -> Resul
         }
         for index in &a.indices {
             for shard in 0..index.primaries.len() as u32 {
-                if let Some(u) = index.unassigned.first() {
+                if let Some(u) = index.unassigned[shard as usize].first() {
                     return Ok(Copy { index, shard, unassigned: Some(u), primary_info: None });
                 }
             }
@@ -1167,7 +1170,7 @@ fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &LocalNode) -> Resul
         return Err(EsException::illegal_argument(format!("unable to find a replica shard assigned to node [{current}]")));
     }
     // the first unassigned replica copy
-    match index.unassigned.first() {
+    match index.unassigned.get(shard as usize).and_then(|u| u.first()) {
         Some(u) => Ok(Copy { index, shard, unassigned: Some(u), primary_info: None }),
         None => Err(EsException::illegal_argument(format!(
             "unable to find any shards to explain [{}] in the routing table",
@@ -1439,8 +1442,8 @@ pub(crate) struct HealthIndex<'a> {
     pub name: &'a str,
     /// the number of shards
     pub shards: u32,
-    /// the unassigned replica copies of every shard
-    pub unassigned: &'a [UnassignedReplica],
+    /// by shard, its unassigned replica copies
+    pub unassigned: &'a [Vec<UnassignedReplica>],
     /// by shard: the primary's UnassignedInfo when it has not started
     pub unassigned_primaries: &'a [Option<UnassignedPrimary>],
 }
@@ -1497,7 +1500,7 @@ impl<'a> HealthRouting<'a> {
         copy: usize,
     ) -> Result<Option<Vec<Vec<(&'static str, &'static str)>>>, EsException> {
         let index = &self.0.indices[index];
-        let c = Copy { index, shard, unassigned: Some(&index.unassigned[copy]), primary_info: None };
+        let c = Copy { index, shard, unassigned: Some(&index.unassigned[shard as usize][copy]), primary_info: None };
         Ok(match self.0.explain_unassigned(&c)? {
             ShardDecision::Allocate { can_allocate: AllocationDecision::No, nodes, .. } => Some(
                 nodes.iter().map(|(_, _, m)| m.0.iter().map(|d| (d.label, d.ty.name())).collect()).collect(),

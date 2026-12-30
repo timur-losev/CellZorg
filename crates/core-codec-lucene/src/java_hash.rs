@@ -44,6 +44,25 @@ pub fn hash_code_order(hashes: &[i32]) -> Vec<usize> {
     idx
 }
 
+/// Indices of `keys` (distinct, in insertion order) in the order a map
+/// of Elasticsearch's Maps.newMapWithExpectedSize(keys.len()) filled with
+/// them iterates: `new HashMap<>(capacity)` with capacity n + 1 below 2,
+/// else n / 0.75 + 1, its table that rounded up to a power of two, never
+/// resized.
+pub fn expected_size_map_order(keys: &[&str]) -> Vec<usize> {
+    let n = keys.len();
+    let capacity = if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize };
+    // HashMap.tableSizeFor
+    let table = capacity.max(1).next_power_of_two();
+    let bucket = |k: &str| {
+        let h = string_hash_code(k) as u32;
+        (h ^ (h >> 16)) as usize & (table - 1)
+    };
+    let mut idx: Vec<usize> = (0..n).collect();
+    idx.sort_by_key(|&i| (bucket(keys[i]), i));
+    idx
+}
+
 /// Indices of `keys` (distinct, in the order they are added) in the order
 /// a `new HashMap<>()` filled by computeIfAbsent iterates: a new key goes
 /// to the head of its bucket (newNode(hash, key, v, first)), and the table
@@ -278,6 +297,16 @@ impl JavaHashSet {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_expected_size_map_sizes_its_table_from_the_size() {
+        // two keys: a table of 4 buckets, not the default 16
+        let keys = ["a", "e"];
+        let four: Vec<usize> = keys.iter().map(|k| (super::string_hash_code(k) as usize) & 3).collect();
+        let mut want = vec![0, 1];
+        want.sort_by_key(|&i| (four[i], i));
+        assert_eq!(super::expected_size_map_order(&keys), want);
+    }
     #[test]
     fn put_attribute_copies_shrink_the_table() {
         // 16 buckets would put the suffix (bucket 3) before the format

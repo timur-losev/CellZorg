@@ -18,10 +18,10 @@
 // `GET /_cluster/health[/{index}]`, and the action as the elected master
 // answers it for a node that joined it: every primary of an index of the
 // cluster state is on this node and active (indices served read-only
-// too), every replica is unassigned (the nodes that joined hold no
-// shards). An index is green
-// with no replicas and yellow with any; nothing relocates, initializes or
-// waits in the master's queue.
+// too); a replica is unassigned, or assigned to a data node that joined
+// (initializing while it recovers from the primary, then started). A
+// shard is green when every copy is active; nothing relocates or waits in
+// the master's queue.
 //
 // The wait conditions are evaluated as the transport action evaluates
 // them, against the indices as they are at each check; index creation and
@@ -102,6 +102,11 @@ struct IndexShards {
     unassigned_primaries: Vec<u32>,
     /// those whose inactive primary health is red
     red_primaries: Vec<u32>,
+    /// by shard, its started replica copies (on other nodes); empty when
+    /// none is assigned
+    active_replicas: Vec<u32>,
+    /// by shard, its initializing replica copies
+    initializing_replicas: Vec<u32>,
 }
 
 impl IndexShards {
@@ -113,23 +118,50 @@ impl IndexShards {
         !self.unassigned_primaries.contains(&shard)
     }
 
-    /// ClusterShardHealth.getStatus of one shard
+    /// ClusterShardHealth.getStatus of one shard: green when every copy
+    /// is active
     fn shard_status(&self, shard: u32) -> Status {
         if self.red_primaries.contains(&shard) {
             Status::Red
-        } else if !self.primary_active(shard) || self.replicas != 0 {
+        } else if !self.primary_active(shard) || self.active_replicas_of(shard) < self.replicas {
             Status::Yellow
         } else {
             Status::Green
         }
     }
 
+    fn active_replicas_of(&self, shard: u32) -> u32 {
+        self.active_replicas.get(shard as usize).copied().unwrap_or(0)
+    }
+
+    fn initializing_of(&self, shard: u32) -> u32 {
+        self.initializing_replicas.get(shard as usize).copied().unwrap_or(0)
+    }
+
+    /// the active copies of one shard
+    fn active_shards_of(&self, shard: u32) -> u32 {
+        u32::from(self.primary_active(shard)) + self.active_replicas_of(shard)
+    }
+
+    /// the unassigned copies of one shard
+    fn unassigned_of(&self, shard: u32) -> u32 {
+        (self.replicas - self.active_replicas_of(shard) - self.initializing_of(shard)) + u32::from(!self.primary_active(shard))
+    }
+
     fn active_primaries(&self) -> u64 {
         (self.shards as u64).saturating_sub(self.unassigned_primaries.len() as u64)
     }
 
+    fn active_shards(&self) -> u64 {
+        (0..self.shards).map(|s| self.active_shards_of(s) as u64).sum()
+    }
+
+    fn initializing(&self) -> u64 {
+        (0..self.shards).map(|s| self.initializing_of(s) as u64).sum()
+    }
+
     fn unassigned(&self) -> u64 {
-        self.shards as u64 * self.replicas as u64 + self.unassigned_primaries.len() as u64
+        (0..self.shards).map(|s| self.unassigned_of(s) as u64).sum()
     }
 }
 
@@ -138,6 +170,7 @@ struct StateHealth {
     status: Status,
     active_primary_shards: u64,
     active_shards: u64,
+    initializing_shards: u64,
     unassigned_shards: u64,
     unassigned_primary_shards: u64,
     active_shards_percent: f64,
@@ -148,19 +181,23 @@ impl StateHealth {
     fn compute(indices: Vec<IndexShards>) -> StateHealth {
         let mut status = Status::Green;
         let (mut primaries, mut unassigned, mut unassigned_primaries, mut total) = (0u64, 0u64, 0u64, 0u64);
+        let (mut active, mut initializing) = (0u64, 0u64);
         for i in &indices {
             primaries += i.active_primaries();
+            active += i.active_shards();
+            initializing += i.initializing();
             unassigned += i.unassigned();
             unassigned_primaries += i.unassigned_primaries.len() as u64;
             total += i.shards as u64 * (1 + i.replicas as u64);
             status = status.max(i.status());
         }
         // shortcut on green
-        let active_shards_percent = if status == Status::Green { 100.0 } else { primaries as f64 / total as f64 * 100.0 };
+        let active_shards_percent = if status == Status::Green { 100.0 } else { active as f64 / total as f64 * 100.0 };
         StateHealth {
             status,
             active_primary_shards: primaries,
-            active_shards: primaries,
+            active_shards: active,
+            initializing_shards: initializing,
             unassigned_shards: unassigned,
             unassigned_primary_shards: unassigned_primaries,
             active_shards_percent,
@@ -266,17 +303,31 @@ fn all_indices(node: &Node) -> Vec<IndexShards> {
                     .filter(|&s| primaries[s as usize].as_ref().is_some_and(|p| !red || p.inactive_health_red()))
                     .collect()
             };
+            let copies = svc.replica_copies();
+            let count = |started: bool| -> Vec<u32> {
+                copies.iter().map(|c| c.iter().filter(|c| c.assigned().is_some_and(|a| a.started == started)).count() as u32).collect()
+            };
             out.push(IndexShards {
                 name: svc.name().to_string(),
                 shards: svc.number_of_shards(),
                 replicas: svc.number_of_replicas(),
                 unassigned_primaries: unassigned(false),
                 red_primaries: unassigned(true),
+                active_replicas: count(true),
+                initializing_replicas: count(false),
             });
         }
     }
     for (name, e) in &node.statics {
-        out.push(IndexShards { name: name.clone(), shards: e.number_of_shards, replicas: e.replicas, unassigned_primaries: Vec::new(), red_primaries: Vec::new() });
+        out.push(IndexShards {
+            name: name.clone(),
+            shards: e.number_of_shards,
+            replicas: e.replicas,
+            unassigned_primaries: Vec::new(),
+            red_primaries: Vec::new(),
+            active_replicas: Vec::new(),
+            initializing_replicas: Vec::new(),
+        });
     }
     out
 }
@@ -411,6 +462,7 @@ pub(crate) struct ClusterHealthSummary {
     pub status: &'static str,
     pub active_primary_shards: u64,
     pub active_shards: u64,
+    pub initializing_shards: u64,
     pub unassigned_shards: u64,
     pub active_shards_percent: f64,
 }
@@ -421,6 +473,7 @@ pub(crate) fn cluster_health_summary(node: &Node) -> ClusterHealthSummary {
         status: health.status.name(),
         active_primary_shards: health.active_primary_shards,
         active_shards: health.active_shards,
+        initializing_shards: health.initializing_shards,
         unassigned_shards: health.unassigned_shards,
         active_shards_percent: health.active_shards_percent,
     }
@@ -443,7 +496,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
     let mut s = format!(
         concat!(
             r#"{{"cluster_name":{},"status":"{}","timed_out":{},"number_of_nodes":{},"number_of_data_nodes":{},"#,
-            r#""active_primary_shards":{},"active_shards":{},"relocating_shards":0,"initializing_shards":0,"#,
+            r#""active_primary_shards":{},"active_shards":{},"relocating_shards":0,"initializing_shards":{},"#,
             r#""unassigned_shards":{},"unassigned_primary_shards":{},"delayed_unassigned_shards":0,"#,
             r#""number_of_pending_tasks":0,"number_of_in_flight_fetch":0,"#
         ),
@@ -454,6 +507,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
         data_nodes,
         health.active_primary_shards,
         health.active_shards,
+        health.initializing_shards,
         health.unassigned_shards,
         health.unassigned_primary_shards,
     );
@@ -487,7 +541,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
             s.push_str(&format!(
                 concat!(
                     r#"{}:{{"status":"{}","number_of_shards":{},"number_of_replicas":{},"active_primary_shards":{},"#,
-                    r#""active_shards":{},"relocating_shards":0,"initializing_shards":0,"unassigned_shards":{},"#,
+                    r#""active_shards":{},"relocating_shards":0,"initializing_shards":{},"unassigned_shards":{},"#,
                     r#""unassigned_primary_shards":{}"#
                 ),
                 string(&i.name),
@@ -495,7 +549,8 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
                 i.shards,
                 i.replicas,
                 i.active_primaries(),
-                i.active_primaries(),
+                i.active_shards(),
+                i.initializing(),
                 i.unassigned(),
                 i.unassigned_primaries.len(),
             ));
@@ -508,13 +563,14 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
                     s.push_str(&format!(
                         concat!(
                             r#""{}":{{"status":"{}","primary_active":{},"active_shards":{},"relocating_shards":0,"#,
-                            r#""initializing_shards":0,"unassigned_shards":{},"unassigned_primary_shards":{}}}"#
+                            r#""initializing_shards":{},"unassigned_shards":{},"unassigned_primary_shards":{}}}"#
                         ),
                         shard,
                         i.shard_status(shard).name(),
                         i.primary_active(shard),
-                        u32::from(i.primary_active(shard)),
-                        i.replicas + u32::from(!i.primary_active(shard)),
+                        i.active_shards_of(shard),
+                        i.initializing_of(shard),
+                        i.unassigned_of(shard),
                         u32::from(!i.primary_active(shard)),
                     ));
                 }
@@ -615,7 +671,7 @@ pub fn transport_handler(node: std::sync::Arc<Node>) -> es_transport::server::Re
             active_primary_shards: n(health.active_primary_shards),
             active_shards: n(health.active_shards),
             relocating_shards: 0,
-            initializing_shards: 0,
+            initializing_shards: n(health.initializing_shards),
             unassigned_shards: n(health.unassigned_shards),
             number_of_nodes: nodes as i32,
             number_of_data_nodes: data_nodes as i32,
@@ -628,19 +684,19 @@ pub fn transport_handler(node: std::sync::Arc<Node>) -> es_transport::server::Re
                     number_of_shards: i.shards as i32,
                     number_of_replicas: i.replicas as i32,
                     active_primary_shards: n(i.active_primaries()),
-                    active_shards: n(i.active_primaries()),
+                    active_shards: n(i.active_shards()),
                     relocating_shards: 0,
-                    initializing_shards: 0,
+                    initializing_shards: n(i.initializing()),
                     unassigned_shards: n(i.unassigned()),
                     status: i.status() as u8,
                     shards: (0..i.shards)
                         .map(|shard| ShardHealth {
                             shard_id: shard as i32,
                             status: i.shard_status(shard) as u8,
-                            active_shards: i32::from(i.primary_active(shard)),
+                            active_shards: i.active_shards_of(shard) as i32,
                             relocating_shards: 0,
-                            initializing_shards: 0,
-                            unassigned_shards: (i.replicas + u32::from(!i.primary_active(shard))) as i32,
+                            initializing_shards: i.initializing_of(shard) as i32,
+                            unassigned_shards: i.unassigned_of(shard) as i32,
                             primary_active: i.primary_active(shard),
                             unassigned_primary_shards: i32::from(!i.primary_active(shard)),
                         })

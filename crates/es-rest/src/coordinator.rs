@@ -446,10 +446,9 @@ impl Coordinator {
             removed.node.describe_without_attributes()
         );
         if let Some(node) = self.node.upgrade() {
-            if let Ok(svc) = node.indices_service() {
-                if let Err(e) = svc.publish_nodes_changed() {
-                    eprintln!("[WARN ][o.e.c.c.NodeLeftExecutor] [{}] unexpected failure during [node-left]: {}", self.local.name, e.reason);
-                }
+            // the state without the node, its copies unassigned
+            if let Err(e) = crate::replica_allocation::node_left(&node, &id) {
+                eprintln!("[WARN ][o.e.c.c.NodeLeftExecutor] [{}] unexpected failure during [node-left]: {}", self.local.name, e.reason);
             }
         }
     }
@@ -751,6 +750,21 @@ fn publisher(weak: Weak<Coordinator>) {
         };
         if pending {
             c.publish();
+            // the state applied on this node: its primaries learn of their
+            // copies on other nodes
+            if let Some(node) = c.node.upgrade() {
+                if let Ok(svc) = node.indices_service() {
+                    svc.apply_copies_to_trackers();
+                }
+            }
+        }
+        // the reroute after a published state (and, each round, the
+        // delayed copies whose delay passed: DelayedAllocationService),
+        // published as a state of its own
+        if let Some(node) = c.node.upgrade() {
+            if let Err(e) = crate::replica_allocation::reroute(&node) {
+                eprintln!("[WARN ][o.e.c.r.a.AllocationService] [{}] failed to reroute: {}", c.local.name, e.reason);
+            }
         }
     }
 }

@@ -1134,7 +1134,7 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
                     }
                 }
             }
-            for (copy, u) in index.unassigned.iter().enumerate() {
+            for (copy, u) in index.unassigned[shard as usize].iter().enumerate() {
                 // isProvisionallyInactive: the primary is inactive but only
                 // yellow; or no allocation failed, and the last allocation
                 // status is NO_ATTEMPT

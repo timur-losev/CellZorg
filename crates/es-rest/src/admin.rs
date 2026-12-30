@@ -344,6 +344,7 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
     for t in targets {
         match t {
             Resolved::Managed(svc) => {
+                refuse_copies_elsewhere(&svc, if flush { "flushing" } else { "refreshing" })?;
                 if flush {
                     svc.flush(force)?;
                 } else {
@@ -467,6 +468,7 @@ fn merge_targets(
     for t in targets {
         match t {
             Resolved::Managed(svc) => {
+                refuse_copies_elsewhere(&svc, "force merging")?;
                 svc.force_merge(flush, max_num_segments, only_expunge_deletes, &uuid)?;
                 total += svc.number_of_shards() * (1 + svc.number_of_replicas());
                 successful += svc.number_of_shards();
@@ -485,6 +487,18 @@ fn merge_targets(
 /// cleared when asked for, or when no cache is named (of the named fields
 /// only, when fields are given). This node keeps no query cache and no
 /// request cache, so clearing them has nothing to do.
+/// The broadcast actions reach this node's copies only: an index with a
+/// copy assigned to another node is refused until they reach those too.
+pub(crate) fn refuse_copies_elsewhere(svc: &es_index::indices::IndexService, action: &str) -> Result<(), EsException> {
+    if svc.has_assigned_replicas() {
+        return Err(EsException::not_supported(format!(
+            "{action} index [{}], which has copies on other nodes, is not supported yet",
+            svc.name()
+        )));
+    }
+    Ok(())
+}
+
 pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let expr = req.param("index");
     reject_indices_options(req)?;
@@ -514,6 +528,7 @@ pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     for t in targets {
         match t {
             Resolved::Managed(svc) => {
+                refuse_copies_elsewhere(&svc, "clearing the caches of")?;
                 if clear_field_data {
                     for shard in 0..svc.number_of_shards() {
                         let cache = &svc.shard_metrics(shard)?.field_data;

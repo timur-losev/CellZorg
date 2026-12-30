@@ -558,7 +558,7 @@ impl Allocation<'_> {
                     );
                 }
                 // the primary is started here; its unassigned replicas
-                let Some(unassigned) = routing.unassigned.first() else {
+                let Some(unassigned) = routing.unassigned.get(*shard as usize).and_then(|u| u.first()) else {
                     return self.rejected(
                         name,
                         format!(
@@ -715,7 +715,7 @@ fn verify_stale_primaries(a: &Allocation, commands: &[Command]) -> Result<(), Es
         let name = indices[i];
         // not in the statuses: a green index (or a wildcard expression,
         // which no status is keyed by)
-        let Some(routing) = a.index(name).filter(|r| !r.unassigned.is_empty()) else {
+        let Some(routing) = a.index(name).filter(|r| r.unassigned.iter().any(|u| !u.is_empty())) else {
             continue;
         };
         for &(node, shard) in &by_index[i] {

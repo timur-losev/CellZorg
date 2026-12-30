@@ -40,7 +40,7 @@ use es_codec::index_metadata::{IndexMetadata, SettingValue};
 use es_codec::smile::SmileValue;
 use es_index::blocks::{BlockLevel, ClusterBlock};
 use es_index::errors::EsException;
-use es_index::indices::{UnassignedPrimary, UnassignedReplica};
+use es_index::indices::{AssignedReplica, ReplicaCopy, UnassignedPrimary, UnassignedReplica};
 use es_index::templates::java_hash_ordered;
 use serde_json::Value;
 
@@ -239,13 +239,14 @@ pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
         // RoutingNodes: the unassigned copies in routing table order, then
         // each data node with the copies assigned to it
         let unassigned: Vec<String> = routing.iter().flat_map(|r| r.unassigned_xcontent()).collect();
-        let assigned: Vec<String> = routing.iter().flat_map(|r| r.assigned_xcontent()).collect();
-        fields.push(format!(
-            r#""routing_nodes":{{"unassigned":[{}],"nodes":{{{}:[{}]}}}}"#,
-            unassigned.join(","),
-            string(&node.local.id),
-            assigned.join(",")
-        ));
+        let nodes: Vec<String> = data_node_order(node)
+            .iter()
+            .map(|id| {
+                let assigned: Vec<String> = routing.iter().flat_map(|r| r.assigned_xcontent(id)).collect();
+                format!("{}:[{}]", string(id), assigned.join(","))
+            })
+            .collect();
+        fields.push(format!(r#""routing_nodes":{{"unassigned":[{}],"nodes":{{{}}}}}"#, unassigned.join(","), nodes.join(",")));
     }
     // Metric::Customs: this node's cluster state has no customs
     Ok(Response::json(200, format!("{{{}}}", fields.join(","))))
@@ -619,7 +620,10 @@ pub(crate) struct IndexRouting {
     node_id: String,
     /// the in-sync allocation id of each shard's primary
     pub(crate) primaries: Vec<String>,
-    pub(crate) replicas: Vec<UnassignedReplica>,
+    /// by shard, each replica copy in copy order
+    pub(crate) copies: Vec<Vec<ReplicaCopy>>,
+    /// the data nodes in RoutingNodes' iteration order
+    node_order: std::sync::Arc<Vec<String>>,
     /// by shard: the primary's UnassignedInfo when it is not started
     unassigned_primaries: Vec<Option<UnassignedPrimary>>,
 }
@@ -637,12 +641,10 @@ impl IndexRouting {
     /// ShardRouting.toXContent of an unassigned replica (PeerRecoverySource)
     fn unassigned(&self, shard: usize, r: &UnassignedReplica) -> String {
         format!(
-            r#"{{"state":"UNASSIGNED","primary":false,"node":null,"relocating_node":null,"shard":{shard},"index":{},"recovery_source":{{"type":"PEER"}},"recovery_priority":{},"unassigned_info":{{"reason":{},"at":{},"delayed":false,"allocation_status":"no_attempt"}},"relocation_failure_info":{{"failed_attempts":0}}}}"#,
+            r#"{{"state":"UNASSIGNED","primary":false,"node":null,"relocating_node":null,"shard":{shard},"index":{},"recovery_source":{{"type":"PEER"}},"recovery_priority":{},"unassigned_info":{{{}}},"relocation_failure_info":{{"failed_attempts":0}}}}"#,
             string(&self.name),
             string(r.priority),
-            string(r.reason),
-            // UnassignedInfo.DATE_TIME_FORMATTER: date_optional_time, UTC
-            string(&crate::aggs::format_date_millis(r.at_millis)),
+            unassigned_info_fields(r),
         )
     }
 
@@ -677,6 +679,70 @@ impl IndexRouting {
         )
     }
 
+    /// ShardRouting.toXContent of a replica assigned to another node
+    fn assigned_replica(&self, shard: usize, a: &AssignedReplica) -> String {
+        let mut out = format!(
+            r#"{{"state":{},"primary":false,"node":{},"relocating_node":null,"shard":{shard},"index":{}"#,
+            if a.started { r#""STARTED""# } else { r#""INITIALIZING""# },
+            string(&a.node_id),
+            string(&self.name),
+        );
+        if !a.started {
+            if a.expected_shard_size != -1 {
+                out.push_str(&format!(r#","expected_shard_size_in_bytes":{}"#, a.expected_shard_size));
+            }
+            out.push_str(r#","recovery_source":{"type":"PEER"}"#);
+            if let Some(info) = &a.unassigned_info {
+                out.push_str(&format!(r#","recovery_priority":{}"#, string(info.priority)));
+            }
+        }
+        out.push_str(&format!(r#","allocation_id":{{"id":{}}}"#, string(&a.allocation_id)));
+        if let Some(info) = a.unassigned_info.as_ref().filter(|_| !a.started) {
+            out.push_str(&format!(r#","unassigned_info":{{{}}}"#, unassigned_info_fields(info)));
+        }
+        out.push_str(r#","relocation_failure_info":{"failed_attempts":0}}"#);
+        out
+    }
+
+    /// The copies of `shard` the routing table lists: those on a node, node
+    /// by node in RoutingNodes' order, then the unassigned ones (the
+    /// primary first). Each is (on the node, the primary, its copy).
+    fn ordered(&self, shard: usize) -> Vec<(Option<&str>, Option<&ReplicaCopy>)> {
+        let copies = self.copies.get(shard).map(Vec::as_slice).unwrap_or_default();
+        let mut out: Vec<(Option<&str>, Option<&ReplicaCopy>)> = Vec::new();
+        let on = |node: &str| copies.iter().find(|c| c.assigned().is_some_and(|a| a.node_id == node));
+        let mut placed = Vec::new();
+        for node in self.node_order.iter() {
+            if *node == self.node_id && self.primary_started(shard) {
+                out.push((Some(node.as_str()), None));
+            } else if let Some(c) = on(node) {
+                placed.push(c as *const ReplicaCopy);
+                out.push((Some(node.as_str()), Some(c)));
+            }
+        }
+        // copies on nodes no longer listed
+        for c in copies.iter().filter(|c| c.assigned().is_some() && !placed.contains(&(*c as *const ReplicaCopy))) {
+            out.push((c.assigned().map(|a| a.node_id.as_str()), Some(c)));
+        }
+        if !self.node_order.contains(&self.node_id) && self.primary_started(shard) {
+            out.insert(0, (Some(self.node_id.as_str()), None));
+        }
+        if !self.primary_started(shard) {
+            out.push((None, None));
+        }
+        out.extend(copies.iter().filter(|c| c.unassigned().is_some()).map(|c| (None, Some(c))));
+        out
+    }
+
+    /// ShardRouting.toXContent of a copy of `ordered`
+    fn copy_xcontent(&self, shard: usize, copy: Option<&ReplicaCopy>) -> String {
+        match copy {
+            None => self.primary(shard),
+            Some(ReplicaCopy::Assigned(a)) => self.assigned_replica(shard, a),
+            Some(ReplicaCopy::Unassigned(u)) => self.unassigned(shard, u),
+        }
+    }
+
     /// The primary of `shard`: started here, or unassigned.
     fn primary(&self, shard: usize) -> String {
         match self.unassigned_primaries.get(shard).and_then(Option::as_ref) {
@@ -693,8 +759,7 @@ impl IndexRouting {
     fn table_xcontent(&self) -> String {
         let shards: Vec<String> = (0..self.primaries.len())
             .map(|s| {
-                let mut copies = vec![self.primary(s)];
-                copies.extend(self.replicas.iter().map(|r| self.unassigned(s, r)));
+                let copies: Vec<String> = self.ordered(s).into_iter().map(|(_, c)| self.copy_xcontent(s, c)).collect();
                 format!(r#""{s}":[{}]"#, copies.join(","))
             })
             .collect();
@@ -704,15 +769,72 @@ impl IndexRouting {
     fn unassigned_xcontent(&self) -> Vec<String> {
         (0..self.primaries.len())
             .flat_map(|s| {
-                let primary = (!self.primary_started(s)).then(|| self.primary(s));
-                primary.into_iter().chain(self.replicas.iter().map(move |r| self.unassigned(s, r)))
+                self.ordered(s).into_iter().filter(|(n, _)| n.is_none()).map(move |(_, c)| self.copy_xcontent(s, c))
             })
             .collect()
     }
 
-    fn assigned_xcontent(&self) -> Vec<String> {
-        (0..self.primaries.len()).filter(|&s| self.primary_started(s)).map(|s| self.started(s)).collect()
+    /// The copies on `node`, shard by shard
+    fn assigned_xcontent(&self, node: &str) -> Vec<String> {
+        (0..self.primaries.len())
+            .flat_map(|s| {
+                self.ordered(s).into_iter().filter(|(n, _)| *n == Some(node)).map(move |(_, c)| self.copy_xcontent(s, c))
+            })
+            .collect()
     }
+}
+
+/// UnassignedInfo.toXContent of a replica copy, its fields. The details
+/// are the message, then the failure's class and message (Elasticsearch
+/// adds its Java stack trace: DIVERGENCES D-0141).
+pub(crate) fn unassigned_info_fields(r: &UnassignedReplica) -> String {
+    // UnassignedInfo.DATE_TIME_FORMATTER: date_optional_time, UTC
+    let mut out = format!(r#""reason":{},"at":{}"#, string(r.reason), string(&crate::aggs::format_date_millis(r.at_millis)));
+    if r.failed_allocations > 0 {
+        out.push_str(&format!(r#","failed_attempts":{}"#, r.failed_allocations));
+    }
+    if !r.failed_node_ids.is_empty() {
+        let ids: Vec<String> = r.failed_node_ids.iter().map(|n| string(n)).collect();
+        out.push_str(&format!(r#","failed_nodes":[{}]"#, ids.join(",")));
+    }
+    out.push_str(&format!(r#","delayed":{}"#, r.delayed));
+    if let Some(last) = &r.last_node {
+        out.push_str(&format!(r#","last_node":{}"#, string(last)));
+    }
+    if let Some(details) = unassigned_details(r) {
+        out.push_str(&format!(r#","details":{}"#, string(&details)));
+    }
+    out.push_str(&format!(r#","allocation_status":{}"#, string(r.allocation_status)));
+    out
+}
+
+/// UnassignedInfo.details, without the failure's stack trace
+pub(crate) fn unassigned_details(r: &UnassignedReplica) -> Option<String> {
+    let message = r.message.as_ref()?;
+    Some(match &r.failure {
+        Some(f) => format!("{message}, failure {f}"),
+        None => message.clone(),
+    })
+}
+
+/// The ids of the cluster's data nodes (this one and the data nodes that
+/// joined it) in the order RoutingNodes iterates them: a HashMap sized by
+/// Maps.newMapWithExpectedSize
+pub(crate) fn data_node_order(node: &Node) -> Vec<String> {
+    // DiscoveryNodeRole.canContainData
+    let is_data = |r: &str| r == "data" || r.starts_with("data_");
+    let mut ids: Vec<String> = Vec::new();
+    if node.local.roles.iter().any(|r| is_data(r)) {
+        ids.push(node.local.id.clone());
+    }
+    ids.extend(
+        crate::node_fanout::followers(node)
+            .into_iter()
+            .filter(|(n, _)| n.roles.iter().any(|r| is_data(r)))
+            .map(|(n, _)| n.id),
+    );
+    let keys: Vec<&str> = ids.iter().map(String::as_str).collect();
+    core_codec_lucene::java_hash::expected_size_map_order(&keys).into_iter().map(|i| ids[i].clone()).collect()
 }
 
 /// The routing table's indices (all, or those the request names), in name
@@ -725,10 +847,13 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
     };
     names.sort();
     names.dedup();
+    let node_order = std::sync::Arc::new(data_node_order(node));
     let mut out = Vec::new();
     for name in names {
         let mut unassigned_primaries = Vec::new();
-        let (in_sync, replicas): (Value, Vec<UnassignedReplica>) = if let Some(index) = svc.get(&name) {
+        let mut primary_ids: Option<Vec<String>> = None;
+        let (in_sync, copies): (Value, Vec<Vec<ReplicaCopy>>) = if let Some(index) = svc.get(&name) {
+            primary_ids = Some(index.primary_allocation_ids());
             unassigned_primaries = index.unassigned_primaries();
             let md = index.metadata();
             let in_sync = serde_json::to_value(
@@ -738,7 +863,7 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
                     .collect::<serde_json::Map<String, Value>>(),
             )
             .unwrap_or(Value::Null);
-            (in_sync, index.unassigned_replicas())
+            (in_sync, index.replica_copies())
         } else if let Some(f) = svc.foreign().get(&name) {
             let replicas = f
                 .metadata
@@ -748,8 +873,15 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
                 .unwrap_or(1);
             // an index of the recovered state this node serves read-only
             let recovered =
-                UnassignedReplica { reason: "CLUSTER_RECOVERED", at_millis: node.local.start_millis, priority: "UNASSIGNED_UNEXPECTED" };
-            (f.metadata.get("in_sync_allocations").cloned().unwrap_or(Value::Null), vec![recovered; replicas])
+                UnassignedReplica::at("CLUSTER_RECOVERED", node.local.start_millis, "UNASSIGNED_UNEXPECTED");
+            let shards = f
+                .metadata
+                .pointer("/settings/index.number_of_shards")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1);
+            let copies = vec![vec![ReplicaCopy::Unassigned(recovered); replicas]; shards];
+            (f.metadata.get("in_sync_allocations").cloned().unwrap_or(Value::Null), copies)
         } else {
             continue;
         };
@@ -758,7 +890,7 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
             _ => None,
         });
         let shards = shards.unwrap_or(1);
-        let primaries = (0..shards)
+        let primaries = primary_ids.unwrap_or_else(|| (0..shards)
             .map(|s| {
                 in_sync
                     .get(s.to_string())
@@ -768,8 +900,15 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
                     .unwrap_or("")
                     .to_string()
             })
-            .collect();
-        out.push(IndexRouting { name, node_id: node.local.id.clone(), primaries, replicas, unassigned_primaries });
+            .collect());
+        out.push(IndexRouting {
+            name,
+            node_id: node.local.id.clone(),
+            primaries,
+            copies,
+            node_order: node_order.clone(),
+            unassigned_primaries,
+        });
     }
     Ok(out)
 }
@@ -1266,6 +1405,22 @@ pub(crate) fn wire_routing_tables(node: &Node) -> Result<Vec<es_transport::routi
         .collect())
 }
 
+/// UnassignedInfo of a replica copy as the transport protocol carries it,
+/// without the failure's exception (DIVERGENCES D-0141)
+fn wire_unassigned_info(r: &UnassignedReplica) -> es_transport::routing_table::UnassignedInfo {
+    es_transport::routing_table::UnassignedInfo {
+        reason: r.reason,
+        at_millis: r.at_millis,
+        delayed: r.delayed,
+        message: r.message.clone(),
+        failure: None,
+        failed_allocations: r.failed_allocations as i32,
+        last_allocation_status: r.allocation_status,
+        failed_node_ids: r.failed_node_ids.clone(),
+        last_allocated_node_id: r.last_node.clone(),
+    }
+}
+
 impl IndexRouting {
     /// The index's routing table as the transport protocol carries it: each
     /// shard's primary, then its replicas.
@@ -1329,9 +1484,34 @@ impl IndexRouting {
                         copy
                     }
                 };
-                let mut copies = vec![primary];
-                copies.extend(self.replicas.iter().map(|r| unassigned(false, r.reason, r.at_millis, r.priority, RecoverySource::Peer)));
-                copies
+                self.ordered(s)
+                    .into_iter()
+                    .map(|(_, copy)| match copy {
+                        None => primary.clone(),
+                        Some(ReplicaCopy::Unassigned(r)) => {
+                            let mut copy = unassigned(false, r.reason, r.at_millis, r.priority, RecoverySource::Peer);
+                            copy.unassigned_info = Some(wire_unassigned_info(r));
+                            copy
+                        }
+                        Some(ReplicaCopy::Assigned(a)) => {
+                            let initializing = !a.started;
+                            let info = a.unassigned_info.as_ref().filter(|_| initializing);
+                            ShardRouting {
+                                current_node_id: Some(a.node_id.clone()),
+                                relocating_node_id: None,
+                                primary: false,
+                                state: if a.started { ShardState::Started } else { ShardState::Initializing },
+                                recovery_source: initializing.then_some(RecoverySource::Peer),
+                                recovery_priority: info.map(|i| i.priority),
+                                unassigned_info: info.map(wire_unassigned_info),
+                                failed_relocations: 0,
+                                allocation_id: Some((a.allocation_id.clone(), None)),
+                                expected_shard_size: if a.started { -1 } else { a.expected_shard_size },
+                                role: Role::Default,
+                            }
+                        }
+                    })
+                    .collect()
             })
             .collect();
         IndexRoutingTable { index: es_transport::routing_table::Index { name: self.name.clone(), uuid }, shards }
@@ -1371,5 +1551,34 @@ mod tests {
         // a HashMap puts ignore_above before type
         let dynamic = serde_json::json!({"_doc": {"properties": {"f": {"type": "keyword", "ignore_above": 256}}}});
         assert!(index_metadata_api(&body, Some(&dynamic), false).contains(r#"{"ignore_above":256,"type":"keyword"}"#));
+    }
+
+    #[test]
+    fn a_failed_copy_renders_its_failures_and_a_delayed_one_its_delay() {
+        let mut r = UnassignedReplica::at("ALLOCATION_FAILED", 0, "UNASSIGNED_UNEXPECTED");
+        assert_eq!(
+            unassigned_info_fields(&r),
+            r#""reason":"ALLOCATION_FAILED","at":"1970-01-01T00:00:00.000Z","delayed":false,"allocation_status":"no_attempt""#
+        );
+        r.failed_allocations = 2;
+        r.failed_node_ids = vec!["n1".into()];
+        r.last_node = Some("n1".into());
+        r.message = Some("failed shard on node [n1]: failed recovery".into());
+        r.failure = Some("RecoveryFailedException: [i][0]: Recovery failed".into());
+        assert_eq!(
+            unassigned_info_fields(&r),
+            concat!(
+                r#""reason":"ALLOCATION_FAILED","at":"1970-01-01T00:00:00.000Z","failed_attempts":2,"failed_nodes":["n1"],"#,
+                r#""delayed":false,"last_node":"n1","details":"failed shard on node [n1]: failed recovery, failure "#,
+                r#"RecoveryFailedException: [i][0]: Recovery failed","allocation_status":"no_attempt""#
+            )
+        );
+        let mut left = UnassignedReplica::at("NODE_LEFT", 0, "UNASSIGNED_UNEXPECTED");
+        left.delayed = true;
+        left.message = Some("node_left [n1]".into());
+        assert!(unassigned_info_fields(&left).contains(r#""delayed":true,"details":"node_left [n1]""#));
+        // the wire carries the message alone
+        let wire = wire_unassigned_info(&r);
+        assert_eq!((wire.message.as_deref(), wire.failed_allocations, wire.last_allocated_node_id.as_deref()), (r.message.as_deref(), 2, Some("n1")));
     }
 }

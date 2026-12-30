@@ -59,6 +59,7 @@ pub fn indices_segments(node: &Node, req: &RestRequest) -> Result<Response, EsEx
                 "the [{param}] parameter of the indices segments API on index [{name}], which maps dense_vector fields, is not supported yet"
             )));
         }
+        crate::admin::refuse_copies_elsewhere(&svc, "the segments of")?;
         total += svc.number_of_shards() * (1 + svc.number_of_replicas());
         let shards = svc.shard_segments()?;
         successful += shards.len() as u32;

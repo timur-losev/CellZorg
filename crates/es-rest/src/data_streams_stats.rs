@@ -148,6 +148,7 @@ fn collect(node: &Node, names: &[String], mut options: IndicesOptions) -> Result
                     "statistics of index [{index}], served read-only from its directory, are not supported yet"
                 )));
             };
+            crate::admin::refuse_copies_elsewhere(&svc, "the data stream statistics of")?;
             total_shards += i64::from(svc.number_of_shards()) * (1 + i64::from(svc.number_of_replicas()));
             for (store, max_timestamp) in svc.data_stream_shard_stats()? {
                 successful += 1;
