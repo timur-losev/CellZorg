@@ -6,7 +6,8 @@
 //   rest/action/cat/RestSegmentsAction.java
 //   action/admin/indices/segments/TransportIndicesSegmentsAction.java (blocks)
 //   action/admin/indices/segments/IndicesSegmentResponse.java (getIndices),
-//   action/admin/indices/segments/IndexSegments.java (the shards by id)
+//   action/admin/indices/segments/IndexSegments.java (the shards by id),
+//   action/support/broadcast/node/TransportBroadcastByNodeAction.java (the copies on other nodes)
 //
 // GET /_cat/segments[/{index}]: a row per segment of each shard copy.
 
@@ -62,53 +63,53 @@ pub fn cat_segments(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         let project = Project::from_node(node)?;
         let names = concrete_index_names(&project, options, true, &expressions)?;
         project.check_blocks(BlockLevel::MetadataRead, &names)?;
-        let indices = node.indices_service()?;
+        // the segments of every answering copy (this node's, then those of
+        // the nodes that joined it), without the vector formats
+        let collected = crate::indices_segments::collect(node, &names, &expressions, options, false, false)?;
         // getIndices: HashMaps of the index names (each index's shards by
-        // id, an Integer-keyed HashMap)
-        let mut answered: Vec<(String, Vec<(u32, Vec<es_index::shard_segments::Segment>)>)> = Vec::new();
-        for name in &names {
-            let Some(svc) = indices.get(name) else {
-                return Err(EsException::not_supported(format!(
-                    "segments of index [{name}], served read-only from its directory, are not supported yet"
-                )));
-            };
-            let shards = svc.shard_segments()?;
-            if !shards.is_empty() {
-                answered.push((name.clone(), shards));
-            }
-        }
+        // id, an Integer-keyed HashMap; each shard's copies in the order
+        // they answered)
         let mut by_index = JavaHashSet::new();
-        for (name, _) in &answered {
+        for (name, _, _) in &collected.indices {
             by_index.insert(name);
         }
-        let local = &node.local;
+        let followers = crate::node_fanout::followers(node);
+        // DiscoveryNode.getHostAddress of the copy's node
+        let host_address = |id: &str| -> Value {
+            if id == node.local.id {
+                return Value::from(node.local.host_address.as_str());
+            }
+            followers.iter().find(|(n, _)| n.id == id).map_or(Value::Null, |(n, _)| Value::from(n.host_address.as_str()))
+        };
         let mut table = table_with_header(req);
         for name in by_index.iter() {
-            let (_, shards) = answered.iter().find(|(n, _)| n == name).expect("inserted");
-            let mut shards: Vec<&(u32, Vec<es_index::shard_segments::Segment>)> = shards.iter().collect();
-            shards.sort_by_key(|(id, _)| *id);
-            for (id, segments) in shards {
-                for segment in segments {
-                    table.start_row();
-                    table.add_cell(name);
-                    table.add_cell(*id as i32);
-                    // the started copy on this node is the primary
-                    table.add_cell("p");
-                    table.add_cell(local.host_address.as_str());
-                    table.add_cell(local.id.as_str());
-                    table.add_cell(segment.name.as_str());
-                    table.add_cell(Value::Long(segment.generation));
-                    table.add_cell(segment.num_docs);
-                    table.add_cell(segment.deleted_docs);
-                    table.add_cell(Value::Bytes(segment.size_in_bytes));
-                    table.add_cell(Value::Long(0));
-                    table.add_cell(segment.committed);
-                    table.add_cell(segment.search);
-                    // org.apache.lucene.util.Version: not Comparable, so
-                    // its string sorts
-                    table.add_cell(segment.version.to_string());
-                    table.add_cell(segment.compound);
-                    table.end_row();
+            let (_, _, copies) = collected.indices.iter().find(|(n, _, _)| n == name).expect("inserted");
+            let mut ids: Vec<u32> = copies.iter().map(|c| c.shard).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            for id in ids {
+                for copy in copies.iter().filter(|c| c.shard == id) {
+                    for segment in &copy.segments {
+                        table.start_row();
+                        table.add_cell(name);
+                        table.add_cell(id as i32);
+                        table.add_cell(if copy.primary { "p" } else { "r" });
+                        table.add_cell(host_address(&copy.node));
+                        table.add_cell(copy.node.as_str());
+                        table.add_cell(segment.name.as_str());
+                        table.add_cell(Value::Long(segment.generation));
+                        table.add_cell(segment.num_docs);
+                        table.add_cell(segment.deleted_docs);
+                        table.add_cell(Value::Bytes(segment.size_in_bytes));
+                        table.add_cell(Value::Long(0));
+                        table.add_cell(segment.committed);
+                        table.add_cell(segment.search);
+                        // org.apache.lucene.util.Version: not Comparable,
+                        // so its string sorts
+                        table.add_cell(segment.version.clone().map_or(Value::Null, Value::from));
+                        table.add_cell(segment.compound.map_or(Value::Null, Value::from));
+                        table.end_row();
+                    }
                 }
             }
         }

@@ -29,6 +29,7 @@ mod exception_ids;
 pub mod framing;
 pub mod get;
 pub mod handshake;
+pub mod indices_segments;
 pub mod index_metadata;
 pub mod indices_aliases;
 pub mod master_node;

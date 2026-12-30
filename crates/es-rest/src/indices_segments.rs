@@ -8,10 +8,13 @@
 //   action/admin/indices/segments/TransportIndicesSegmentsAction.java (the shards, the blocks),
 //   action/admin/indices/segments/IndicesSegmentResponse.java (getIndices, customXContentChunks),
 //   action/admin/indices/segments/IndexSegments.java, action/admin/indices/segments/ShardSegments.java,
-//   action/support/broadcast/BaseBroadcastResponse.java and rest/action/RestActions.java (the shards header)
+//   action/support/broadcast/BaseBroadcastResponse.java and rest/action/RestActions.java (the shards header),
+//   action/support/broadcast/node/TransportBroadcastByNodeAction.java (the node requests),
+//   index/engine/Segment.java (its fields), common/io/stream/StreamInput.java (readMap's HashMap)
 //
 // GET /_segments and GET /{index}/_segments: the segments of each shard
-// copy this node holds (es_index's shard_segments).
+// copy this node holds (es_index's shard_segments), and of the copies on
+// the nodes that joined it (indices:monitor/segments[n]).
 
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
@@ -19,7 +22,8 @@ use es_index::shard_segments::Segment;
 use es_index::stats::XContentBuilder;
 
 use core_codec_lucene::index_sort::{NumericMissing, NumericSelector, PlainKind, SetSelector, SortField, StringMissing};
-use core_codec_lucene::java_hash::JavaHashSet;
+use core_codec_lucene::java_hash::{expected_size_map_order, JavaHashSet};
+use es_transport::indices_segments::{IndicesSegmentsRequest, ShardSegments, WireSegment, INDICES_SEGMENTS_ACTION_NAME};
 
 use crate::action::Node;
 use crate::http::Response;
@@ -27,7 +31,92 @@ use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::resolver::{concrete_index_names, Project};
 use crate::rest::RestRequest;
 
-type ShardsOfIndex = (String, Vec<(u32, Vec<Segment>)>);
+/// A segment as IndicesSegmentResponse renders it (this node's, or one a
+/// joined node sent)
+pub(crate) struct SegmentView {
+    pub name: String,
+    pub generation: i64,
+    pub num_docs: i32,
+    pub deleted_docs: i32,
+    pub size_in_bytes: i64,
+    pub committed: bool,
+    pub search: bool,
+    pub version: Option<String>,
+    pub compound: Option<bool>,
+    pub merge_id: Option<String>,
+    pub sort: Vec<SortField>,
+    /// in the order the response's map iterates
+    pub attributes: Vec<(String, String)>,
+}
+
+impl SegmentView {
+    /// A segment of this node: no merge runs in the background here, so
+    /// none carries a merge_id
+    fn local(s: Segment) -> SegmentView {
+        SegmentView {
+            version: Some(s.version.to_string()),
+            name: s.name,
+            generation: s.generation,
+            num_docs: s.num_docs,
+            deleted_docs: s.deleted_docs,
+            size_in_bytes: s.size_in_bytes,
+            committed: s.committed,
+            search: s.search,
+            compound: Some(s.compound),
+            merge_id: None,
+            sort: s.sort,
+            attributes: s.attributes,
+        }
+    }
+
+    /// A segment a joined node sent: its attributes as the map
+    /// StreamInput.readMap fills (Maps.newHashMapWithExpectedSize)
+    /// iterates
+    fn remote(s: WireSegment) -> Result<SegmentView, EsException> {
+        let generation = s.generation().map_err(|e| EsException::internal(e.to_string()))?;
+        let attributes = match s.attributes {
+            None => Vec::new(),
+            Some(map) => {
+                let keys: Vec<&str> = map.iter().map(|(k, _)| k.as_str()).collect();
+                expected_size_map_order(&keys).into_iter().map(|i| map[i].clone()).collect()
+            }
+        };
+        Ok(SegmentView {
+            name: s.name,
+            generation,
+            num_docs: s.doc_count,
+            deleted_docs: s.del_doc_count,
+            size_in_bytes: s.size_in_bytes,
+            committed: s.committed,
+            search: s.search,
+            version: s.version,
+            compound: s.compound,
+            merge_id: s.merge_id,
+            sort: s.sort,
+            attributes,
+        })
+    }
+}
+
+/// ShardSegments: a copy's routing and segments
+pub(crate) struct CopySegments {
+    pub shard: u32,
+    pub state: String,
+    pub primary: bool,
+    pub node: String,
+    pub relocating_node: Option<String>,
+    pub segments: Vec<SegmentView>,
+}
+
+/// What TransportIndicesSegmentsAction gathers: the copies counted, those
+/// that answered, the failures, and each index's answering copies (name,
+/// uuid, copies)
+pub(crate) struct Collected {
+    pub total: u32,
+    pub successful: u32,
+    pub failures: Vec<crate::broadcast_by_node::ShardFailure>,
+    pub indices: Vec<(String, String, Vec<CopySegments>)>,
+}
 
 /// RestIndicesSegmentsAction.
 pub fn indices_segments(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
@@ -43,11 +132,28 @@ pub fn indices_segments(node: &Node, req: &RestRequest) -> Result<Response, EsEx
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
     project.check_blocks(BlockLevel::MetadataRead, &names)?;
+    let c = collect(node, &names, &expressions, options, vector_formats, include_auto_calibration)?;
+    let body = render(req.human(), c.total, c.successful, &c.failures, c.indices);
+    Ok(Response::json(200, body))
+}
+
+/// TransportIndicesSegmentsAction over the resolved indices `names`: the
+/// segments of each copy on this node, then of the copies on the nodes
+/// that joined it (a node request each, with the request's indices as
+/// given and options)
+pub(crate) fn collect(
+    node: &Node,
+    names: &[String],
+    expressions: &[String],
+    options: IndicesOptions,
+    vector_formats: bool,
+    include_auto_calibration: bool,
+) -> Result<Collected, EsException> {
     let indices = node.indices_service()?;
     // shards(): every copy of the indices; the assigned ones answer
     let (mut total, mut successful) = (0u32, 0u32);
-    let mut answered: Vec<ShardsOfIndex> = Vec::new();
-    for name in &names {
+    let mut answered: Vec<(String, String, Vec<CopySegments>)> = Vec::new();
+    for name in names {
         let Some(svc) = indices.get(name) else {
             return Err(EsException::not_supported(format!(
                 "segments of index [{name}], served read-only from its directory, are not supported yet"
@@ -59,58 +165,110 @@ pub fn indices_segments(node: &Node, req: &RestRequest) -> Result<Response, EsEx
                 "the [{param}] parameter of the indices segments API on index [{name}], which maps dense_vector fields, is not supported yet"
             )));
         }
-        crate::admin::refuse_copies_elsewhere(&svc, "the segments of")?;
         total += svc.number_of_shards() * (1 + svc.number_of_replicas());
         let shards = svc.shard_segments()?;
         successful += shards.len() as u32;
-        if !shards.is_empty() {
-            answered.push((name.clone(), shards));
-        }
+        // the started primaries on this node; nothing relocates
+        let copies: Vec<CopySegments> = shards
+            .into_iter()
+            .map(|(shard, segments)| CopySegments {
+                shard,
+                state: "STARTED".to_string(),
+                primary: true,
+                node: node.local.id.clone(),
+                relocating_node: None,
+                segments: segments.into_iter().map(SegmentView::local).collect(),
+            })
+            .collect();
+        answered.push((name.clone(), svc.uuid().to_string(), copies));
     }
-    let body = render(node, req.human(), total, successful, answered);
-    Ok(Response::json(200, body))
+    // the copies on the nodes that joined this one: a node request each
+    let remote = crate::broadcast_by_node::remote_copies(node, names)?;
+    let mut failures = Vec::new();
+    if !remote.is_empty() {
+        let request = IndicesSegmentsRequest {
+            broadcast: es_transport::broadcast_by_node::BroadcastRequest {
+                parent_task: None,
+                indices: expressions.to_vec(),
+                indices_options: options.to_wire(),
+                timeout: None,
+            },
+            include_vector_formats_info: vector_formats,
+            include_auto_calibration,
+        };
+        let answers = crate::broadcast_by_node::send(
+            INDICES_SEGMENTS_ACTION_NAME,
+            &remote,
+            &|out, version| request.write(out, version),
+            &ShardSegments::read,
+            std::time::Duration::MAX,
+        );
+        for s in answers.results {
+            let Some((_, _, copies)) = answered.iter_mut().find(|(_, uuid, _)| *uuid == s.index.uuid) else { continue };
+            copies.push(CopySegments {
+                shard: s.shard as u32,
+                state: s.routing.state.name().to_string(),
+                primary: s.routing.primary,
+                node: s.routing.current_node_id.clone().unwrap_or_default(),
+                relocating_node: s.routing.relocating_node_id.clone(),
+                segments: s.segments.into_iter().map(SegmentView::remote).collect::<Result<_, _>>()?,
+            });
+            successful += 1;
+        }
+        failures = answers.failures;
+    }
+    answered.retain(|(_, _, copies)| !copies.is_empty());
+    Ok(Collected { total, successful, failures, indices: answered })
 }
 
 /// ChunkedBroadcastResponse.toXContentChunked: the shards header, then
 /// IndicesSegmentResponse.customXContentChunks.
-fn render(node: &Node, human: bool, total: u32, successful: u32, answered: Vec<ShardsOfIndex>) -> String {
+fn render(
+    human: bool,
+    total: u32,
+    successful: u32,
+    failures: &[crate::broadcast_by_node::ShardFailure],
+    answered: Vec<(String, String, Vec<CopySegments>)>,
+) -> String {
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
-    b.start_object(Some("_shards"));
-    b.field_i64("total", total as i64);
-    b.field_i64("successful", successful as i64);
-    b.field_i64("failed", 0);
-    b.end_object();
+    b.field_raw("_shards", &crate::broadcast_by_node::shards_header(total, successful, failures));
     // getIndices: HashMaps of the index names; each index's shards by id,
-    // an Integer-keyed HashMap (ids below its capacity iterate in order)
+    // an Integer-keyed HashMap (ids below its capacity iterate in order),
+    // each shard's copies in the order they answered
     let mut by_index = JavaHashSet::new();
-    for (name, _) in &answered {
+    for (name, _, _) in &answered {
         by_index.insert(name);
     }
     b.start_object(Some("indices"));
     for name in by_index.iter() {
-        let (_, shards) = answered.iter().find(|(n, _)| n == name).expect("inserted");
-        let mut shards: Vec<&(u32, Vec<Segment>)> = shards.iter().collect();
-        shards.sort_by_key(|(id, _)| *id);
+        let (_, _, copies) = answered.iter().find(|(n, _, _)| n == name).expect("inserted");
+        let mut ids: Vec<u32> = copies.iter().map(|c| c.shard).collect();
+        ids.sort_unstable();
+        ids.dedup();
         b.start_object(Some(name));
         b.start_object(Some("shards"));
-        for (id, segments) in shards {
+        for id in ids {
             b.start_array(&id.to_string());
-            b.start_object(None);
-            // the started primary on this node; nothing relocates
-            b.start_object(Some("routing"));
-            b.field_str("state", "STARTED");
-            b.field_bool("primary", true);
-            b.field_str("node", &node.local.id);
-            b.end_object();
-            b.field_i64("num_committed_segments", segments.iter().filter(|s| s.committed).count() as i64);
-            b.field_i64("num_search_segments", segments.iter().filter(|s| s.search).count() as i64);
-            b.start_object(Some("segments"));
-            for s in segments {
-                segment_xcontent(&mut b, s);
+            for c in copies.iter().filter(|c| c.shard == id) {
+                b.start_object(None);
+                b.start_object(Some("routing"));
+                b.field_str("state", &c.state);
+                b.field_bool("primary", c.primary);
+                b.field_str("node", &c.node);
+                if let Some(r) = &c.relocating_node {
+                    b.field_str("relocating_node", r);
+                }
+                b.end_object();
+                b.field_i64("num_committed_segments", c.segments.iter().filter(|s| s.committed).count() as i64);
+                b.field_i64("num_search_segments", c.segments.iter().filter(|s| s.search).count() as i64);
+                b.start_object(Some("segments"));
+                for s in &c.segments {
+                    segment_xcontent(&mut b, s);
+                }
+                b.end_object();
+                b.end_object();
             }
-            b.end_object();
-            b.end_object();
             b.end_array();
         }
         b.end_object();
@@ -121,9 +279,8 @@ fn render(node: &Node, human: bool, total: u32, successful: u32, answered: Vec<S
     b.into_string()
 }
 
-/// One segment's object. No merge runs in the background here, so no
-/// segment carries a merge_id.
-fn segment_xcontent(b: &mut XContentBuilder, s: &Segment) {
+/// One segment's object
+fn segment_xcontent(b: &mut XContentBuilder, s: &SegmentView) {
     b.start_object(Some(&s.name));
     b.field_i64("generation", s.generation);
     b.field_i64("num_docs", s.num_docs as i64);
@@ -131,8 +288,15 @@ fn segment_xcontent(b: &mut XContentBuilder, s: &Segment) {
     b.human_readable_bytes("size_in_bytes", "size", s.size_in_bytes);
     b.field_bool("committed", s.committed);
     b.field_bool("search", s.search);
-    b.field_str("version", &s.version.to_string());
-    b.field_bool("compound", s.compound);
+    if let Some(v) = &s.version {
+        b.field_str("version", v);
+    }
+    if let Some(c) = s.compound {
+        b.field_bool("compound", c);
+    }
+    if let Some(m) = &s.merge_id {
+        b.field_str("merge_id", m);
+    }
     // getSegmentSortChunks
     if !s.sort.is_empty() {
         b.start_array("sort");
