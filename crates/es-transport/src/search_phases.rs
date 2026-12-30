@@ -907,7 +907,10 @@ pub struct ShardSearchRequest {
     pub enable_shard_results_skip_request: bool,
     pub reader_id: Option<ContextId>,
     pub keep_alive: Option<TimeValue>,
+    /// the transport version of the channel the coordinator searches over
+    pub channel_version: i32,
     pub wait_for_checkpoint: i64,
+    pub wait_for_checkpoints_timeout: TimeValue,
     pub force_synthetic_source: bool,
     pub split_shard_count_summary: Option<i32>,
     pub original_indices: OriginalIndices,
@@ -947,11 +950,10 @@ impl ShardSearchRequest {
         }
         let reader_id = read_optional_context(input)?;
         let keep_alive = TimeValue::read_optional(input)?;
-        // the channel version (TransportVersion.readVersion)
-        input.read_vint()?;
+        // TransportVersion.readVersion
+        let channel_version = input.read_vint()?;
         let wait_for_checkpoint = input.read_long()?;
-        // waitForCheckpointsTimeout
-        TimeValue::read(input)?;
+        let wait_for_checkpoints_timeout = TimeValue::read(input)?;
         let force_synthetic_source = input.read_bool()?;
         if version.supports(self::version("search_slice_routing_state")) && input.read_optional_string()?.is_some() {
             return not_supported("the slice routing of a shard search request");
@@ -979,7 +981,9 @@ impl ShardSearchRequest {
             enable_shard_results_skip_request,
             reader_id,
             keep_alive,
+            channel_version,
             wait_for_checkpoint,
+            wait_for_checkpoints_timeout,
             force_synthetic_source,
             split_shard_count_summary,
             original_indices,
@@ -1037,6 +1041,9 @@ pub struct FetchRequest {
     /// a DFS search's statistics of every shard, summed, as its query
     /// phase had them
     pub dfs: Option<crate::dfs::AggregatedDfs>,
+    pub original_indices: OriginalIndices,
+    /// the coordinating node's search task
+    pub coordinating_task: i64,
 }
 
 impl FetchRequest {
@@ -1051,7 +1058,7 @@ impl FetchRequest {
             1 | 2 => return not_supported("the last emitted document of a fetch"),
             flag => return Err(StreamError(format!("Unknown flag: {flag}")).into()),
         }
-        OriginalIndices::read(&mut input, version)?;
+        let original_indices = OriginalIndices::read(&mut input, version)?;
         let shard_request = if input.read_bool()? { Some(ShardSearchRequest::read(&mut input, version)?) } else { None };
         // RescoreDocIds: readMap(readVInt, readCollectionAsSet(readVInt))
         let n = input.read_vint()?;
@@ -1067,16 +1074,16 @@ impl FetchRequest {
             return not_supported("the rank documents of a fetch");
         }
         let mut chunked = false;
+        let mut coordinating_task = -1;
         if version.supports(self::version("chunked_fetch_phase")) {
             if input.read_bool()? {
                 DiscoveryNode::read(&mut input)?;
                 chunked = true;
             }
-            // the coordinating task
-            input.read_long()?;
+            coordinating_task = input.read_long()?;
         }
         expect_end(&input, FETCH_ID_ACTION_NAME)?;
-        Ok(FetchRequest { context_id, doc_ids, shard_request, rescore_doc_ids, chunked, dfs })
+        Ok(FetchRequest { context_id, doc_ids, shard_request, rescore_doc_ids, chunked, dfs, original_indices, coordinating_task })
     }
 }
 

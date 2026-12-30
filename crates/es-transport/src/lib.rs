@@ -48,6 +48,7 @@ pub mod remote_cluster_stats;
 pub mod replication;
 pub mod routing_table;
 pub mod search;
+pub mod search_coordination;
 pub mod search_phases;
 pub mod search_shards;
 pub mod cluster_search_shards;
