@@ -30,10 +30,14 @@
 // merged, the documents of the page fetched from the shards that hold
 // them, the contexts of the others released. The search source goes as
 // the cross-cluster search writes it (ccs.rs source_of: queries, paging,
-// track_total_hits, the fetch options), with its sorts; a source asking
-// for more (aggregations, a collapse, highlighting, suggestions,
-// rescoring), an index boost, or an alias filter is refused as not
-// supported.
+// track_total_hits, the fetch options), with its sorts and its
+// aggregations (agg_builders.rs: terms, the numeric metrics, cardinality,
+// filter, filters, missing, global, nested and reverse_nested; each shard
+// then queried alone, as with search.batched_query_phase false, its results
+// read back into this node's shard results and reduced as its own are); a
+// source asking for more (other aggregations, pipeline aggregations, a
+// collapse, highlighting, suggestions, rescoring), an index boost, or an
+// alias filter is refused as not supported.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -463,6 +467,9 @@ pub(crate) fn search(
         return Err(not_supported("an index boost"));
     }
     let seq_no_asked = source.seq_no_primary_term == Some(true);
+    // the aggregations, as this node reduces them
+    let agg_request = crate::search::body_aggs(&params.body).map_err(crate::action::dsl_exception)?.unwrap_or_default();
+    let aggs_requested = source.aggregations.is_some();
     let track_total_hits_up_to = source.track_total_hits_up_to.unwrap_or(TRACK_DEFAULT);
     let parent_task = crate::tasks::current().map(|t| (node.local.id.clone(), t.id));
     let indices_options = params.indices_options.unwrap_or(crate::indices_options::IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED).to_wire();
@@ -530,8 +537,11 @@ pub(crate) fn search(
             .map(|(_, list)| {
                 let plan = &plan;
                 scope.spawn(move || -> Result<(Vec<QueryOutcome>, Option<(Option<TopDocs>, TopDocsStats)>), EsException> {
-                    if list.len() == 1 {
-                        Ok((vec![plan.query_shard(list[0])?], None))
+                    // a search with aggregations queries each shard alone
+                    // (as with search.batched_query_phase false): a node's
+                    // partially reduced aggregations are not read here
+                    if list.len() == 1 || aggs_requested {
+                        Ok((list.iter().map(|&i| plan.query_shard(i)).collect::<Result<Vec<_>, _>>()?, None))
                     } else {
                         plan.query_node(list)
                     }
@@ -718,6 +728,28 @@ pub(crate) fn search(
         });
         hits.push((hit, sort_json));
     }
+    // reducedQueryPhase: the aggregations of the shards that answered, in
+    // shard order
+    let aggs_json = if aggs_requested {
+        let mut shard_aggs: Vec<Vec<crate::aggs::ShardAgg>> = Vec::new();
+        for o in &outcomes {
+            let QueryOutcome::Result(Some(r), _) = o else { continue };
+            let Some(aggs) = &r.aggs else { continue };
+            shard_aggs.push(crate::aggs::wire::shard_aggs_of(&agg_request.aggs, aggs.clone())?);
+        }
+        if shard_aggs.is_empty() {
+            None
+        } else {
+            let typed_keys = crate::rest::value_as_bool(params.typed_keys.as_deref(), false)?;
+            match crate::aggs::reduce(&agg_request.aggs, &agg_request.pipes, &shard_aggs, typed_keys) {
+                Ok(json) => Some(json),
+                Err(e) if e.kind == crate::aggs::reduced::RENDER_FAILED => return Ok(Response::close_without_reply()),
+                Err(e) => return Err(crate::action::dsl_exception(e)),
+            }
+        }
+    } else {
+        None
+    };
     let took = started.elapsed().as_millis() as i64;
     let failed = failures.len();
     let mut out = format!(r#"{{"took":{took},"timed_out":{}"#, stats.timed_out);
@@ -745,7 +777,12 @@ pub(crate) fn search(
         }
         crate::ccs::hit_json_sorted(h, params, seq_no_asked, sort.as_deref(), &mut out)?;
     }
-    out.push_str("]}}");
+    out.push_str("]}");
+    if let Some(a) = aggs_json {
+        out.push_str(r#","aggregations":"#);
+        out.push_str(&a);
+    }
+    out.push('}');
     Ok(Response::json(200, out))
 }
 

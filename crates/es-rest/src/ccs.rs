@@ -579,8 +579,9 @@ pub(crate) fn source_of(req: &RestRequest, params: &SearchParams) -> Result<Sear
     source_of_sorted(req, params, false)
 }
 
-/// source_of, its sorts (the body's, then the URL's) written when
-/// `sorts` (the caller renders the hits' sort values)
+/// source_of, its sorts (the body's, then the URL's) and aggregations
+/// written when `sorts` (the caller renders the hits' sort values and
+/// reduces the aggregations)
 pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: bool) -> Result<SearchSource, EsException> {
     let mut s = SearchSource::default();
     let body: Value = if params.body.is_empty() {
@@ -634,6 +635,7 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
             // read into the parameters (with the URL's)
             "_source" | "fields" | "stored_fields" | "docvalue_fields" => {}
             "profile" if v == &Value::Bool(false) => {}
+            "aggs" | "aggregations" if sorts => s.aggregations = Some(crate::agg_builders::tree_of(v)?),
             "sort" if sorts => {
                 let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
                 let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;

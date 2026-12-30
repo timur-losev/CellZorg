@@ -10,6 +10,7 @@
 pub mod ack;
 pub mod action;
 pub mod admin;
+mod agg_builders;
 pub mod aggs;
 pub mod aliases;
 pub mod analysis_scripts;

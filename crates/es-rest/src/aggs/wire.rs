@@ -2779,12 +2779,178 @@ fn with_agg_params(script: &es_transport::update::Script, agg: Option<&Generic>)
     es_transport::update::Script { params: Generic::Map { linked: false, entries: params }, ..script.clone() }
 }
 
+/// The coordinator's reading of a shard's results, each in request order
+/// (`specs`): each wire result as the shard result this node's own shards
+/// give (the inverse of shard_result), for the final reduce. The result
+/// types read: terms, the numeric metrics, cardinality, the single bucket
+/// aggregations and filters; the others are not supported.
+pub(crate) fn shard_aggs_of(specs: &[super::AggSpec], aggs: Vec<InternalAggregation>) -> Result<Vec<ShardAgg>, EsException> {
+    if specs.len() != aggs.len() {
+        return Err(EsException::internal(format!("{} aggregation results for {} aggregations", aggs.len(), specs.len())));
+    }
+    specs.iter().zip(aggs).map(|(s, a)| shard_agg_of(s, a)).collect()
+}
+
+/// The Format of a DocValueFormat a shard result carries
+fn format_of(f: &DocValueFormat) -> Result<Format, EsException> {
+    Ok(match f {
+        DocValueFormat::Raw => Format::Raw,
+        DocValueFormat::Bool => Format::Boolean,
+        DocValueFormat::DateTime { pattern, locale, zone, nanos: false, .. } if zone == "Z" || zone == "UTC" => {
+            let locale = es_data::date::parse_locale(locale).ok_or_else(|| EsException::internal(format!("an unknown locale [{locale}]")))?;
+            Format::Date(
+                es_data::date::mapped_formatter(pattern, locale)
+                    .map_err(|e| EsException::internal(format!("the date format [{pattern}] of a shard result: {e:?}")))?,
+            )
+        }
+        DocValueFormat::Decimal(pattern) => super::decimal_format(pattern).map_err(crate::action::dsl_exception)?,
+        other => return Err(not_supported(&format!("an aggregation result in the format {other:?} from another node"))),
+    })
+}
+
+fn key_format_of(f: &DocValueFormat) -> Result<KeyFormat, EsException> {
+    Ok(match f {
+        DocValueFormat::Raw => KeyFormat::Raw,
+        DocValueFormat::Tsid => KeyFormat::Tsid,
+        DocValueFormat::Ip => KeyFormat::Ip,
+        other => return Err(not_supported(&format!("a terms key in the format {other:?} from another node"))),
+    })
+}
+
+fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAgg, EsException> {
+    if a.name != spec.name {
+        return Err(EsException::internal(format!("the result [{}] for the aggregation [{}]", a.name, spec.name)));
+    }
+    let subs = |aggs: Vec<InternalAggregation>| shard_aggs_of(&spec.subs, aggs);
+    let metric = |format: &DocValueFormat, mapped: bool, count: i64, min: f64, max: f64, sum: f64, sum_of_squares: f64| {
+        Ok::<_, EsException>(ShardAgg::Metric { format: format_of(format)?, mapped, count: count.max(0) as u64, min, max, sum, sum_of_squares })
+    };
+    Ok(match a.body {
+        // Min and Max: an empty one (nonEmpty false) cannot lead
+        InternalBody::Min { format, value, non_empty } => metric(&format, non_empty, 0, value, f64::NEG_INFINITY, 0.0, 0.0)?,
+        InternalBody::Max { format, value, non_empty } => metric(&format, non_empty, 0, f64::INFINITY, value, 0.0, 0.0)?,
+        InternalBody::Sum { format, value } => metric(&format, true, 0, f64::INFINITY, f64::NEG_INFINITY, value, 0.0)?,
+        InternalBody::Avg { format, sum, count } => metric(&format, true, count, f64::INFINITY, f64::NEG_INFINITY, sum, 0.0)?,
+        InternalBody::ValueCount(count) => metric(&DocValueFormat::Raw, true, count, f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0)?,
+        InternalBody::Stats { format, count, min, max, sum } => metric(&format, true, count, min, max, sum, 0.0)?,
+        InternalBody::ExtendedStats { format, count, min, max, sum, sum_of_squares, .. } => {
+            metric(&format, true, count, min, max, sum, sum_of_squares)?
+        }
+        InternalBody::Cardinality { counts, .. } => ShardAgg::Cardinality(
+            counts
+                .map(|c| {
+                    let mut h = super::cardinality::Hll::new(c.precision);
+                    match &c.sketch {
+                        CardinalitySketch::Linear(hashes) => h.merge_encodings(hashes.iter().copied()),
+                        CardinalitySketch::Registers(r) => h.merge_registers(r),
+                    }
+                    Box::new(h)
+                }),
+        ),
+        InternalBody::Single { doc_count, aggs, .. } => ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: subs(aggs)? },
+        InternalBody::Filters { buckets, .. } => ShardAgg::Filters(
+            buckets.into_iter().map(|b| Ok((b.doc_count.max(0) as u64, subs(b.aggs)?))).collect::<Result<Vec<_>, EsException>>()?,
+        ),
+        InternalBody::Terms(t) => {
+            let InternalTerms { mapped, .. } = *t;
+            let Some(m) = mapped else {
+                return Ok(ShardAgg::Terms { buckets: TermBuckets::Unmapped, other: 0, shard_size: 0, no_values: false });
+            };
+            let shard_size = if m.shard_size < 0 { 0 } else { m.shard_size as usize };
+            let other = m.other_doc_count.max(0) as u64;
+            // the buckets by key ascending, as this node's shards keep them
+            let buckets = match m.kind {
+                TermsKind::String => {
+                    let mut list = Vec::new();
+                    for b in m.buckets {
+                        let TermKey::Bytes(key) = b.key else { return Err(EsException::internal("a string terms bucket without bytes")) };
+                        list.push(Bucket { key, count: b.doc_count.max(0) as u64, subs: subs(b.aggs)? });
+                    }
+                    list.sort_by(|x, y| x.key.cmp(&y.key));
+                    TermBuckets::Bytes(key_format_of(&m.format)?, list)
+                }
+                TermsKind::Long | TermsKind::Double => {
+                    let mut list = Vec::new();
+                    for b in m.buckets {
+                        let key = match b.key {
+                            TermKey::Long(v) => v,
+                            TermKey::Double(d) => core_codec_lucene::segment_writer::double_to_sortable_long(d),
+                            TermKey::Bytes(_) => return Err(EsException::internal("a numeric terms bucket with bytes")),
+                        };
+                        list.push(Bucket { key, count: b.doc_count.max(0) as u64, subs: subs(b.aggs)? });
+                    }
+                    list.sort_by_key(|x| x.key);
+                    if m.kind == TermsKind::Long {
+                        TermBuckets::Long(format_of(&m.format)?, list)
+                    } else {
+                        TermBuckets::Double(format_of(&m.format)?, list)
+                    }
+                }
+            };
+            ShardAgg::Terms { buckets, other, shard_size, no_values: false }
+        }
+        _ => return Err(not_supported(&format!("the [{}] aggregation", spec.kind.name()))),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     // Method: original.
     use super::*;
     use es_codec::stream::Generic;
     use es_transport::search_phases::{LuceneSortType, MergeSortField, SortMissing};
+
+    #[test]
+    fn shard_results_from_another_node_reduce_as_this_nodes_own() {
+        let request = crate::aggs::parse_aggs(&serde_json::json!({
+            "t": {"terms": {"field": "k", "size": 2}, "aggs": {"m": {"max": {"field": "n"}}}},
+            "s": {"stats": {"field": "n"}}
+        }))
+        .unwrap();
+        let agg = |name: &str, body: InternalBody| InternalAggregation { name: name.into(), metadata: Generic::Null, body };
+        let max = |v: f64| vec![agg("m", InternalBody::Max { format: DocValueFormat::Raw, value: v, non_empty: true })];
+        let terms = |buckets: Vec<(&str, i64, f64)>| {
+            agg(
+                "t",
+                InternalBody::Terms(Box::new(InternalTerms {
+                    reduce_order: BucketOrder::KeyAsc,
+                    order: BucketOrder::Compound(vec![BucketOrder::CountDesc, BucketOrder::KeyAsc]),
+                    required_size: 2,
+                    min_doc_count: 1,
+                    mapped: Some(MappedTerms {
+                        kind: TermsKind::String,
+                        doc_count_error: None,
+                        format: DocValueFormat::Raw,
+                        shard_size: 25,
+                        show_term_doc_count_error: false,
+                        other_doc_count: 0,
+                        buckets: buckets
+                            .into_iter()
+                            .map(|(k, c, m)| TermsBucket { doc_count: c, doc_count_error: 0, aggs: max(m), key: TermKey::Bytes(k.as_bytes().to_vec()) })
+                            .collect(),
+                    }),
+                })),
+            )
+        };
+        let stats = |count: i64, min: f64, max: f64, sum: f64| agg("s", InternalBody::Stats { format: DocValueFormat::Raw, count, min, max, sum });
+        let shards = vec![
+            shard_aggs_of(&request.aggs, vec![terms(vec![("a", 2, 5.0), ("b", 1, 1.0)]), stats(3, 1.0, 5.0, 9.0)]).unwrap(),
+            shard_aggs_of(&request.aggs, vec![terms(vec![("b", 3, 7.0)]), stats(3, 2.0, 7.0, 12.0)]).unwrap(),
+        ];
+        let json = crate::aggs::reduce(&request.aggs, &request.pipes, &shards, false).unwrap();
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":["#,
+                r#"{"key":"b","doc_count":4,"m":{"value":7.0}},{"key":"a","doc_count":2,"m":{"value":5.0}}]},"#,
+                r#""s":{"count":6,"min":1.0,"max":7.0,"avg":3.5,"sum":21.0}}"#
+            )
+        );
+        // a result in the wrong place, and a type not read
+        assert!(shard_aggs_of(&request.aggs, vec![stats(1, 1.0, 1.0, 1.0), terms(Vec::new())]).is_err());
+        let geo = agg("t", InternalBody::GeoCentroid { centroid: None, count: 0 });
+        assert!(shard_aggs_of(&request.aggs, vec![geo, stats(1, 1.0, 1.0, 1.0)]).is_err());
+    }
 
     #[test]
     fn a_rare_terms_filter_iterates_as_its_hash_set_does() {

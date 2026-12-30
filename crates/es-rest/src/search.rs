@@ -7622,7 +7622,7 @@ fn body_value(body: &[u8]) -> Result<Value, DslError> {
 }
 
 /// The body's aggregations; None when it has no aggs / aggregations key.
-fn body_aggs(body: &[u8]) -> Result<Option<AggRequest>, DslError> {
+pub(crate) fn body_aggs(body: &[u8]) -> Result<Option<AggRequest>, DslError> {
     if body.is_empty() {
         return Ok(None);
     }
