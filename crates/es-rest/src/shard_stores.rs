@@ -12,11 +12,14 @@
 //     asked for, each node's copy, its allocation status)
 //     IndicesShardStoresResponse.java (toXContentChunked, StoreStatus)
 //   server/src/main/java/org/elasticsearch/cluster/health/
-//     ClusterHealthStatus.java (fromString)
+//     ClusterHealthStatus.java (fromString), ClusterShardHealth.java (the status)
+//   server/src/main/java/org/elasticsearch/gateway/
+//     TransportNodesListGatewayStartedShards.java (the node requests)
 //
 // The shard stores API: for each shard whose health is among the statuses
 // asked for (yellow and red by default), the copies the nodes hold on
-// disk. This node holds each shard's primary, started.
+// disk. This node holds each shard's primary, started; the data nodes that
+// joined it answer internal:gateway/local/started_shards[n] for theirs.
 
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
@@ -35,6 +38,63 @@ enum Health {
     Green,
     Yellow,
     Red,
+}
+
+/// StoreStatus.AllocationStatus, by id
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Allocation {
+    Primary,
+    Replica,
+    Unused,
+}
+
+/// StoreStatus: the node (its toXContent), the allocation id of the copy
+/// on its disk, the copy's allocation status, the failure reading it
+struct Store {
+    node: String,
+    allocation_id: Option<String>,
+    allocation: Allocation,
+    exception: Option<EsException>,
+}
+
+impl Store {
+    /// StoreStatus.compareTo: those read without failure first, then those
+    /// with an allocation id, by allocation status, then by allocation id
+    fn compare(a: &Store, b: &Store) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (a.exception.is_some(), b.exception.is_some()) {
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            _ => {}
+        }
+        let by_status = (a.allocation as u8).cmp(&(b.allocation as u8));
+        match (&a.allocation_id, &b.allocation_id) {
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => by_status,
+            // String.compareTo: UTF-16 code units, ASCII here
+            (Some(x), Some(y)) => by_status.then_with(|| x.cmp(y)),
+        }
+    }
+
+    /// StoreStatus.toXContent
+    fn xcontent(&self) -> String {
+        let mut out = format!("{{{}", self.node);
+        if let Some(id) = &self.allocation_id {
+            out.push_str(&format!(r#","allocation_id":{}"#, string(id)));
+        }
+        let allocation = match self.allocation {
+            Allocation::Primary => "primary",
+            Allocation::Replica => "replica",
+            Allocation::Unused => "unused",
+        };
+        out.push_str(&format!(r#","allocation":"{allocation}""#));
+        if let Some(e) = &self.exception {
+            out.push_str(&format!(r#","store_exception":{{{}}}"#, crate::rest::exception_fields(e, false)));
+        }
+        out.push('}');
+        out
+    }
 }
 
 /// IndicesShardStoresRequest.shardStatuses: `all` stops the list with
@@ -72,11 +132,22 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
     project.check_blocks(BlockLevel::MetadataRead, &names)?;
-    let store = node.local.to_xcontent();
+    // the data nodes asked: this one, then the data nodes that joined it
+    let followers: Vec<_> = crate::node_fanout::followers(node)
+        .into_iter()
+        .filter(|(n, _)| n.roles.iter().any(|r| crate::cat_allocation::is_data_role(r)))
+        .collect();
     let mut indices = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
     // the response's maps are Map.copyOf, of no fixed order: names and
     // shard ids in order here
     for routing in crate::cluster_state::routing_entries(node, &project, Some(&names))? {
+        let uuid = project.indices.get(&routing.name).map(|m| m.uuid.clone()).unwrap_or_default();
+        // IndexMetadata.INDEX_DATA_PATH_SETTING
+        let custom_data_path = match project.indices.get(&routing.name).and_then(|m| m.settings.get("index.data_path")) {
+            Some(es_codec::index_metadata::SettingValue::Str(v)) => v.clone(),
+            _ => String::new(),
+        };
         let mut shards = Vec::new();
         for (shard, allocation_id) in routing.primaries.iter().enumerate() {
             if !routing.primary_started(shard) {
@@ -85,30 +156,108 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
                     routing.name
                 )));
             }
-            // the stores of copies on other nodes come from those nodes
-            if routing.copies[shard].iter().any(|c| c.assigned().is_some()) {
-                return Err(EsException::not_supported(format!(
-                    "the shard stores of [{}][{shard}], which has copies on other nodes, are not supported yet",
-                    routing.name
-                )));
-            }
-            // ClusterShardHealth: the primary started here, its replicas
-            // unassigned
-            let health = if routing.copies[shard].is_empty() { Health::Green } else { Health::Yellow };
+            // ClusterShardHealth: the primary started here; green when
+            // every replica copy is started too
+            let all_started = routing.copies[shard].iter().all(|c| c.assigned().is_some_and(|a| a.started));
+            let health = if all_started { Health::Green } else { Health::Yellow };
             if !wanted.contains(&health) {
                 continue;
             }
             // StoreStatus: this node's copy, the primary
-            shards.push(format!(
-                r#""{shard}":{{"stores":[{{{store},"allocation_id":{},"allocation":"primary"}}]}}"#,
-                string(allocation_id)
-            ));
+            let mut stores: Vec<Store> = vec![Store {
+                node: node.local.to_xcontent(),
+                allocation_id: Some(allocation_id.clone()),
+                allocation: Allocation::Primary,
+                exception: None,
+            }];
+            // TransportNodesListGatewayStartedShards on the joined data
+            // nodes: the copies they hold on disk
+            if !followers.is_empty() {
+                let request = es_transport::started_shards::NodeRequest {
+                    shard_id: es_transport::get::ShardId { index: routing.name.clone(), index_uuid: uuid.clone(), shard: shard as i32 },
+                    custom_data_path: custom_data_path.clone(),
+                };
+                let mut out = es_codec::stream::StreamOut::new();
+                request.write(&mut out);
+                let body = out.into_bytes();
+                let replies = crate::node_fanout::send_to_nodes(
+                    &followers,
+                    es_transport::started_shards::NODE_ACTION_NAME,
+                    &body,
+                    crate::node_fanout::timeout_of(None),
+                );
+                for ((n, _), reply) in followers.iter().zip(replies) {
+                    let answer = reply.and_then(|bytes| {
+                        es_transport::started_shards::NodeGatewayStartedShards::read(&bytes)
+                            .map_err(|e| crate::node_fanout::unreadable(&n.id, "started shards", e))
+                    });
+                    match answer {
+                        // shardExistsInNode: a shard state found, or a
+                        // failure reading it
+                        Ok(a) if a.allocation_id.is_some() || a.store_exception.is_some() => {
+                            // getAllocationStatus: the node's assigned copy
+                            let allocation = if routing.copies[shard].iter().any(|c| c.assigned().is_some_and(|c| c.node_id == n.id)) {
+                                Allocation::Replica
+                            } else {
+                                Allocation::Unused
+                            };
+                            stores.push(Store {
+                                node: crate::cluster_state::discovery_node_xcontent(n),
+                                allocation_id: a.allocation_id,
+                                allocation,
+                                exception: a.store_exception.as_ref().map(crate::ccs::es_exception),
+                            });
+                        }
+                        Ok(_) => {}
+                        // Failure: the FailedNodeException's cause
+                        Err(e) => {
+                            let cause = e.caused_by.as_deref().cloned().unwrap_or(e);
+                            failures.push(format!(
+                                r#"{{"node":{},"shard":{shard},"index":{},"status":"{}","reason":{{{}}}}}"#,
+                                string(&n.id),
+                                string(&routing.name),
+                                es_index::errors::status_name(cause.status),
+                                crate::rest::exception_fields(&cause, false)
+                            ));
+                        }
+                    }
+                }
+            }
+            stores.sort_by(Store::compare);
+            let rendered: Vec<String> = stores.iter().map(Store::xcontent).collect();
+            shards.push(format!(r#""{shard}":{{"stores":[{}]}}"#, rendered.join(",")));
         }
         if !shards.is_empty() {
             indices.push(format!(r#"{}:{{"shards":{{{}}}}}"#, string(&routing.name), shards.join(",")));
         }
     }
+    if !failures.is_empty() {
+        return Ok(Response::json(
+            200,
+            format!(r#"{{"failures":[{}],"indices":{{{}}}}}"#, failures.join(","), indices.join(",")),
+        ));
+    }
     Ok(Response::json(200, format!(r#"{{"indices":{{{}}}}}"#, indices.join(","))))
+}
+
+/// TransportNodesListGatewayStartedShards.nodeOperation on this node: the
+/// shard state of this node's copy of the shard (its primary: the
+/// allocation id in the index's in-sync set), else none
+pub fn started_shards_handler(node: std::sync::Arc<Node>, local: es_transport::discovery::DiscoveryNode) -> es_transport::server::RequestHandler {
+    std::sync::Arc::new(move |body: &[u8], _version| {
+        let request = es_transport::started_shards::NodeRequest::read(body)
+            .map_err(|e| es_transport::exception::WireException::illegal_state(e.0))?;
+        let shard_id = &request.shard_id;
+        let held = node.indices_service().ok().and_then(|indices| indices.get(&shard_id.index)).filter(|svc| {
+            svc.uuid() == shard_id.index_uuid && shard_id.shard >= 0 && (shard_id.shard as u32) < svc.number_of_shards()
+        });
+        let allocation_id = held
+            .and_then(|svc| svc.primary_allocation_ids().get(shard_id.shard as usize).cloned())
+            .filter(|id| !id.is_empty());
+        let mut out = es_codec::stream::StreamOut::new();
+        es_transport::started_shards::write_answer(&mut out, &local, allocation_id.as_deref(), allocation_id.is_some(), None);
+        Ok(out.into_bytes())
+    })
 }
 
 #[cfg(test)]

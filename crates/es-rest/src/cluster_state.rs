@@ -253,7 +253,7 @@ pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
 }
 
 /// DiscoveryNode.toXContent of a node that joined this one
-fn discovery_node_xcontent(n: &es_transport::discovery::DiscoveryNode) -> String {
+pub(crate) fn discovery_node_xcontent(n: &es_transport::discovery::DiscoveryNode) -> String {
     let attributes: Vec<String> = n.attributes.iter().map(|(k, v)| format!("{}:{}", string(k), string(v))).collect();
     let roles: Vec<String> = n.roles.iter().map(|r| string(r)).collect();
     format!(

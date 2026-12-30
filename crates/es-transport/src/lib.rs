@@ -49,6 +49,7 @@ pub mod search;
 pub mod search_phases;
 pub mod search_shards;
 pub mod server;
+pub mod started_shards;
 pub mod stats;
 pub mod template_metadata;
 pub mod update;
