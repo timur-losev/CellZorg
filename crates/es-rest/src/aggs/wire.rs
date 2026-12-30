@@ -2927,6 +2927,61 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
             digest: Some(sketch.digest).filter(|d| d.size() > 0).map(Box::new),
         },
         InternalBody::Hdr { format, state, .. } => ShardAgg::Hdr { format: format_of(&format)?, histogram: state.map(|s| Box::new(s.0)) },
+        InternalBody::Significant(s) => {
+            use super::significant::{Keys, ShardSig, SigKey};
+            let sig = match s.mapped {
+                None => ShardSig::of_wire(None, 0, 0, Vec::new()),
+                Some(m) => {
+                    let keys = if m.long { Keys::Long(format_of(&m.format)?) } else { Keys::Bytes(key_format_of(&m.format)?) };
+                    let buckets = m
+                        .buckets
+                        .into_iter()
+                        .map(|b| {
+                            let key = match b.key {
+                                SignificantKey::Bytes(t) => SigKey::Bytes(t),
+                                SignificantKey::Long(v) => SigKey::Long(v),
+                            };
+                            Ok((key, b.subset_df, b.superset_df, subs(b.aggs)?))
+                        })
+                        .collect::<Result<Vec<_>, EsException>>()?;
+                    ShardSig::of_wire(Some(keys), m.subset_size, m.superset_size, buckets)
+                }
+            }
+            .map_err(crate::action::dsl_exception)?;
+            ShardAgg::Significant(Box::new(sig))
+        }
+        InternalBody::RareTerms(r) => {
+            use super::rare_terms::{RareKeys, ShardRare};
+            let (keys, frequent) = match r.mapped {
+                None => (RareKeys::Unmapped, Vec::new()),
+                Some(m) => {
+                    let frequent = m.filter.hashes.iter().map(|h| *h as u64).collect();
+                    let keys = if m.long {
+                        let buckets = m
+                            .buckets
+                            .into_iter()
+                            .map(|b| match b.key {
+                                SignificantKey::Long(v) => Ok(super::Bucket { key: v, count: b.doc_count.max(0) as u64, subs: subs(b.aggs)? }),
+                                SignificantKey::Bytes(_) => Err(EsException::internal("a long rare term of bytes".to_string())),
+                            })
+                            .collect::<Result<Vec<_>, EsException>>()?;
+                        RareKeys::Long(format_of(&m.format)?, buckets)
+                    } else {
+                        let buckets = m
+                            .buckets
+                            .into_iter()
+                            .map(|b| match b.key {
+                                SignificantKey::Bytes(t) => Ok(super::Bucket { key: t, count: b.doc_count.max(0) as u64, subs: subs(b.aggs)? }),
+                                SignificantKey::Long(_) => Err(EsException::internal("a string rare term of a long".to_string())),
+                            })
+                            .collect::<Result<Vec<_>, EsException>>()?;
+                        RareKeys::Bytes(key_format_of(&m.format)?, buckets)
+                    };
+                    (keys, frequent)
+                }
+            };
+            ShardAgg::RareTerms(Box::new(ShardRare { keys, frequent, max_doc_count: r.max_doc_count }))
+        }
         // an UnmappedSampler carries no sub-aggregations
         InternalBody::Single { kind: SingleKind::UnmappedSampler, doc_count, aggs } if aggs.is_empty() => {
             ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: Vec::new() }

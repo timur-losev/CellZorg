@@ -120,7 +120,7 @@ pub(crate) mod reduced;
 pub(crate) mod wire;
 mod sampler;
 mod dedup;
-mod significant;
+pub(crate) mod significant;
 mod single_bucket;
 pub mod top_hits;
 mod matrix_stats;

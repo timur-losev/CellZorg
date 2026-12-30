@@ -39,8 +39,10 @@
 //     bucket/sampler/{SamplerAggregationBuilder,DiversifiedAggregationBuilder}.java,
 //     ../common/unit/DistanceUnit.java (fromString), ../common/geo/GeoDistance.java,
 //     and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
-//     adjacency/AdjacencyMatrixAggregationBuilder.java (built from what this
-//     node's own parser read)
+//     adjacency/AdjacencyMatrixAggregationBuilder.java,
+//     bucket/terms/{SignificantTermsAggregationBuilder,SignificantTextAggregationBuilder,
+//     RareTermsAggregationBuilder}.java (built from what this node's own
+//     parser read)
 //
 // and, under server/src/main/java/org/elasticsearch/search/aggregations/pipeline/:
 //   AbstractPipelineAggregationBuilder.java (writeTo), BucketHelpers.java
@@ -281,7 +283,7 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         "weighted_avg" => weighted_avg(body)?,
         "composite" => composite(body)?,
         "ip_range" | "ip_prefix" | "geo_bounds" | "geo_centroid" | "geohash_grid" | "geotile_grid" | "geo_distance" | "adjacency_matrix"
-        | "sampler" | "diversified_sampler" => parsed(name, ty, body)?,
+        | "sampler" | "diversified_sampler" | "significant_terms" | "significant_text" | "rare_terms" => parsed(name, ty, body)?,
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -380,7 +382,9 @@ fn bucket_order(v: &Value) -> Result<BucketOrder, EsException> {
 /// DiversifiedAggregationBuilder
 fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result<BuilderKind, EsException> {
     use crate::aggs::AggKind;
-    use es_transport::aggregations::{GeoDistanceBuilder, GeoGridBuilder, IpPrefixBuilder, DISTANCE_UNITS};
+    use es_transport::aggregations::{
+        GeoDistanceBuilder, GeoGridBuilder, IpPrefixBuilder, RareTermsBuilder, SignificantTermsBuilder, SignificantTextBuilder, DISTANCE_UNITS,
+    };
     let kind = crate::aggs::typed_kind(name, ty, body).map_err(crate::action::dsl_exception)?;
     let source = || values_source(body);
     Ok(match kind {
@@ -436,6 +440,28 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
             filters: a.filters.iter().map(|(k, q)| Ok((k.clone(), crate::ccs::query_of(q)?))).collect::<Result<Vec<_>, EsException>>()?,
             separator: a.separator,
         },
+        AggKind::SignificantTerms(s) => BuilderKind::SignificantTerms(Box::new(SignificantTermsBuilder {
+            source: source()?,
+            thresholds: sig_thresholds(&s),
+            execution_hint: s.execution_hint.clone(),
+            background_filter: s.background_filter.as_deref().map(crate::ccs::query_of).transpose()?,
+            include_exclude: include_exclude(body.get("include"), body.get("exclude"))?,
+            heuristic: heuristic(s.heuristic),
+        })),
+        AggKind::SignificantText(t) => BuilderKind::SignificantText(Box::new(SignificantTextBuilder {
+            field: body.get("field").map(text).unwrap_or_default(),
+            filter_duplicate_text: t.filter_duplicate_text,
+            thresholds: sig_thresholds(&t.sig),
+            background_filter: t.sig.background_filter.as_deref().map(crate::ccs::query_of).transpose()?,
+            include_exclude: include_exclude(body.get("include"), body.get("exclude"))?,
+            heuristic: heuristic(t.sig.heuristic),
+            source_fields: t.source_fields.clone(),
+        })),
+        AggKind::RareTerms(r) => BuilderKind::RareTerms(Box::new(RareTermsBuilder {
+            source: source()?,
+            include_exclude: include_exclude(body.get("include"), body.get("exclude"))?,
+            max_doc_count: r.max_doc_count as i32,
+        })),
         AggKind::Sampler(shard_size) => BuilderKind::Sampler(shard_size),
         AggKind::Diversified(d) => BuilderKind::Diversified {
             source: source()?,
@@ -445,6 +471,29 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
         },
         _ => return Err(not_supported(&format!("the [{ty}] aggregation"))),
     })
+}
+
+/// The bucket count thresholds of a significant terms or text builder
+fn sig_thresholds(s: &crate::aggs::significant::SigSpec) -> es_transport::aggregations::BucketCountThresholds {
+    es_transport::aggregations::BucketCountThresholds {
+        required_size: s.size,
+        shard_size: s.shard_size,
+        min_doc_count: s.min_doc_count,
+        shard_min_doc_count: s.shard_min_doc_count,
+    }
+}
+
+/// A heuristic as its SignificanceHeuristic writes itself
+fn heuristic(h: crate::aggs::significant::Heuristic) -> es_transport::aggregations::SignificanceHeuristic {
+    use crate::aggs::significant::Heuristic as H;
+    use es_transport::aggregations::SignificanceHeuristic as W;
+    match h {
+        H::Jlh => W::Jlh,
+        H::Percentage => W::Percentage,
+        H::ChiSquare { include_negatives, background_is_superset } => W::ChiSquare { include_negatives, background_is_superset },
+        H::MutualInformation { include_negatives, background_is_superset } => W::MutualInformation { include_negatives, background_is_superset },
+        H::Gnd { background_is_superset } => W::Gnd { background_is_superset },
+    }
 }
 
 /// TDigestExecutionHint.parse, as its id
@@ -979,7 +1028,7 @@ mod tests {
         assert_eq!(f.filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
-        assert!(tree_of(&serde_json::json!({"h": {"rare_terms": {"field": "p"}}})).is_err());
+        assert!(tree_of(&serde_json::json!({"h": {"matrix_stats": {"fields": ["p"]}}})).is_err());
     }
 
     #[test]
@@ -1043,6 +1092,22 @@ mod tests {
         assert!(g.top_left.0.is_nan());
         let BuilderKind::Diversified { shard_size, max_docs_per_value, .. } = &tree.aggs[3].kind else { panic!("diversified_sampler") };
         assert_eq!((*shard_size, *max_docs_per_value), (100, 1));
+    }
+
+    #[test]
+    fn significant_and_rare_terms_take_their_builders_defaults() {
+        use es_transport::aggregations::SignificanceHeuristic;
+        let tree = tree_of(&serde_json::json!({
+            "s": {"significant_terms": {"field": "k", "gnd": {"background_is_superset": false}, "exclude": ["b", "a"]}},
+            "r": {"rare_terms": {"field": "k"}}
+        }))
+        .unwrap();
+        let BuilderKind::SignificantTerms(s) = &tree.aggs[0].kind else { panic!("significant_terms") };
+        assert_eq!((s.thresholds.required_size, s.thresholds.shard_size, s.thresholds.min_doc_count, s.thresholds.shard_min_doc_count), (10, -1, 3, 0));
+        assert_eq!(s.heuristic, SignificanceHeuristic::Gnd { background_is_superset: false });
+        assert!(s.include_exclude.is_some() && s.background_filter.is_none());
+        let BuilderKind::RareTerms(r) = &tree.aggs[1].kind else { panic!("rare_terms") };
+        assert_eq!((r.max_doc_count, r.include_exclude.is_none()), (1, true));
     }
 
     #[test]

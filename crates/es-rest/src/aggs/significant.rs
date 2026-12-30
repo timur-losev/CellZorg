@@ -917,6 +917,28 @@ pub struct ShardSig {
 }
 
 impl ShardSig {
+    /// A shard result another node sent: its keys' kind and format (none
+    /// for UnmappedSignificantTerms), sizes and buckets (key, subset and
+    /// superset frequencies, sub-aggregations), each key's text made as
+    /// the shard makes it
+    pub(super) fn of_wire(
+        keys: Option<Keys>,
+        subset_size: i64,
+        superset_size: i64,
+        buckets: Vec<(SigKey, i64, i64, Vec<ShardAgg>)>,
+    ) -> Result<ShardSig, DslError> {
+        let mut out = Vec::with_capacity(buckets.len());
+        for (key, subset_df, superset_df, subs) in buckets {
+            let key_text = match (&key, keys) {
+                (SigKey::Bytes(t), Some(Keys::Bytes(f))) => f.format(t)?,
+                (SigKey::Long(v), Some(Keys::Long(f))) => long_text(f, *v)?,
+                _ => return Err(super::internal("a significant term of another kind than its result's".to_string().into())),
+            };
+            out.push(SigBucket { key, key_text, subset_df, superset_df, subs });
+        }
+        Ok(ShardSig { keys, subset_size, superset_size, buckets: out })
+    }
+
     /// Each bucket's sub-aggregation results.
     pub(super) fn sub_lists_mut(&mut self) -> Vec<&mut Vec<ShardAgg>> {
         self.buckets.iter_mut().map(|b| &mut b.subs).collect()
