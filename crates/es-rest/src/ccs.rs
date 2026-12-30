@@ -323,6 +323,7 @@ fn clauses(v: &Value) -> Result<Vec<Query>, EsException> {
 /// The query builder a query's JSON parses into (fromXContent of the
 /// builders the transport protocol port carries).
 pub(crate) fn query_of(v: &Value) -> Result<Query, EsException> {
+    let whole = v;
     let Value::Object(outer) = v else { return Err(parse_failure("query", v)) };
     let Some((name, body)) = outer.iter().next() else { return Err(EsException::parsing(1, 1, "query malformed, empty clause found")) };
     let mut q = Query { boost: 1.0, name: None, kind: QueryKind::MatchAll };
@@ -392,7 +393,8 @@ pub(crate) fn query_of(v: &Value) -> Result<Query, EsException> {
                                     _ => return Err(parse_failure(k, v)),
                                 }
                             }
-                            "fuzziness" => return Err(not_supported("the fuzziness of a match query")),
+                            // (es-transport's match carries no Fuzziness)
+                            "fuzziness" => return foreign_query(whole),
                             _ if common(k, v, &mut q)? => {}
                             _ => return Err(unknown_key(name, k)),
                         }
@@ -429,7 +431,7 @@ pub(crate) fn query_of(v: &Value) -> Result<Query, EsException> {
             for (k, v) in obj.iter().filter(|(k, _)| *k != field) {
                 common(k, v, &mut q)?;
             }
-            let Value::Array(items) = spec else { return Err(not_supported("a terms lookup")) };
+            let Value::Array(items) = spec else { return foreign_query(whole) };
             let values = items.iter().map(|v| object_value(v, true)).collect::<Result<_, _>>()?;
             QueryKind::Terms { field: field.clone(), values }
         }
@@ -532,9 +534,38 @@ pub(crate) fn query_of(v: &Value) -> Result<Query, EsException> {
             }
             QueryKind::Ids { ids }
         }
-        other => return Err(not_supported(&format!("the [{other}] query"))),
+        _ => return foreign_query(whole),
     };
     Ok(q)
+}
+
+/// A query builder es-transport does not model, as query_wire builds and
+/// writes it (writeNamedWriteable): what fromXContent makes of the JSON
+/// the query parser accepted, after the coordinator's rewrite
+/// (Rewriteable.rewriteAndFetch) fetched its terms lookups, so the nodes
+/// get the terms. An indexed shape, which that rewrite fetches as well,
+/// and a builder outside query_wire's set are refused.
+fn foreign_query(v: &Value) -> Result<Query, EsException> {
+    let named = v.as_object().and_then(|o| o.keys().next()).cloned().unwrap_or_default();
+    let builder = crate::query_wire::from_json(v)
+        .map_err(|u| not_supported(&format!("the [{}] query", if u.0.is_empty() { named.as_str() } else { u.0.as_str() })))?;
+    let builder = builder
+        .fetch(&mut |f: &crate::query_wire::Fetch| -> Result<crate::query_wire::Kind, EsException> {
+            let crate::query_wire::Fetch::TermsLookup { lookup, .. } = f else {
+                return Err(not_supported("a query on an indexed shape"));
+            };
+            let lookup = lookup.as_object().ok_or_else(|| parse_failure("terms", lookup))?;
+            let lookup = crate::terms_lookup::TermsLookup::parse(lookup).map_err(crate::action::dsl_exception)?;
+            // TermsQueryBuilder.fetch: every value, index.max_terms_count
+            // checked where the query runs
+            let values = crate::node_client::installed_client().terms_lookup(&lookup, usize::MAX)?;
+            Ok(f.fetched(Some(&values), None).expect("a terms lookup takes values"))
+        })?;
+    Ok(Query {
+        boost: builder.boost,
+        name: builder.name.clone(),
+        kind: QueryKind::Foreign(Box::new(search::ForeignQuery { name: builder.writeable_name().to_string(), bytes: builder.bytes(), json: builder.to_json() })),
+    })
 }
 
 /// TimeValue.parseTimeValue as the wire carries it: the duration and its
@@ -1788,7 +1819,37 @@ mod tests {
         let q = query_of(&serde_json::json!({"range": {"d": {"gt": "2020", "lte": 7}}})).unwrap();
         let QueryKind::Range(r) = &q.kind else { panic!() };
         assert_eq!((r.from.clone(), r.include_lower, r.to.clone(), r.include_upper), (Generic::BytesRef(b"2020".to_vec()), false, Generic::Int(7), true));
-        assert!(query_of(&serde_json::json!({"fuzzy": {"f": "x"}})).is_err());
+    }
+
+    fn written(q: &Query) -> Vec<u8> {
+        let mut out = StreamOut::new();
+        q.write(&mut out);
+        out.into_bytes()
+    }
+
+    #[test]
+    fn queries_es_transport_does_not_model_go_as_query_wire_writes_them() {
+        let v = serde_json::json!({"script": {"script": "doc['n'].value > 3", "boost": 2, "_name": "s"}});
+        let q = query_of(&v).unwrap();
+        let QueryKind::Foreign(f) = &q.kind else { panic!("{q:?}") };
+        let builder = crate::query_wire::from_json(&v).unwrap();
+        assert_eq!((f.name.as_str(), q.boost, q.name.as_deref()), ("script", 2.0, Some("s")));
+        assert_eq!((written(&q), f.json.clone()), (builder.bytes(), builder.to_json()));
+        // inside a bool, and a match with fuzziness, which es-transport's
+        // match does not carry
+        let q = query_of(&serde_json::json!({"bool": {"filter": [{"prefix": {"k": "a"}}]}})).unwrap();
+        let QueryKind::Bool(b) = &q.kind else { panic!("{q:?}") };
+        assert!(matches!(&b.filter[0].kind, QueryKind::Foreign(f) if f.name == "prefix"));
+        let v = serde_json::json!({"match": {"t": {"query": "rad", "fuzziness": 1}}});
+        let q = query_of(&v).unwrap();
+        assert_eq!(written(&q), crate::query_wire::from_json(&v).unwrap().bytes());
+        let q = query_of(&serde_json::json!({"fuzzy": {"f": "x"}})).unwrap();
+        assert!(matches!(&q.kind, QueryKind::Foreign(f) if f.name == "fuzzy"));
+        // a terms lookup is fetched first, which needs a node
+        let e = query_of(&serde_json::json!({"terms": {"n": {"index": "i", "id": "1", "path": "n"}}})).unwrap_err();
+        assert!(e.reason.contains("lookup where no node runs the query"), "{}", e.reason);
+        let e = query_of(&serde_json::json!({"no_such_query": {}})).unwrap_err();
+        assert!(e.reason.contains("[no_such_query] query"), "{}", e.reason);
     }
 
     fn hit(index: &str, shard: i32, alias: &str, score: f32, id: &str) -> search::SearchHit {
