@@ -26,6 +26,9 @@ use crate::action::Node;
 
 /// The nodes that joined this one, with their connections (none when
 /// no node did).
+/// A node that joined this one, and the connection to it
+pub(crate) type Follower = (DiscoveryNode, Arc<Connection>);
+
 pub(crate) fn followers(node: &Node) -> Vec<(DiscoveryNode, Arc<Connection>)> {
     node.coordinator.get().map(|c| c.followers()).unwrap_or_default()
 }
@@ -72,15 +75,20 @@ fn failed(node_id: &str, cause: EsException) -> EsException {
 
 /// A node level request's failure as TransportNodesAction reports it
 pub(crate) fn failed_node(node_id: &str, error: RequestError) -> EsException {
-    let cause = match error {
+    failed(node_id, request_cause(error))
+}
+
+/// A request's failure as the exception that caused it: the remote one
+/// (unwrapped from its RemoteTransportException), or the transport's
+pub(crate) fn request_cause(error: RequestError) -> EsException {
+    match error {
         RequestError::Remote(r) => match r.full {
             Some(full) => crate::ccs::es_exception(&full),
             None => EsException::java("exception", r.describe()),
         },
         RequestError::Transport(m) => EsException::new("node_disconnected_exception", m, 500),
         RequestError::Timeout(m) => EsException::new("receive_timeout_transport_exception", m, 500),
-    };
-    failed(node_id, cause)
+    }
 }
 
 /// RestActions.buildNodesHeader: the counts, then the failures if any

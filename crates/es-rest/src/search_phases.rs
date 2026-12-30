@@ -129,7 +129,7 @@ fn reap(map: &mut HashMap<(String, i64), PhaseContext>) {
     map.retain(|_, c| (c.last_access.elapsed().as_millis() as i64) < c.keep_alive_ms);
 }
 
-fn free(id: &ContextId) -> bool {
+pub(crate) fn free(id: &ContextId) -> bool {
     let key = (id.session_id.clone(), id.id);
     let freed = contexts().lock().unwrap().remove(&key).is_some();
     dfs_contexts().lock().unwrap().remove(&key).is_some() || freed
@@ -616,7 +616,7 @@ fn shard_search_of(r: &ShardSearchRequest) -> es_transport::search::SearchReques
 /// context; otherwise the context is kept for the fetch when the shard
 /// has hits. After a DFS phase (`dfs`: its context and the summed
 /// statistics) the query scores with those statistics, in that context.
-fn shard_query(
+pub(crate) fn shard_query(
     node: &Node,
     r: &ShardSearchRequest,
     version: TransportVersion,
@@ -920,7 +920,7 @@ pub fn fetch_handler() -> RequestHandler {
 
 /// SearchService.executeFetchPhase: the context's documents the request
 /// names, in its order; the context is freed after the fetch
-fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+pub(crate) fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
     let context = contexts().lock().unwrap().remove(&(r.context_id.session_id.clone(), r.context_id.id));
     let Some(context) = context else {
         return Err(context_missing(&r.context_id));

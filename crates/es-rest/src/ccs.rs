@@ -575,7 +575,7 @@ fn checked_size(size: i32) -> Result<i32, EsException> {
 
 /// RestSearchAction.parseSearchRequest's source: the body's
 /// SearchSourceBuilder, the URL parameters set on it.
-fn source_of(req: &RestRequest, params: &SearchParams) -> Result<SearchSource, EsException> {
+pub(crate) fn source_of(req: &RestRequest, params: &SearchParams) -> Result<SearchSource, EsException> {
     let mut s = SearchSource::default();
     let body: Value = if params.body.is_empty() {
         Value::Object(serde_json::Map::new())
@@ -1231,7 +1231,7 @@ pub(crate) fn sized_map_order(keys: &[&str]) -> Vec<usize> {
 }
 
 /// SearchHit.toInnerXContent
-fn hit_json(h: &search::SearchHit, params: &SearchParams, seq_no_asked: bool, out: &mut String) -> Result<(), EsException> {
+pub(crate) fn hit_json(h: &search::SearchHit, params: &SearchParams, seq_no_asked: bool, out: &mut String) -> Result<(), EsException> {
     out.push('{');
     let mut first = true;
     let mut field = |out: &mut String, name: &str| {

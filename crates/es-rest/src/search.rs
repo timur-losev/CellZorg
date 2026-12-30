@@ -362,11 +362,11 @@ type Kinds = dsl::FieldMap;
 /// 504, else the last one of 500 or more, else the first failure's.
 /// ExceptionsHelper.groupBy: the failures of one index with the same
 /// cause, the first of each kept
-fn group_shard_failures(failures: Vec<(u32, String, EsException)>) -> Vec<(u32, String, EsException)> {
-    let mut grouped: Vec<(u32, String, EsException)> = Vec::new();
+fn group_shard_failures(failures: Vec<ShardFailureOn>) -> Vec<ShardFailureOn> {
+    let mut grouped: Vec<ShardFailureOn> = Vec::new();
     for f in failures {
-        let same = |g: &(u32, String, EsException)| {
-            g.1 == f.1 && g.2.error_type == f.2.error_type && g.2.reason == f.2.reason && g.2.null_reason == f.2.null_reason
+        let same = |g: &ShardFailureOn| {
+            g.1 == f.1 && g.3.error_type == f.3.error_type && g.3.reason == f.3.reason && g.3.null_reason == f.3.null_reason
         };
         if !grouped.iter().any(same) {
             grouped.push(f);
@@ -375,11 +375,20 @@ fn group_shard_failures(failures: Vec<(u32, String, EsException)>) -> Vec<(u32, 
     grouped
 }
 
+/// A shard's failure: the shard, its index, the node it failed on and the
+/// cause
+pub(crate) type ShardFailureOn = (u32, String, String, EsException);
+
+/// The failures of shards searched on this node
+fn on_node(node: &str, failures: Vec<(u32, String, EsException)>) -> Vec<ShardFailureOn> {
+    failures.into_iter().map(|(shard, index, e)| (shard, index, node.to_string(), e)).collect()
+}
+
 /// ShardSearchFailure.toXContent of each failure
-fn shard_failure_objects(node: &str, failures: &[(u32, String, EsException)]) -> Vec<String> {
+fn shard_failure_objects(failures: &[ShardFailureOn]) -> Vec<String> {
     failures
         .iter()
-        .map(|(shard, index, e)| {
+        .map(|(shard, index, node, e)| {
             // a shard without an active copy fails without a target node
             let node = if e.error_type == "no_shard_available_action_exception" { "null".to_string() } else { string(node) };
             format!(
@@ -394,7 +403,11 @@ fn shard_failure_objects(node: &str, failures: &[(u32, String, EsException)]) ->
 /// A response's `_shards.failures`: the shard failures grouped
 /// (group_shard_failures defaults to true)
 fn shard_failures_json(node: &str, failures: Vec<(u32, String, EsException)>) -> String {
-    shard_failure_objects(node, &group_shard_failures(failures)).join(",")
+    shard_failures_on_json(on_node(node, failures))
+}
+
+pub(crate) fn shard_failures_on_json(failures: Vec<ShardFailureOn>) -> String {
+    shard_failure_objects(&group_shard_failures(failures)).join(",")
 }
 
 fn all_shards_failed(phase: &str, node: &str, failures: Vec<(u32, String, EsException)>) -> EsException {
@@ -405,7 +418,11 @@ fn all_shards_failed(phase: &str, node: &str, failures: Vec<(u32, String, EsExce
 /// onPhaseFailure(phase, "Partial shards failure", null), so no cause
 /// renders (the guessed one stays out of its XContent)
 fn partial_shards_failure(phase: &str, node: &str, failures: Vec<(u32, String, EsException)>) -> EsException {
-    let mut out = phase_failure(phase, "Partial shards failure", node, failures);
+    partial_shards_failure_on(phase, on_node(node, failures))
+}
+
+pub(crate) fn partial_shards_failure_on(phase: &str, failures: Vec<ShardFailureOn>) -> EsException {
+    let mut out = phase_failure_on(phase, "Partial shards failure", failures);
     out.caused_by = None;
     out
 }
@@ -413,8 +430,12 @@ fn partial_shards_failure(phase: &str, node: &str, failures: Vec<(u32, String, E
 /// AbstractSearchAsyncAction.onPhaseFailure: a SearchPhaseExecutionException
 /// of the phase with the shard failures (grouped), its status theirs
 fn phase_failure(phase: &str, reason: &str, node: &str, failures: Vec<(u32, String, EsException)>) -> EsException {
+    phase_failure_on(phase, reason, on_node(node, failures))
+}
+
+pub(crate) fn phase_failure_on(phase: &str, reason: &str, failures: Vec<ShardFailureOn>) -> EsException {
     let mut status = None;
-    for (_, _, e) in &failures {
+    for (_, _, _, e) in &failures {
         if (502..=504).contains(&e.status) {
             status = Some(e.status);
             break;
@@ -422,16 +443,16 @@ fn phase_failure(phase: &str, reason: &str, node: &str, failures: Vec<(u32, Stri
             status = Some(e.status);
         }
     }
-    let status = status.unwrap_or_else(|| failures.first().map_or(503, |(_, _, e)| e.status));
+    let status = status.unwrap_or_else(|| failures.first().map_or(503, |(_, _, _, e)| e.status));
     let grouped = group_shard_failures(failures);
-    let shards = shard_failure_objects(node, &grouped);
+    let shards = shard_failure_objects(&grouped);
     let mut out = EsException::new("search_phase_execution_exception", reason, status);
     // AbstractSearchAsyncAction: the phase fails with the first failure's
     // root cause (guessRootCauses), which renders as the cause unless it
     // is that failure itself, as failed_shards renders it already; a
     // plain Java exception's is an ElasticsearchException named after it
     // and caused by it
-    if let Some((_, _, first)) = grouped.first() {
+    if let Some((_, _, _, first)) = grouped.first() {
         let root = first.root_cause();
         if !first.is_elasticsearch {
             let mut wrapper = EsException::new(&first.error_type, first.reason.clone(), first.status);
@@ -443,7 +464,7 @@ fn phase_failure(phase: &str, reason: &str, node: &str, failures: Vec<(u32, Stri
         }
     }
     out.own_xcontent = Some(format!(r#""phase":{},"grouped":true,"failed_shards":[{}]"#, string(phase), shards.join(",")));
-    out.root_causes = grouped.into_iter().map(|(_, _, e)| e).collect();
+    out.root_causes = grouped.into_iter().map(|(_, _, _, e)| e).collect();
     out
 }
 
@@ -1995,6 +2016,24 @@ impl ShardRequest {
     }
 }
 
+/// The nodes that joined this one a search's preference picks copies on
+enum Elsewhere {
+    None,
+    /// `_only_nodes:` selecting no copy on this node
+    Only(Vec<crate::node_fanout::Follower>),
+    /// `_prefer_nodes:` not naming this node
+    Prefer(Vec<crate::node_fanout::Follower>),
+}
+
+impl Elsewhere {
+    fn nodes(&self) -> &[crate::node_fanout::Follower] {
+        match self {
+            Elsewhere::None => &[],
+            Elsewhere::Only(n) | Elsewhere::Prefer(n) => n,
+        }
+    }
+}
+
 /// One shard's query phase result.
 struct ShardResult {
     total: usize,
@@ -2515,37 +2554,32 @@ impl Node {
                 // OperationRouting.searchShards: the routed shards, each
                 // through preferenceActiveShardIterator (a `_shards:`
                 // preference drops the others; the copy chosen is this
-                // node's)
+                // node's, unless the preference picks one on a node that
+                // joined: see below)
                 let selects = |ids: &[String]| crate::nodes_info::resolve_nodes(&self.local, ids);
-                // `_only_nodes:` naming joined nodes alone: the copies they
-                // hold are searched by a coordinator this node is not
-                let only_elsewhere = match preference.as_deref().and_then(|p| p.rsplit('|').next()).and_then(|p| p.strip_prefix("_only_nodes:")) {
-                    Some(given) => {
-                        let attributes: Vec<String> = given.split(',').map(str::to_string).collect();
-                        let followers: Vec<es_transport::discovery::DiscoveryNode> =
-                            crate::node_fanout::followers(self).into_iter().map(|(n, _)| n).collect();
-                        let (local, others) = crate::nodes_info::resolve_cluster_nodes(&self.local, &followers, &attributes)?;
-                        if local {
-                            Vec::new()
-                        } else {
-                            followers.into_iter().zip(others).filter(|(_, s)| *s).map(|(n, _)| n).collect()
-                        }
-                    }
-                    None => Vec::new(),
-                };
+                let elsewhere = self.preferred_elsewhere(preference.as_deref())?;
+                let mut chosen: Vec<((u32, usize), crate::node_fanout::Follower)> = Vec::new();
                 for (t, target) in targets.iter().enumerate() {
                     for s in target.shards()? {
                         let kept = crate::search_shards::preferred(preference.as_deref(), &target.name, s, &selects);
-                        // the shard kept but no copy here: one on a joined
-                        // node the preference names is not searched yet
-                        if let (Err(_), Resolved::Managed(svc)) = (&kept, &target.source) {
+                        // a copy on a joined node the preference picks over
+                        // this node's: `_only_nodes:` selecting no copy here,
+                        // `_prefer_nodes:` not naming this node (the active
+                        // copies first, then the initializing ones)
+                        let picks = match (&elsewhere, &kept) {
+                            (Elsewhere::Only(_), Err(_)) => true,
+                            (Elsewhere::Prefer(_), Ok(true)) => true,
+                            _ => false,
+                        };
+                        if let (true, Resolved::Managed(svc)) = (picks, &target.source) {
                             let copies = svc.replica_copies();
-                            let held = copies.get(s as usize).into_iter().flatten().filter_map(es_index::indices::ReplicaCopy::assigned);
-                            if let Some(holder) = held.filter_map(|a| only_elsewhere.iter().find(|n| n.id == a.node_id)).next() {
-                                return Err(EsException::not_supported(format!(
-                                    "searching the copy of [{}][{s}] on node [{}] is not supported yet",
-                                    target.name, holder.name
-                                )));
+                            let mut held: Vec<&es_index::indices::AssignedReplica> =
+                                copies.get(s as usize).into_iter().flatten().filter_map(es_index::indices::ReplicaCopy::assigned).collect();
+                            held.sort_by_key(|a| !a.started);
+                            if let Some(holder) = held.iter().find_map(|a| elsewhere.nodes().iter().find(|(n, _)| n.id == a.node_id)) {
+                                chosen.push(((s, t), holder.clone()));
+                                shards.push((s, t));
+                                continue;
                             }
                         }
                         if kept? {
@@ -2554,6 +2588,9 @@ impl Node {
                     }
                 }
                 shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
+                if !chosen.is_empty() {
+                    return self.coordinate_on_copies(req, is_search, &outer_params, &targets, &shards, chosen, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
+                }
                 slots.extend(0..shards.len());
             }
         }
@@ -4191,6 +4228,78 @@ impl Node {
     /// TransportSearchAction.resolveIndexBoosts: each indices_boost entry's
     /// expression resolved to concrete indices with the request's indices
     /// options; an index keeps the boost of the first entry reaching it.
+    /// The nodes that joined this one a `_only_nodes:` or `_prefer_nodes:`
+    /// preference (its last part) picks over this node: `_only_nodes:`
+    /// those its selectors resolve to when they leave this node out,
+    /// `_prefer_nodes:` those it names by id when it does not name this
+    /// node
+    fn preferred_elsewhere(&self, preference: Option<&str>) -> Result<Elsewhere, EsException> {
+        let Some(last) = preference.and_then(|p| p.rsplit('|').next()) else { return Ok(Elsewhere::None) };
+        if let Some(given) = last.strip_prefix("_only_nodes:") {
+            let followers = crate::node_fanout::followers(self);
+            let nodes: Vec<es_transport::discovery::DiscoveryNode> = followers.iter().map(|(n, _)| n.clone()).collect();
+            let attributes: Vec<String> = given.split(',').map(str::to_string).collect();
+            let (local, others) = crate::nodes_info::resolve_cluster_nodes(&self.local, &nodes, &attributes)?;
+            if local {
+                return Ok(Elsewhere::None);
+            }
+            return Ok(Elsewhere::Only(followers.into_iter().zip(others).filter(|(_, s)| *s).map(|(f, _)| f).collect()));
+        }
+        if let Some(given) = last.strip_prefix("_prefer_nodes:") {
+            let ids: Vec<&str> = given.split(',').collect();
+            if ids.contains(&self.local.id.as_str()) {
+                return Ok(Elsewhere::None);
+            }
+            return Ok(Elsewhere::Prefer(crate::node_fanout::followers(self).into_iter().filter(|(n, _)| ids.contains(&n.id.as_str())).collect()));
+        }
+        Ok(Elsewhere::None)
+    }
+
+    /// A search with a shard whose chosen copy is on a node that joined
+    /// this one: coordinated over the shards' copies (search_coordinator.rs)
+    #[allow(clippy::too_many_arguments)]
+    fn coordinate_on_copies(
+        &self,
+        req: &RestRequest,
+        is_search: bool,
+        params: &SearchParams,
+        targets: &[Target<'_>],
+        shards: &[(u32, usize)],
+        chosen: Vec<((u32, usize), crate::node_fanout::Follower)>,
+        original_indices: Vec<String>,
+        allow_partial: Option<bool>,
+        started: Instant,
+        contexts: bool,
+    ) -> Result<Response, EsException> {
+        let ((s, t), (holder, _)) = &chosen[0];
+        let refused = |what: &str| {
+            EsException::not_supported(format!(
+                "searching the copy of [{}][{s}] on node [{}] {what} is not supported yet",
+                targets[*t].name, holder.name
+            ))
+        };
+        if !is_search {
+            return Err(refused("to count"));
+        }
+        if contexts {
+            return Err(refused("with a scroll, a point in time or a DFS phase"));
+        }
+        if targets.iter().any(|t| t.filtering.is_some()) {
+            return Err(refused("through a filtering alias"));
+        }
+        let list = shards
+            .iter()
+            .map(|&(s, t)| crate::search_coordinator::CoordinatedShard {
+                index: targets[t].name.clone(),
+                uuid: targets[t].uuid(),
+                shard: s,
+                index_shards: targets[t].number_of_shards(),
+                on: chosen.iter().find(|(k, _)| *k == (s, t)).map(|(_, f)| f.clone()),
+            })
+            .collect();
+        crate::search_coordinator::search(self, req, params, original_indices, list, allow_partial.unwrap_or(true), started)
+    }
+
     fn resolve_index_boosts(
         &self,
         body: &[u8],

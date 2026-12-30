@@ -223,6 +223,7 @@ pub mod rethrottle;
 mod terms_lookup;
 mod prevalidate_node_removal;
 pub(crate) mod random_sampling_query;
+mod search_coordinator;
 mod search_phases;
 mod shard_bulk;
 mod shard_get;
