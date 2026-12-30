@@ -2517,9 +2517,38 @@ impl Node {
                 // preference drops the others; the copy chosen is this
                 // node's)
                 let selects = |ids: &[String]| crate::nodes_info::resolve_nodes(&self.local, ids);
+                // `_only_nodes:` naming joined nodes alone: the copies they
+                // hold are searched by a coordinator this node is not
+                let only_elsewhere = match preference.as_deref().and_then(|p| p.rsplit('|').next()).and_then(|p| p.strip_prefix("_only_nodes:")) {
+                    Some(given) => {
+                        let attributes: Vec<String> = given.split(',').map(str::to_string).collect();
+                        let followers: Vec<es_transport::discovery::DiscoveryNode> =
+                            crate::node_fanout::followers(self).into_iter().map(|(n, _)| n).collect();
+                        let (local, others) = crate::nodes_info::resolve_cluster_nodes(&self.local, &followers, &attributes)?;
+                        if local {
+                            Vec::new()
+                        } else {
+                            followers.into_iter().zip(others).filter(|(_, s)| *s).map(|(n, _)| n).collect()
+                        }
+                    }
+                    None => Vec::new(),
+                };
                 for (t, target) in targets.iter().enumerate() {
                     for s in target.shards()? {
-                        if crate::search_shards::preferred(preference.as_deref(), &target.name, s, &selects)? {
+                        let kept = crate::search_shards::preferred(preference.as_deref(), &target.name, s, &selects);
+                        // the shard kept but no copy here: one on a joined
+                        // node the preference names is not searched yet
+                        if let (Err(_), Resolved::Managed(svc)) = (&kept, &target.source) {
+                            let copies = svc.replica_copies();
+                            let held = copies.get(s as usize).into_iter().flatten().filter_map(es_index::indices::ReplicaCopy::assigned);
+                            if let Some(holder) = held.filter_map(|a| only_elsewhere.iter().find(|n| n.id == a.node_id)).next() {
+                                return Err(EsException::not_supported(format!(
+                                    "searching the copy of [{}][{s}] on node [{}] is not supported yet",
+                                    target.name, holder.name
+                                )));
+                            }
+                        }
+                        if kept? {
                             shards.push((s, t));
                         }
                     }
