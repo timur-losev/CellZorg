@@ -107,8 +107,8 @@
 // samplers, adjacency_matrix, ip_range, ip_prefix, geo_bounds,
 // geo_centroid, the geo grids, geo_distance, significant and rare terms,
 // auto_date_histogram, variable_width_histogram, matrix_stats,
-// random_sampler, time_series, children, parent and scripted_metric) it
-// also reads, as a
+// random_sampler, time_series, children, parent, scripted_metric and
+// top_hits) it also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -2276,6 +2276,36 @@ pub struct TopHitsDoc {
 }
 
 impl TopHitsDocs {
+    /// Lucene.readTopDocsAndMaxScore of a TopDocs or a TopFieldDocs (a
+    /// collapse's is not one a top_hits writes)
+    fn read(input: &mut StreamIn<'_>) -> Result<TopHitsDocs> {
+        let sorted = match input.read_byte()? {
+            0 => false,
+            1 => true,
+            other => return Err(StreamError(format!("a top_hits result's top docs of type [{other}]")).into()),
+        };
+        let total = input.read_vlong()?;
+        let lower_bound = match input.read_vint()? {
+            0 => false,
+            1 => true,
+            other => return Err(StreamError(format!("a total hits relation of ordinal [{other}]")).into()),
+        };
+        let max_score = input.read_float()?;
+        let sort_fields = if sorted { Some(crate::search_coordination::read_sort_fields(input)?) } else { None };
+        let n = input.read_vint()?;
+        let mut docs = Vec::new();
+        for _ in 0..n.max(0) {
+            let fields = if sorted {
+                let k = input.read_vint()?;
+                (0..k.max(0)).map(|_| SortFieldValue::read(input)).collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
+            docs.push(TopHitsDoc { doc: input.read_vint()?, score: input.read_float()?, fields });
+        }
+        Ok(TopHitsDocs { total, lower_bound, max_score, sort_fields, docs })
+    }
+
     fn write(&self, out: &mut StreamOut) {
         out.write_byte(u8::from(self.sort_fields.is_some()));
         out.write_vlong(self.total);
@@ -3705,6 +3735,13 @@ impl InternalAggregation {
                 InternalBody::Significant(Box::new(InternalSignificant { required_size, min_doc_count, mapped }))
             }
             "mapped_sampler" => single(SingleKind::Sampler, input)?,
+            // InternalTopHits: from, size, the top docs and the hits
+            "top_hits" => InternalBody::TopHits(Box::new(TopHitsResult {
+                from: input.read_vint()?,
+                size: input.read_vint()?,
+                top_docs: TopHitsDocs::read(input)?,
+                hits: SearchHits::read(input, version)?,
+            })),
             // InternalScriptedMetric: the reduce script, then the objects
             "scripted_metric" => {
                 let reduce = if input.read_bool()? { Some(crate::update::Script::read(input)?) } else { None };
@@ -5034,6 +5071,8 @@ mod tests {
             include_bytes!("../testdata/aggregations_scripted_metric_arrays.bin"),
             include_bytes!("../testdata/aggregations_scripted_metric_cached.bin"),
             include_bytes!("../testdata/aggregations_scripted_metric_maps.bin"),
+            include_bytes!("../testdata/aggregations_top_hits.bin"),
+            include_bytes!("../testdata/aggregations_top_hits_sorted.bin"),
         ] {
             assert_eq!(written(&read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap()), bytes);
         }
@@ -5202,7 +5241,7 @@ mod tests {
         // a result type not read here
         let mut out = StreamOut::new();
         out.write_vint(1);
-        out.write_string("top_hits");
+        out.write_string("matrix_stats_typo");
         out.write_string("th");
         out.write_generic(&Generic::Null);
         let bytes = out.into_bytes();

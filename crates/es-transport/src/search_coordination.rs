@@ -273,7 +273,7 @@ impl MergeSortField {
     }
 }
 
-fn read_sort_fields(input: &mut StreamIn<'_>) -> Result<Vec<MergeSortField>> {
+pub(crate) fn read_sort_fields(input: &mut StreamIn<'_>) -> Result<Vec<MergeSortField>> {
     let n = input.read_vint()?;
     (0..n.max(0)).map(|_| MergeSortField::read(input)).collect()
 }
