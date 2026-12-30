@@ -1673,8 +1673,10 @@ fn numeric_zero_keys(
     Ok(out)
 }
 
+/// A metric's value, or null: a value that is not finite as Jackson
+/// writes it (WRITE_NAN_AS_STRINGS)
 fn num_or_null(v: Option<f64>) -> String {
-    v.map(java_double).unwrap_or_else(|| "null".into())
+    v.map(crate::sort::json_double).unwrap_or_else(|| "null".into())
 }
 
 /// DocCountProvider: the number of documents a bucket aggregation counts
@@ -4254,21 +4256,24 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
             }
         }
         AggKind::Sum => match as_string(sum.value)? {
-            Some(s) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, java_double(sum.value)),
-            None => format!(r#"{{"value":{}}}"#, java_double(sum.value)),
+            Some(s) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, crate::sort::json_double(sum.value)),
+            None => format!(r#"{{"value":{}}}"#, crate::sort::json_double(sum.value)),
         },
         AggKind::Avg => match avg.map(as_string).transpose()?.flatten() {
             Some(s) => format!(r#"{{"value":{},"value_as_string":{s}}}"#, num_or_null(avg)),
             None => format!(r#"{{"value":{}}}"#, num_or_null(avg)),
         },
         AggKind::ValueCount => format!(r#"{{"value":{count}}}"#),
+        // InternalStats.doXContentBody: min and max printed whenever a
+        // value was counted (an infinite one too)
         AggKind::Stats => {
+            let counted = |x: f64| (count != 0).then_some(x);
             let mut s = format!(
                 r#"{{"count":{count},"min":{},"max":{},"avg":{},"sum":{}"#,
-                num_or_null(some(min)),
-                num_or_null(some(max)),
+                num_or_null(counted(min)),
+                num_or_null(counted(max)),
                 num_or_null(avg),
-                java_double(sum.value)
+                crate::sort::json_double(sum.value)
             );
             if formatted && count > 0 {
                 let text = |x: f64| as_string(x).map(|t| t.expect("a formatted value"));
@@ -4458,6 +4463,25 @@ mod tests {
         assert_eq!(format_date_millis(-62_135_596_800_000), "0001-01-01T00:00:00.000Z");
         assert_eq!(format_date_millis(-62_167_219_200_000), "0000-01-01T00:00:00.000Z");
         assert_eq!(format_date_millis(-62_198_755_200_000), "-0001-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn metrics_print_values_that_are_not_finite_as_jackson_does() {
+        let shard = ShardAgg::Metric {
+            format: Format::Raw,
+            mapped: true,
+            count: 2,
+            min: f64::INFINITY,
+            max: f64::INFINITY,
+            sum: f64::INFINITY,
+            sum_of_squares: f64::INFINITY,
+        };
+        let json = |kind: AggKind| reduce_metric(&kind, &[&shard]).unwrap().0;
+        assert_eq!(json(AggKind::Avg), r#"{"value":"Infinity"}"#);
+        assert_eq!(json(AggKind::Sum), r#"{"value":"Infinity"}"#);
+        // InternalMax: an infinite max is no value
+        assert_eq!(json(AggKind::Max), r#"{"value":null}"#);
+        assert_eq!(json(AggKind::Stats), r#"{"count":2,"min":"Infinity","max":"Infinity","avg":"Infinity","sum":"Infinity"}"#);
     }
 
     #[test]
