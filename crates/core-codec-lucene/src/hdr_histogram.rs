@@ -16,7 +16,9 @@
 // does not read are not ported, nor the decoding of encodings older than
 // V2; the V2 encodings are, for the hdr results a data node sends
 // (AbstractHistogram.encodeIntoByteBuffer, fillBufferFromCountsArray,
-// ZigZagEncoding.putLong). The integer histogram also serves the
+// ZigZagEncoding.putLong) and those a coordinator reads
+// (DoubleHistogram.decodeFromCompressedByteBuffer,
+// constructHistogramFromBuffer). The integer histogram also serves the
 // cross-cluster search telemetry (LongMetric): auto-resizing, read by its
 // maximum, mean and percentiles, sent and read in the compressed V2
 // encoding (encodeIntoCompressedByteBuffer, decodeFromCompressedByteBuffer,
@@ -697,6 +699,17 @@ impl Histogram {
         min_bar_for_highest_trackable_value: i64,
         inflate: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
     ) -> Result<Histogram, HdrError> {
+        Histogram::decode_with_ratio(buffer, min_bar_for_highest_trackable_value, inflate).map(|(h, _)| h)
+    }
+
+    /// decodeFromCompressedByteBuffer with the header's
+    /// integerToDoubleValueConversionRatio, which a DoubleHistogram's
+    /// counts histogram carries
+    fn decode_with_ratio(
+        buffer: &[u8],
+        min_bar_for_highest_trackable_value: i64,
+        inflate: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<(Histogram, f64), HdrError> {
         let int_at = |b: &[u8], at: usize| -> Result<i32, HdrError> {
             b.get(at..at + 4)
                 .map(|x| i32::from_be_bytes(x.try_into().expect("four bytes")))
@@ -731,6 +744,7 @@ impl Histogram {
         let digits = int_at(&inflated, 12)?;
         let lowest = long_at(&inflated, 16)?;
         let highest = long_at(&inflated, 24)?.max(min_bar_for_highest_trackable_value);
+        let ratio = f64::from_bits(long_at(&inflated, 32)? as u64);
         let mut h = Histogram::new(lowest, highest, digits)?;
         h.normalizing_index_offset = normalizing_index_offset;
         // getNeededV0PayloadByteBufferCapacity: the counts at 8 bytes each
@@ -758,7 +772,7 @@ impl Histogram {
             }
         }
         h.establish_internal_tracking_values(dst)?;
-        Ok(h)
+        Ok((h, ratio))
     }
 
     /// AbstractHistogram.establishInternalTackingValues(lengthToCover)
@@ -1144,6 +1158,57 @@ impl DoubleHistogram {
         Ok(b)
     }
 
+    /// DoubleHistogram.decodeFromCompressedByteBuffer: its cookie, digits
+    /// and configured ratio, then the counts histogram (its highest
+    /// trackable value at least `min_bar_for_highest_to_lowest_value_ratio`)
+    /// inflated by `inflate`; the histogram's covered range starts where
+    /// the counts histogram's conversion ratio puts it
+    pub fn decode_from_compressed_byte_buffer(
+        buffer: &[u8],
+        min_bar_for_highest_to_lowest_value_ratio: i64,
+        inflate: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    ) -> Result<DoubleHistogram, HdrError> {
+        let header = buffer.get(..16).ok_or_else(|| HdrError::IllegalArgument("buffer underflow".into()))?;
+        let cookie = i32::from_be_bytes(header[..4].try_into().expect("four bytes"));
+        if cookie != DHIST_COMPRESSED_ENCODING_COOKIE {
+            return Err(HdrError::IllegalArgument("The buffer does not contain a compressed DoubleHistogram".into()));
+        }
+        let digits = i32::from_be_bytes(header[4..8].try_into().expect("four bytes"));
+        let ratio = i64::from_be_bytes(header[8..16].try_into().expect("eight bytes"));
+        let (values, conversion) = Histogram::decode_with_ratio(&buffer[16..], min_bar_for_highest_to_lowest_value_ratio, inflate)?;
+        if ratio < 2 {
+            return Err(HdrError::IllegalArgument("highestToLowestValueRatio must be >= 2".into()));
+        }
+        if ratio as f64 * 10f64.powi(digits) >= (1i64 << 61) as f64 {
+            return Err(HdrError::IllegalArgument(
+                "highestToLowestValueRatio * (10^numberOfSignificantValueDigits) must be < (1L << 61)".into(),
+            ));
+        }
+        let integer_value_range = derive_integer_value_range(ratio, digits);
+        if values.lowest_discernible_value != 1
+            || values.highest_trackable_value != integer_value_range - 1
+            || values.number_of_significant_value_digits != digits
+        {
+            return Err(HdrError::IllegalState("integer values histogram does not match stated parameters.".into()));
+        }
+        let initial_lowest_value_in_auto_range = conversion * values.sub_bucket_half_count as f64;
+        let mut h = DoubleHistogram {
+            configured_highest_to_lowest_value_ratio: ratio,
+            current_lowest_value_in_auto_range: 0.0,
+            current_highest_value_limit_in_auto_range: 0.0,
+            integer_values_histogram: values,
+            double_to_integer_value_conversion_ratio: 0.0,
+            integer_to_double_value_conversion_ratio: 0.0,
+            auto_resize: false,
+        };
+        let internal_highest_to_lowest_value_ratio = derive_internal_highest_to_lowest_value_ratio(ratio);
+        h.set_trackable_value_range(
+            initial_lowest_value_in_auto_range,
+            initial_lowest_value_in_auto_range * internal_highest_to_lowest_value_ratio as f64,
+        );
+        Ok(h)
+    }
+
     pub fn integer_to_double_value_conversion_ratio(&self) -> f64 {
         self.integer_to_double_value_conversion_ratio
     }
@@ -1214,6 +1279,30 @@ mod tests {
         assert_eq!(sum.max_value(), h.max_value());
         assert_eq!(sum.mean().unwrap(), h.mean().unwrap());
         assert!(Histogram::decode_from_compressed_byte_buffer(&[0, 0, 0, 1, 0, 0, 0, 0], 1, |b| Ok(b.to_vec())).is_err());
+    }
+
+    #[test]
+    fn double_histograms_decode_what_they_encode() {
+        let mut h = DoubleHistogram::new(3).unwrap();
+        for v in [0.25, 1.5, 1.5, 42.0, 1e6, 7.125] {
+            h.record_value(v).unwrap();
+        }
+        let plain = |b: &[u8]| b.to_vec();
+        let bytes = h.encode_into_compressed_byte_buffer(plain).unwrap();
+        let d = DoubleHistogram::decode_from_compressed_byte_buffer(&bytes, h.highest_to_lowest_value_ratio(), |b| Ok(b.to_vec())).unwrap();
+        assert_eq!(d.total_count(), 6);
+        assert_eq!(d.integer_to_double_value_conversion_ratio(), h.integer_to_double_value_conversion_ratio());
+        for p in [10.0, 50.0, 99.0] {
+            assert_eq!(d.value_at_percentile(p).unwrap(), h.value_at_percentile(p).unwrap());
+        }
+        assert_eq!(d.percentile_at_or_below_value(42.0).unwrap(), h.percentile_at_or_below_value(42.0).unwrap());
+        assert_eq!(d.encode_into_compressed_byte_buffer(plain).unwrap(), bytes);
+        // added into a histogram of the same shape, as a reducer does
+        let mut sum = DoubleHistogram::with_shape_of(&d).unwrap();
+        sum.set_auto_resize(true);
+        sum.add(&d).unwrap();
+        assert_eq!(sum.value_at_percentile(50.0).unwrap(), h.value_at_percentile(50.0).unwrap());
+        assert!(DoubleHistogram::decode_from_compressed_byte_buffer(&bytes[4..], 2, |b| Ok(b.to_vec())).is_err());
     }
 
     #[test]
