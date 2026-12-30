@@ -84,8 +84,9 @@
 //   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo, readFrom)
 //   metrics/{AbstractInternalTDigestPercentiles,InternalTDigestPercentiles,
 //     InternalTDigestPercentileRanks,InternalMedianAbsoluteDeviation,HistogramUnionState,
-//     TDigestState}.java (writeTo, write), metrics/{AbstractInternalHDRPercentiles,
-//     InternalHDRPercentiles,InternalHDRPercentileRanks}.java (doWriteTo, encode)
+//     TDigestState}.java (writeTo, write, their readers, TDigestInitParams.readFrom),
+//     metrics/{AbstractInternalHDRPercentiles,InternalHDRPercentiles,
+//     InternalHDRPercentileRanks}.java (doWriteTo, encode, decode)
 //   metrics/{TopHitsAggregationBuilder,InternalTopHits}.java (their stream forms)
 // and server/src/main/java/org/elasticsearch/common/lucene/Lucene.java
 //   (writeTopDocs, writeTotalHits, writeFieldDoc, writeScoreDoc)
@@ -101,7 +102,8 @@
 // median_absolute_deviation and top_hits metrics, at any depth), and the aggregation
 // results this node answers with (InternalAggregation's named writeables),
 // some of which (terms, the numeric metrics, the single bucket ones,
-// filters, histograms, ranges, cardinality) it also reads, as a
+// filters, histograms, ranges, cardinality, weighted_avg, the t-digest
+// and hdr percentiles and ranks, median_absolute_deviation) it also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -2273,6 +2275,17 @@ pub enum DigestType {
 }
 
 impl DigestType {
+    /// Type.valueOf
+    fn of(name: &str) -> Result<DigestType> {
+        Ok(match name {
+            "HYBRID" => DigestType::Hybrid,
+            "AVL_TREE" => DigestType::AvlTree,
+            "MERGING" => DigestType::Merging,
+            "SORTING" => DigestType::Sorting,
+            other => return Err(StreamError(format!("No enum constant TDigestState.Type.{other}")).into()),
+        })
+    }
+
     /// Type.toString
     pub fn name(self) -> &'static str {
         match self {
@@ -2294,6 +2307,35 @@ pub struct DigestState {
 }
 
 impl DigestState {
+    /// TDigestState's constructor: an empty digest of its type
+    pub fn empty(kind: DigestType, compression: f64) -> DigestState {
+        let digest = match kind {
+            DigestType::Hybrid => TDigest::hybrid(compression),
+            DigestType::AvlTree => TDigest::avl_tree(compression),
+            DigestType::Merging => TDigest::merging(compression),
+            DigestType::Sorting => TDigest::sorting(),
+        };
+        DigestState { kind, compression, digest }
+    }
+
+    /// TDigestState.read: the compression, type and size, then each
+    /// centroid added to a digest of that type
+    fn read(input: &mut StreamIn<'_>) -> Result<DigestState> {
+        let compression = input.read_double()?;
+        let kind = DigestType::of(&input.read_string()?)?;
+        let size = input.read_vlong()?;
+        let mut state = DigestState::empty(kind, compression);
+        let n = input.read_vint()?;
+        if size > 0 {
+            state.digest.reserve(size as u64);
+        }
+        for _ in 0..n {
+            let (mean, count) = (input.read_double()?, input.read_vlong()?);
+            state.digest.add(mean, count.max(0) as u64).map_err(StreamError)?;
+        }
+        Ok(state)
+    }
+
     /// TDigestState.write: the compression, type, size and centroids (the
     /// digest's centroids() merges what it buffered, on a copy here)
     fn write(&self, out: &mut StreamOut) {
@@ -3489,6 +3531,72 @@ impl InternalAggregation {
                 };
                 InternalBody::Cardinality { format, counts }
             }
+            // AbstractInternalTDigestPercentiles(StreamInput): the keys, the
+            // state as a HistogramUnionState (an exponential histogram's
+            // part, which only fields of that type give, not read here),
+            // compressed, and keyed
+            "tdigest_percentiles" | "tdigest_percentile_ranks" => {
+                let format = DocValueFormat::read(input)?;
+                let keys = read_double_array(input)?;
+                let state = if input.read_bool()? {
+                    if input.read_bool()? {
+                        return not_supported("reading the exponential histogram of a percentiles result");
+                    }
+                    let mut state = if input.read_bool()? {
+                        DigestState::read(input)?
+                    } else {
+                        // TDigestInitParams: a type, else an execution hint
+                        let kind = input.read_optional_string()?;
+                        let hint = input.read_optional_string()?;
+                        let compression = input.read_double()?;
+                        let kind = match (kind, hint.as_deref()) {
+                            (Some(k), _) => DigestType::of(&k)?,
+                            (None, Some("high_accuracy" | "HIGH_ACCURACY")) => DigestType::AvlTree,
+                            (None, None | Some("default" | "DEFAULT" | "")) => DigestType::Hybrid,
+                            (None, Some(other)) => {
+                                return Err(StreamError(format!(
+                                    "Invalid execution_hint [{other}], valid values are [default, high_accuracy]"
+                                ))
+                                .into())
+                            }
+                        };
+                        DigestState::empty(kind, compression)
+                    };
+                    state.digest.compress().map_err(StreamError)?;
+                    Some(state)
+                } else {
+                    None
+                };
+                let keyed = input.read_bool()?;
+                InternalBody::Percentiles { ranks: writeable == "tdigest_percentile_ranks", format, keys, state, keyed }
+            }
+            // InternalMedianAbsoluteDeviation(StreamInput)
+            "median_absolute_deviation" => {
+                InternalBody::Mad { format: DocValueFormat::read(input)?, sketch: DigestState::read(input)?, value: input.read_double()? }
+            }
+            // AbstractInternalHDRPercentiles(StreamInput): the keys, the
+            // histogram decoded with its ratio as the minimum bar, keyed
+            "hdr_percentiles" | "hdr_percentile_ranks" => {
+                let format = DocValueFormat::read(input)?;
+                let keys = read_double_array(input)?;
+                let state = if input.read_bool()? {
+                    let min_bar = input.read_long()?;
+                    let len = input.read_vint()?;
+                    if len < 0 {
+                        return Err(StreamError(format!("negative array size [{len}]")).into());
+                    }
+                    let bytes = input.read_bytes(len as usize)?;
+                    let h = DoubleHistogram::decode_from_compressed_byte_buffer(bytes, min_bar, |b| {
+                        miniz_oxide::inflate::decompress_to_vec_zlib(b).map_err(|e| format!("{e:?}"))
+                    })
+                    .map_err(|e| StreamError(format!("Failed to decode DoubleHistogram for aggregation [{name}]: {e}")))?;
+                    Some(HdrState(h))
+                } else {
+                    None
+                };
+                let keyed = input.read_bool()?;
+                InternalBody::Hdr { ranks: writeable == "hdr_percentile_ranks", format, keys, state, keyed }
+            }
             other => return not_supported(&format!("reading the aggregation result [{other}]")),
         };
         Ok(InternalAggregation { name, metadata, body })
@@ -4528,6 +4636,15 @@ mod tests {
 
     #[test]
     fn aggregation_results_read_back_as_written() {
+        let mut digest = DigestState::empty(DigestType::Hybrid, 100.0);
+        for v in [3.0, 1.0, 4.0, 1.5] {
+            digest.digest.add(v, 1).unwrap();
+        }
+        digest.digest.compress().unwrap();
+        let mut hdr = DoubleHistogram::new(3).unwrap();
+        for v in [0.5, 2.0, 77.25] {
+            hdr.record_value(v).unwrap();
+        }
         let agg = |name: &str, body: InternalBody| InternalAggregation { name: name.into(), metadata: Generic::Null, body };
         let sub = vec![
             agg("mn", InternalBody::Min { format: DocValueFormat::Raw, value: 2.5, non_empty: true }),
@@ -4638,6 +4755,11 @@ mod tests {
                     counts: Some(CardinalityCounts { precision: 4, sketch: CardinalitySketch::Registers((0..16).collect()) }),
                 },
             ),
+            agg("p", InternalBody::Percentiles { ranks: false, format: DocValueFormat::Raw, keys: vec![50.0, 99.0], state: Some(digest.clone()), keyed: true }),
+            agg("pr", InternalBody::Percentiles { ranks: true, format: DocValueFormat::Raw, keys: vec![3.0], state: None, keyed: false }),
+            agg("mad", InternalBody::Mad { format: DocValueFormat::Raw, sketch: digest.clone(), value: 1.5 }),
+            agg("h", InternalBody::Hdr { ranks: false, format: DocValueFormat::Raw, keys: vec![25.0], state: Some(HdrState(hdr.clone())), keyed: true }),
+            agg("hr", InternalBody::Hdr { ranks: true, format: DocValueFormat::Raw, keys: vec![4.0], state: None, keyed: false }),
         ];
         let version = TransportVersion::current();
         let mut out = StreamOut::new();
