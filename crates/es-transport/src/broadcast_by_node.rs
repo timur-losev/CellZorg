@@ -19,6 +19,8 @@
 //   action/admin/indices/cache/clear/TransportClearIndicesCacheAction.java
 //     (TYPE), ClearIndicesCacheRequest.java (StreamInput constructor,
 //     writeTo)
+//   action/datastreams/DataStreamsStatsAction.java (NAME, Request,
+//     DataStreamShardStats), index/store/StoreStats.java (its wire form)
 //
 // The node level requests of the actions that run once per shard copy on
 // the nodes holding the copies: the indices level request, the copies the
@@ -27,7 +29,7 @@
 
 use es_codec::stream::{StreamError, StreamIn, StreamOut};
 use es_index::rollover::TimeValue;
-use es_index::stats::CommonStatsFlags;
+use es_index::stats::{CommonStatsFlags, StoreStats};
 
 use crate::exception::{read_exception_body, FullException};
 use crate::routing_table::{Index, ShardRouting};
@@ -166,6 +168,46 @@ impl ClearIndicesCacheRequest {
         out.write_bool(self.field_data_cache);
         out.write_string_collection(&self.fields);
         out.write_bool(self.request_cache);
+    }
+}
+
+/// DataStreamsStatsAction.NAME; its request is the BroadcastRequest alone
+pub const DATA_STREAMS_STATS_ACTION_NAME: &str = "indices:monitor/data_stream/stats";
+
+/// DataStreamsStatsAction.DataStreamShardStats: a copy (ShardRouting with
+/// its shard id), its store statistics and the largest @timestamp it holds
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataStreamShardStats {
+    pub index: Index,
+    pub shard: i32,
+    pub routing: ShardRouting,
+    pub store: StoreStats,
+    pub max_timestamp: i64,
+}
+
+impl DataStreamShardStats {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<DataStreamShardStats> {
+        let index = Index::read(input)?;
+        let shard = input.read_vint()?;
+        let routing = ShardRouting::read(input, version)?;
+        let store = StoreStats {
+            size_in_bytes: input.read_vlong()?,
+            total_data_set_size_in_bytes: input.read_vlong()?,
+            reserved_size_in_bytes: input.read_zlong()?,
+        };
+        let max_timestamp = input.read_vlong()?;
+        Ok(DataStreamShardStats { index, shard, routing, store, max_timestamp })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
+        self.index.write(out);
+        out.write_vint(self.shard);
+        self.routing.write(out, version)?;
+        out.write_vlong(self.store.size_in_bytes);
+        out.write_vlong(self.store.total_data_set_size_in_bytes);
+        out.write_zlong(self.store.reserved_size_in_bytes);
+        out.write_vlong(self.max_timestamp);
+        Ok(())
     }
 }
 
@@ -345,6 +387,24 @@ mod tests {
         let bytes = out.into_bytes();
         let mut input = StreamIn::new(&bytes);
         assert_eq!(ClearIndicesCacheRequest::read(&mut input, version).unwrap(), clear);
+        assert_eq!(input.remaining(), 0);
+    }
+
+    #[test]
+    fn a_data_stream_shard_result_reads_back() {
+        let version = TransportVersion::current();
+        let stats = DataStreamShardStats {
+            index: Index { name: ".ds-d-1".to_string(), uuid: "u".to_string() },
+            shard: 0,
+            routing: started_replica(),
+            store: StoreStats { size_in_bytes: 10, total_data_set_size_in_bytes: 10, reserved_size_in_bytes: -1 },
+            max_timestamp: 1_700_000_000_000,
+        };
+        let mut out = StreamOut::new();
+        stats.write(&mut out, version).unwrap();
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(DataStreamShardStats::read(&mut input, version).unwrap(), stats);
         assert_eq!(input.remaining(), 0);
     }
 

@@ -11,16 +11,20 @@
 //     (Request's indices options, Response.addCustomXContentFields, DataStreamStats.toXContent)
 //   server/src/main/java/org/elasticsearch/action/datastreams/DataStreamsActionUtil.java
 //     (updateIndicesOptions, resolveConcreteIndexNames)
+//   server/src/main/java/org/elasticsearch/action/support/broadcast/node/TransportBroadcastByNodeAction.java
+//     (the node requests)
 //
 // GET /_data_stream[/{name}]/_stats: per data stream, how many backing
 // and failure store indices it has, the store size of their shard copies
 // and the largest @timestamp they hold. It is a broadcast by node over
-// every copy of those indices: on this single node the primaries answer
-// and the unassigned replicas count in the total only.
+// every copy of those indices: the copies on this node answer here, those
+// on the nodes that joined it answer indices:monitor/data_stream/stats[n],
+// and the unassigned copies count in the total only.
 
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::stats::{JavaHashMap, XContentBuilder};
+use es_transport::broadcast_by_node::{BroadcastRequest, DataStreamShardStats, DATA_STREAMS_STATS_ACTION_NAME};
 
 use crate::action::Node;
 use crate::http::Response;
@@ -62,11 +66,7 @@ pub fn data_streams_stats(node: &Node, req: &RestRequest) -> Result<Response, Es
 
     let mut b = XContentBuilder::new(req.human());
     b.start_object(None);
-    b.start_object(Some("_shards"));
-    b.field_i64("total", c.total_shards);
-    b.field_i64("successful", c.successful);
-    b.field_i64("failed", 0);
-    b.end_object();
+    b.field_raw("_shards", &crate::broadcast_by_node::shards_header(c.total_shards as u32, c.successful as u32, &c.failures));
     b.field_i64("data_stream_count", c.aggregated.len() as i64);
     b.field_i64("backing_indices", c.backing_indices as i64);
     b.human_readable_bytes("total_store_size_bytes", "total_store_size", c.total_store);
@@ -99,6 +99,7 @@ struct Collected {
     total_store: i64,
     backing_indices: usize,
     aggregated: JavaHashMap<Aggregated>,
+    failures: Vec<crate::broadcast_by_node::ShardFailure>,
 }
 
 fn collect(node: &Node, names: &[String], mut options: IndicesOptions) -> Result<Collected, EsException> {
@@ -148,7 +149,6 @@ fn collect(node: &Node, names: &[String], mut options: IndicesOptions) -> Result
                     "statistics of index [{index}], served read-only from its directory, are not supported yet"
                 )));
             };
-            crate::admin::refuse_copies_elsewhere(&svc, "the data stream statistics of")?;
             total_shards += i64::from(svc.number_of_shards()) * (1 + i64::from(svc.number_of_replicas()));
             for (store, max_timestamp) in svc.data_stream_shard_stats()? {
                 successful += 1;
@@ -160,5 +160,31 @@ fn collect(node: &Node, names: &[String], mut options: IndicesOptions) -> Result
         }
     }
 
-    Ok(Collected { total_shards, successful, total_store, backing_indices: all_indices.len(), aggregated })
+    // the copies on the nodes that joined this one: a node request each,
+    // with the request's names and its (updated) options
+    let remote = crate::broadcast_by_node::remote_copies(node, &concrete)?;
+    let mut failures = Vec::new();
+    if !remote.is_empty() {
+        let request = BroadcastRequest { parent_task: None, indices: names.to_vec(), indices_options: options.to_wire(), timeout: None };
+        let answers = crate::broadcast_by_node::send(
+            DATA_STREAMS_STATS_ACTION_NAME,
+            &remote,
+            &|out, version| request.write(out, version),
+            &DataStreamShardStats::read,
+            std::time::Duration::MAX,
+        );
+        for s in answers.results {
+            // the index's parent data stream
+            let Some((name, _)) = members.iter().find(|(_, indices)| indices.contains(&s.index.name)) else { continue };
+            successful += 1;
+            let store = s.store.total_data_set_size_in_bytes;
+            total_store += store;
+            let stats = aggregated.get_mut(name).expect("aggregated above");
+            stats.storage_bytes += store;
+            stats.max_timestamp = stats.max_timestamp.max(s.max_timestamp);
+        }
+        failures = answers.failures;
+    }
+
+    Ok(Collected { total_shards, successful, total_store, backing_indices: all_indices.len(), aggregated, failures })
 }
