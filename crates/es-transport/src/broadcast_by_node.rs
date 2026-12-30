@@ -14,6 +14,11 @@
 //     constructor, writeTo)
 //   cluster/routing/ShardRouting.java (writeTo: the shard id, then the
 //     routing)
+//   action/admin/indices/forcemerge/ForceMergeAction.java (NAME),
+//     ForceMergeRequest.java (StreamInput constructor, writeTo)
+//   action/admin/indices/cache/clear/TransportClearIndicesCacheAction.java
+//     (TYPE), ClearIndicesCacheRequest.java (StreamInput constructor,
+//     writeTo)
 //
 // The node level requests of the actions that run once per shard copy on
 // the nodes holding the copies: the indices level request, the copies the
@@ -92,6 +97,75 @@ impl IndicesStatsRequest {
     pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         self.broadcast.write(out, version);
         crate::node_stats::write_flags(out, &self.flags);
+    }
+}
+
+/// ForceMergeAction.NAME
+pub const FORCE_MERGE_ACTION_NAME: &str = "indices:admin/forcemerge";
+
+/// ForceMergeRequest: the broadcast request, the most segments to merge
+/// to (-1: as the merge policy sees fit), whether only deletes are
+/// expunged, whether the copy flushes after, and the merge's uuid (one for
+/// every copy of the request, kept in the commit of each)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForceMergeRequest {
+    pub broadcast: BroadcastRequest,
+    pub max_num_segments: i32,
+    pub only_expunge_deletes: bool,
+    pub flush: bool,
+    pub force_merge_uuid: String,
+}
+
+impl ForceMergeRequest {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ForceMergeRequest> {
+        let broadcast = BroadcastRequest::read(input, version)?;
+        let max_num_segments = input.read_int()?;
+        let only_expunge_deletes = input.read_bool()?;
+        let flush = input.read_bool()?;
+        let force_merge_uuid = input.read_string()?;
+        Ok(ForceMergeRequest { broadcast, max_num_segments, only_expunge_deletes, flush, force_merge_uuid })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.broadcast.write(out, version);
+        out.write_int(self.max_num_segments);
+        out.write_bool(self.only_expunge_deletes);
+        out.write_bool(self.flush);
+        out.write_string(&self.force_merge_uuid);
+    }
+}
+
+/// TransportClearIndicesCacheAction.TYPE
+pub const CLEAR_CACHE_ACTION_NAME: &str = "indices:admin/cache/clear";
+
+/// ClearIndicesCacheRequest: the broadcast request and the caches to
+/// clear (the field data of the named fields only, when fields are given)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClearIndicesCacheRequest {
+    pub broadcast: BroadcastRequest,
+    pub query_cache: bool,
+    pub field_data_cache: bool,
+    /// written nullable (an empty array for none), read as an array
+    pub fields: Vec<String>,
+    pub request_cache: bool,
+}
+
+impl ClearIndicesCacheRequest {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ClearIndicesCacheRequest> {
+        let broadcast = BroadcastRequest::read(input, version)?;
+        let query_cache = input.read_bool()?;
+        let field_data_cache = input.read_bool()?;
+        let fields = input.read_string_collection()?;
+        let request_cache = input.read_bool()?;
+        Ok(ClearIndicesCacheRequest { broadcast, query_cache, field_data_cache, fields, request_cache })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.broadcast.write(out, version);
+        out.write_bool(self.query_cache);
+        out.write_bool(self.field_data_cache);
+        out.write_string_collection(&self.fields);
+        out.write_bool(self.request_cache);
     }
 }
 
@@ -215,6 +289,25 @@ mod tests {
         }
     }
 
+    fn options() -> IndicesOptions {
+        IndicesOptions {
+            ignore_unavailable: false,
+            allow_no_indices: true,
+            match_open: true,
+            match_closed: true,
+            include_hidden: false,
+            allow_alias_to_multiple_indices: true,
+            allow_closed_indices: true,
+            allow_selectors: true,
+            include_failure_indices: false,
+            ignore_throttled: false,
+            ignore_aliases: false,
+            resolve_views: false,
+            resolve_datasets: false,
+            resolve_cross_project: false,
+        }
+    }
+
     #[test]
     fn a_stats_node_request_reads_back() {
         let version = TransportVersion::current();
@@ -222,22 +315,7 @@ mod tests {
             broadcast: BroadcastRequest {
                 parent_task: None,
                 indices: vec!["i".to_string()],
-                indices_options: IndicesOptions {
-                    ignore_unavailable: false,
-                    allow_no_indices: true,
-                    match_open: true,
-                    match_closed: true,
-                    include_hidden: false,
-                    allow_alias_to_multiple_indices: true,
-                    allow_closed_indices: true,
-                    allow_selectors: true,
-                    include_failure_indices: false,
-                    ignore_throttled: false,
-                    ignore_aliases: false,
-                    resolve_views: false,
-                    resolve_datasets: false,
-                    resolve_cross_project: false,
-                },
+                indices_options: options(),
                 timeout: None,
             },
             flags: CommonStatsFlags::all(),
@@ -248,6 +326,26 @@ mod tests {
         let (task, read, read_copies, node) =
             read_node_request(&out.into_bytes(), version, |i| IndicesStatsRequest::read(i, version)).unwrap();
         assert_eq!((task, read, read_copies, node.as_str()), (Some(("n1".to_string(), 7)), request, copies, "n2"));
+    }
+
+    #[test]
+    fn the_force_merge_and_cache_clear_requests_read_back() {
+        let version = TransportVersion::current();
+        let broadcast = BroadcastRequest { parent_task: Some(("n1".to_string(), 3)), indices: vec!["a".to_string(), "b*".to_string()], indices_options: options(), timeout: None };
+        let merge = ForceMergeRequest { broadcast: broadcast.clone(), max_num_segments: 1, only_expunge_deletes: false, flush: true, force_merge_uuid: "uuid".to_string() };
+        let mut out = StreamOut::new();
+        merge.write(&mut out, version);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(ForceMergeRequest::read(&mut input, version).unwrap(), merge);
+        assert_eq!(input.remaining(), 0);
+        let clear = ClearIndicesCacheRequest { broadcast, query_cache: false, field_data_cache: true, fields: vec!["f".to_string()], request_cache: false };
+        let mut out = StreamOut::new();
+        clear.write(&mut out, version);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(ClearIndicesCacheRequest::read(&mut input, version).unwrap(), clear);
+        assert_eq!(input.remaining(), 0);
     }
 
     #[test]

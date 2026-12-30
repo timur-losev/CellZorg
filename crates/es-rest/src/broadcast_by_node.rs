@@ -136,6 +136,24 @@ pub(crate) fn send<T: Send>(
     answers
 }
 
+/// The actions whose copies answer with EmptyResult (force merge, cache
+/// clearing): the node requests to the nodes holding copies of `names`;
+/// the copies that answered, and the failures.
+pub(crate) fn send_empty(
+    node: &Node,
+    action: &str,
+    names: &[String],
+    request: &(dyn Fn(&mut StreamOut, TransportVersion) + Sync),
+) -> Result<(u32, Vec<ShardFailure>), EsException> {
+    let targets = remote_copies(node, names)?;
+    if targets.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    // TransportRequestOptions.timeout(request.timeout()): none
+    let answers = send(action, &targets, request, &|_, _| Ok(()), Duration::MAX);
+    Ok((answers.results.len() as u32, answers.failures))
+}
+
 /// RestActions.buildBroadcastShardsHeader: the counts and, with failures,
 /// one per index and cause (ExceptionsHelper.groupBy), each a
 /// DefaultShardOperationFailedException (the `_shards` object's content)

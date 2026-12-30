@@ -44,6 +44,9 @@ use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
 use es_index::indices::CreateIndexRequest;
 use es_index::settings::{flatten_settings, parse_active_shard_count};
+use es_transport::broadcast_by_node::{
+    BroadcastRequest, ClearIndicesCacheRequest, ForceMergeRequest, CLEAR_CACHE_ACTION_NAME, FORCE_MERGE_ACTION_NAME,
+};
 use es_transport::replication::FlushRequest;
 use serde_json::Value;
 
@@ -415,7 +418,9 @@ fn broadcast_replication_shards(total: u32, successful: u32, failures: &[crate::
 
 /// RestForceMergeAction + TransportForceMergeAction: every shard of each
 /// index merged (all shard copies counted; unassigned replicas do not
-/// succeed), then flushed and refreshed unless flush=false.
+/// succeed), then flushed and refreshed unless flush=false. The copies on
+/// the nodes that joined this one are merged there
+/// (indices:admin/forcemerge[n]), with the same merge uuid.
 pub fn force_merge(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let expr = req.param("index");
     reject_indices_options(req)?;
@@ -515,10 +520,11 @@ fn merge_targets(
     // ForceMergeRequest: one random uuid for every shard of the request
     let uuid = es_index::uuids::random_base64_uuid();
     let (mut total, mut successful) = (0u32, 0u32);
+    let mut names = Vec::new();
     for t in targets {
         match t {
             Resolved::Managed(svc) => {
-                refuse_copies_elsewhere(&svc, "force merging")?;
+                names.push(svc.name().to_string());
                 svc.force_merge(flush, max_num_segments, only_expunge_deletes, &uuid)?;
                 total += svc.number_of_shards() * (1 + svc.number_of_replicas());
                 successful += svc.number_of_shards();
@@ -529,16 +535,38 @@ fn merge_targets(
             }
         }
     }
-    Ok(shards_body(total, successful))
+    // the copies on the nodes that joined this one, merged there
+    let request = ForceMergeRequest {
+        broadcast: broadcast_request(expr),
+        max_num_segments,
+        only_expunge_deletes,
+        flush,
+        force_merge_uuid: uuid,
+    };
+    let (answered, failures) =
+        crate::broadcast_by_node::send_empty(node, FORCE_MERGE_ACTION_NAME, &names, &|out, version| request.write(out, version))?;
+    Ok(broadcast_body(total, successful + answered, &failures))
 }
 
-/// RestClearIndicesCacheAction + TransportClearIndicesCacheAction: on
-/// every shard of each index, IndexService.clearCaches. Field data is
-/// cleared when asked for, or when no cache is named (of the named fields
-/// only, when fields are given). This node keeps no query cache and no
-/// request cache, so clearing them has nothing to do.
-/// The broadcast actions reach this node's copies only: an index with a
-/// copy assigned to another node is refused until they reach those too.
+/// The BroadcastRequest a node request carries: the indices as requested,
+/// BroadcastRequest's default options (the only ones taken here), no
+/// timeout
+fn broadcast_request(expr: Option<&str>) -> BroadcastRequest {
+    BroadcastRequest {
+        parent_task: None,
+        indices: expr.map(split_string_by_comma).unwrap_or_default(),
+        indices_options: IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED.to_wire(),
+        timeout: None,
+    }
+}
+
+/// BroadcastResponse: the shards header alone
+fn broadcast_body(total: u32, successful: u32, failures: &[crate::broadcast_by_node::ShardFailure]) -> String {
+    format!(r#"{{"_shards":{}}}"#, crate::broadcast_by_node::shards_header(total, successful, failures))
+}
+
+/// The actions that reach this node's copies only: an index with a copy
+/// assigned to another node is refused until they reach those too.
 pub(crate) fn refuse_copies_elsewhere(svc: &es_index::indices::IndexService, action: &str) -> Result<(), EsException> {
     if svc.has_assigned_replicas() {
         return Err(EsException::not_supported(format!(
@@ -549,6 +577,13 @@ pub(crate) fn refuse_copies_elsewhere(svc: &es_index::indices::IndexService, act
     Ok(())
 }
 
+/// RestClearIndicesCacheAction + TransportClearIndicesCacheAction: on
+/// every shard of each index, IndexService.clearCaches. Field data is
+/// cleared when asked for, or when no cache is named (of the named fields
+/// only, when fields are given); the request cache when asked for, or
+/// when nothing is named. This node keeps no query cache, so clearing it
+/// has nothing to do. The copies on the nodes that joined this one are
+/// cleared there (indices:admin/cache/clear[n]).
 pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let expr = req.param("index");
     reject_indices_options(req)?;
@@ -575,10 +610,11 @@ pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     // for, or when no cache was named (and no field)
     let clear_request = request || (!query && !fielddata && fields.is_empty());
     let (mut total, mut successful) = (0u32, 0u32);
+    let mut names = Vec::new();
     for t in targets {
         match t {
             Resolved::Managed(svc) => {
-                refuse_copies_elsewhere(&svc, "clearing the caches of")?;
+                names.push(svc.name().to_string());
                 if clear_field_data {
                     for shard in 0..svc.number_of_shards() {
                         let cache = &svc.shard_metrics(shard)?.field_data;
@@ -606,7 +642,17 @@ pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
             }
         }
     }
-    Ok(Response::json(200, shards_body(total, successful)))
+    // the copies on the nodes that joined this one, cleared there
+    let wire = ClearIndicesCacheRequest {
+        broadcast: broadcast_request(expr.as_deref()),
+        query_cache: query,
+        field_data_cache: fielddata,
+        fields,
+        request_cache: request,
+    };
+    let (answered, failures) =
+        crate::broadcast_by_node::send_empty(node, CLEAR_CACHE_ACTION_NAME, &names, &|out, version| wire.write(out, version))?;
+    Ok(Response::json(200, broadcast_body(total, successful + answered, &failures)))
 }
 
 #[cfg(test)]
