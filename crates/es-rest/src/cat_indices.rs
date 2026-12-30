@@ -330,7 +330,7 @@ pub fn cat_indices(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         let expressions = split_string_by_comma(&req.param("index").unwrap_or_default());
         let options = IndicesOptions::from_request(req, STRICT_EXPAND)?;
         let _master_timeout = req.param_as_time("master_timeout")?;
-        let _include_unloaded_segments = req.param_as_bool("include_unloaded_segments", false)?;
+        let include_unloaded_segments = req.param_as_bool("include_unloaded_segments", false)?;
         // read while the table is built
         let health_param = req.param("health");
         req.finish_prepare()?;
@@ -349,6 +349,17 @@ pub fn cat_indices(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         }
 
         let health_filter = health_param.as_deref().map(health_status).transpose()?;
+        // the indices stats sub-request's copies on the nodes that joined
+        // this one (lenientExpandHidden, every statistic)
+        let mut flags = CommonStatsFlags::all();
+        flags.include_unloaded_segments = include_unloaded_segments;
+        let (remote, _) = crate::indices_stats::remote_shard_stats(
+            node,
+            &names,
+            &expressions,
+            IndicesOptions::LENIENT_EXPAND_OPEN_CLOSED_HIDDEN,
+            &flags,
+        )?;
         let mut table = table_with_header(req);
         let indices = node.indices_service()?;
         for name in order.iter() {
@@ -367,8 +378,8 @@ pub fn cat_indices(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
                     "statistics of index [{name}], served read-only from its directory, are not supported yet"
                 )));
             };
-            // ClusterIndexHealth on a single node: the replicas are never
-            // assigned, the primaries unless they are unassigned
+            // ClusterIndexHealth: the primaries unless they are
+            // unassigned, the replicas started on other nodes
             let health = svc.health();
             if health_filter.is_some_and(|f| f != health) {
                 continue;
@@ -379,7 +390,8 @@ pub fn cat_indices(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
             } else {
                 let shards = svc.shard_stats(&CommonStatsFlags::all())?;
                 let (mut primaries, mut total) = (CommonStats::default(), CommonStats::default());
-                for (_, s) in &shards {
+                let remote = remote.iter().filter(|(uuid, _, _)| uuid == svc.uuid()).map(|(_, shard, s)| (*shard, s));
+                for (_, s) in shards.iter().map(|(shard, s)| (*shard, s)).chain(remote) {
                     if s.shard_routing.primary {
                         primaries.add(&s.common_stats);
                     }

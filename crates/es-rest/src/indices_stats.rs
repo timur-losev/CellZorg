@@ -190,20 +190,68 @@ pub fn indices_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
                 "statistics of index [{name}], served read-only from its directory, are not supported yet"
             )));
         };
-        crate::admin::refuse_copies_elsewhere(&svc, "the statistics of")?;
         total_shards += svc.number_of_shards() * (1 + svc.number_of_replicas());
         let shards = svc.shard_stats(&r.flags)?;
         successful += shards.len() as u32;
         if shards.is_empty() {
             continue;
         }
-        // ClusterIndexHealth on a single node: the replicas are never
-        // assigned, the primaries unless they are unassigned
+        // ClusterIndexHealth: the primaries unless they are unassigned,
+        // the replicas started on other nodes
         let health = svc.health();
         let state = if svc.is_closed() { "close" } else { "open" };
         entries.push(IndexEntry { name: name.clone(), uuid: svc.uuid().to_string(), health, state, shards });
     }
-    Ok(Response::json(200, render(&r, req.human(), total_shards, successful, entries)))
+    // the copies on the nodes that joined this one
+    let (remote, failures) = remote_shard_stats(node, &names, &r.indices, r.options, &r.flags)?;
+    for (uuid, shard, stats) in remote {
+        let Some(entry) = entries.iter_mut().find(|e| e.uuid == uuid) else { continue };
+        entry.shards.push((shard, stats));
+        successful += 1;
+    }
+    Ok(Response::json(200, render(&r, req.human(), total_shards, successful, &failures, entries)))
+}
+
+/// The statistics of the copies of the indices `names` on the nodes that
+/// joined this one (TransportIndicesStatsAction's node requests, with the
+/// request's indices as given, options and flags): each copy's statistics
+/// by index uuid and shard, and the failures
+#[allow(clippy::type_complexity)]
+pub(crate) fn remote_shard_stats(
+    node: &Node,
+    names: &[String],
+    indices: &[String],
+    options: IndicesOptions,
+    flags: &CommonStatsFlags,
+) -> Result<(Vec<(String, u32, ShardStats)>, Vec<crate::broadcast_by_node::ShardFailure>), EsException> {
+    let remote = crate::broadcast_by_node::remote_copies(node, names)?;
+    if remote.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let request = es_transport::broadcast_by_node::IndicesStatsRequest {
+        broadcast: es_transport::broadcast_by_node::BroadcastRequest {
+            parent_task: None,
+            indices: indices.to_vec(),
+            indices_options: options.to_wire(),
+            // no timeout: TransportRequestOptions.timeout(null)
+            timeout: None,
+        },
+        flags: flags.clone(),
+    };
+    let answers = crate::broadcast_by_node::send(
+        es_transport::broadcast_by_node::INDICES_STATS_ACTION_NAME,
+        &remote,
+        &|out, version| request.write(out, version),
+        &|input, version| es_transport::node_stats_answer::read_shard_stats(input, version).map_err(Into::into),
+        std::time::Duration::MAX,
+    );
+    let mut shards = Vec::with_capacity(answers.results.len());
+    for s in answers.results {
+        let node_id = s.routing.current_node_id.clone().unwrap_or_default();
+        let stats = crate::nodes_stats::shard_stats_from_wire(&node_id, "shard statistics", &s)?;
+        shards.push((s.routing_shard.0.uuid.clone(), s.routing_shard.1 as u32, stats));
+    }
+    Ok((shards, answers.failures))
 }
 
 /// The order IndicesStatsResponse.getIndices iterates the indices in: a
@@ -223,7 +271,14 @@ fn index_order(entries: &[IndexEntry]) -> Vec<usize> {
 
 /// ChunkedBroadcastResponse.toXContentChunked: the shards header, then
 /// IndicesStatsResponse.customXContentChunks.
-fn render(r: &StatsRequest, human: bool, total_shards: u32, successful: u32, entries: Vec<IndexEntry>) -> String {
+fn render(
+    r: &StatsRequest,
+    human: bool,
+    total_shards: u32,
+    successful: u32,
+    failures: &[crate::broadcast_by_node::ShardFailure],
+    entries: Vec<IndexEntry>,
+) -> String {
     // the request's own parameters (it cannot carry include_off_heap)
     let raw = StatsParams {
         human,
@@ -236,11 +291,7 @@ fn render(r: &StatsRequest, human: bool, total_shards: u32, successful: u32, ent
     let params = StatsParams { include_off_heap: true, ..raw };
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
-    b.start_object(Some("_shards"));
-    b.field_i64("total", total_shards as i64);
-    b.field_i64("successful", successful as i64);
-    b.field_i64("failed", 0);
-    b.end_object();
+    b.field_raw("_shards", &crate::broadcast_by_node::shards_header(total_shards, successful, failures));
     // getPrimaries / getTotal over every shard copy, in the shards' order
     let mut primaries = CommonStats::default();
     let mut total = CommonStats::default();

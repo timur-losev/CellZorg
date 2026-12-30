@@ -11,6 +11,7 @@ pub mod action_proxy;
 pub mod aggregations;
 pub mod allocation_stats;
 pub mod blocks;
+pub mod broadcast_by_node;
 pub mod bulk;
 pub mod client;
 pub mod cluster_health;

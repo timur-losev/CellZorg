@@ -65,17 +65,24 @@ impl IndexService {
         }
     }
 
-    /// ClusterIndexHealth's status on this node: red with a primary whose
-    /// inactive health is red, yellow with another unassigned primary,
-    /// else green without replicas (which are never assigned here), else
-    /// yellow.
+    /// ClusterIndexHealth's status: red with a primary whose inactive
+    /// health is red, yellow with another unassigned primary or a shard
+    /// with fewer started replicas (on other nodes) than the index asks
+    /// for, else green.
     pub fn health(&self) -> &'static str {
         let primaries = self.unassigned_primaries();
         if primaries.iter().flatten().any(UnassignedPrimary::inactive_health_red) {
-            "red"
-        } else if primaries.iter().any(Option::is_some) || self.number_of_replicas() != 0 {
-            "yellow"
-        } else if self.number_of_replicas() == 0 {
+            return "red";
+        }
+        // ClusterShardHealth: green when the primary and every replica is
+        // active (the replicas started on other nodes)
+        let copies = self.replica_copies();
+        let replicas = self.number_of_replicas() as usize;
+        let all_active = primaries.iter().enumerate().all(|(shard, primary)| {
+            let started = copies.get(shard).map_or(0, |c| c.iter().filter(|c| c.assigned().is_some_and(|a| a.started)).count());
+            primary.is_none() && started >= replicas
+        });
+        if all_active {
             "green"
         } else {
             "yellow"

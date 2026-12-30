@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources (server/src/main/java/org/elasticsearch/):
+//   action/support/broadcast/node/TransportBroadcastByNodeAction.java
+//     (transportNodeBroadcastAction: the action with [n]; NodeRequest,
+//     NodeResponse)
+//   action/support/broadcast/BroadcastRequest.java (StreamInput
+//     constructor, writeTo)
+//   action/support/broadcast/BroadcastShardOperationFailedException.java
+//   action/admin/indices/stats/IndicesStatsAction.java (NAME)
+//   action/admin/indices/stats/IndicesStatsRequest.java (StreamInput
+//     constructor, writeTo)
+//   cluster/routing/ShardRouting.java (writeTo: the shard id, then the
+//     routing)
+//
+// The node level requests of the actions that run once per shard copy on
+// the nodes holding the copies: the indices level request, the copies the
+// node is asked about and its id; the node's answer is each copy's result
+// and the failures.
+
+use es_codec::stream::{StreamError, StreamIn, StreamOut};
+use es_index::rollover::TimeValue;
+use es_index::stats::CommonStatsFlags;
+
+use crate::exception::{read_exception_body, FullException};
+use crate::routing_table::{Index, ShardRouting};
+use crate::search::{read_parent_task, write_parent_task, IndicesOptions, ParentTask, WireError};
+use crate::template_metadata::{read_time_value, write_time_value};
+use crate::version::TransportVersion;
+
+type Result<T> = std::result::Result<T, WireError>;
+
+/// IndicesStatsAction.NAME
+pub const INDICES_STATS_ACTION_NAME: &str = "indices:monitor/stats";
+
+/// TransportBroadcastByNodeAction's transportNodeBroadcastAction: the
+/// action name with [n]
+pub fn node_action(action: &str) -> String {
+    format!("{action}[n]")
+}
+
+/// BroadcastRequest's fields: the parent task, the indices as requested
+/// (written nullable, read as an array), the indices options and the
+/// timeout
+#[derive(Debug, Clone, PartialEq)]
+pub struct BroadcastRequest {
+    pub parent_task: ParentTask,
+    pub indices: Vec<String>,
+    pub indices_options: IndicesOptions,
+    pub timeout: Option<TimeValue>,
+}
+
+impl BroadcastRequest {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<BroadcastRequest> {
+        let parent_task = read_parent_task(input)?;
+        let indices = input.read_string_collection()?;
+        let indices_options = IndicesOptions::read(input, version)?;
+        let timeout = if input.read_bool()? { Some(read_time_value(input)?) } else { None };
+        Ok(BroadcastRequest { parent_task, indices, indices_options, timeout })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        write_parent_task(&self.parent_task, out);
+        out.write_string_collection(&self.indices);
+        self.indices_options.write(out, version);
+        match &self.timeout {
+            Some(t) => {
+                out.write_bool(true);
+                write_time_value(t, out);
+            }
+            None => out.write_bool(false),
+        }
+    }
+}
+
+/// IndicesStatsRequest: the broadcast request and the statistics flags
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndicesStatsRequest {
+    pub broadcast: BroadcastRequest,
+    pub flags: CommonStatsFlags,
+}
+
+impl IndicesStatsRequest {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<IndicesStatsRequest> {
+        let broadcast = BroadcastRequest::read(input, version)?;
+        let flags = crate::node_stats::read_flags(input)?;
+        Ok(IndicesStatsRequest { broadcast, flags })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.broadcast.write(out, version);
+        crate::node_stats::write_flags(out, &self.flags);
+    }
+}
+
+/// A shard copy as a node request names it: ShardRouting.writeTo, its
+/// ShardId (the index and the shard number), then the routing
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShardCopy {
+    pub index: Index,
+    pub shard: i32,
+    pub routing: ShardRouting,
+}
+
+/// TransportBroadcastByNodeAction.NodeRequest: its own parent task, the
+/// indices level request (`request` writes it), the copies on the node
+/// and the node's id
+pub fn write_node_request(
+    out: &mut StreamOut,
+    parent_task: &ParentTask,
+    request: impl FnOnce(&mut StreamOut),
+    copies: &[ShardCopy],
+    node_id: &str,
+    version: TransportVersion,
+) -> Result<()> {
+    write_parent_task(parent_task, out);
+    request(out);
+    out.write_vint(copies.len() as i32);
+    for c in copies {
+        c.index.write(out);
+        out.write_vint(c.shard);
+        c.routing.write(out, version)?;
+    }
+    out.write_string(node_id);
+    Ok(())
+}
+
+/// The node request read back: the parent task, the indices level
+/// request, the copies and the node id
+pub fn read_node_request<R>(
+    body: &[u8],
+    version: TransportVersion,
+    request: impl FnOnce(&mut StreamIn<'_>) -> Result<R>,
+) -> Result<(ParentTask, R, Vec<ShardCopy>, String)> {
+    let mut input = StreamIn::new(body);
+    let parent_task = read_parent_task(&mut input)?;
+    let request = request(&mut input)?;
+    let n = input.read_count()?;
+    let mut copies = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        let index = Index::read(&mut input)?;
+        let shard = input.read_vint()?;
+        let routing = ShardRouting::read(&mut input, version)?;
+        copies.push(ShardCopy { index, shard, routing });
+    }
+    let node_id = input.read_string()?;
+    if input.remaining() > 0 {
+        return Err(StreamError(format!("the node request has {} bytes left after its end", input.remaining())).into());
+    }
+    Ok((parent_task, request, copies, node_id))
+}
+
+/// TransportBroadcastByNodeAction.NodeResponse: the node, the number of
+/// copies it was asked about, a result per copy that answered (each
+/// optional on the wire) and the failures (absent from a node that sent
+/// none)
+#[derive(Debug, Clone)]
+pub struct NodeResponse<T> {
+    pub node_id: String,
+    pub total_shards: i32,
+    pub results: Vec<T>,
+    /// BroadcastShardOperationFailedException: an ElasticsearchException
+    /// naming its shard in its metadata
+    pub exceptions: Vec<FullException>,
+}
+
+impl<T> NodeResponse<T> {
+    pub fn read(body: &[u8], result: impl Fn(&mut StreamIn<'_>) -> Result<T>) -> Result<NodeResponse<T>> {
+        let mut input = StreamIn::new(body);
+        let node_id = input.read_string()?;
+        let total_shards = input.read_vint()?;
+        let n = input.read_count()?;
+        let mut results = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            // writeOptionalWriteable: a null result is skipped
+            if input.read_bool()? {
+                results.push(result(&mut input)?);
+            }
+        }
+        let mut exceptions = Vec::new();
+        if input.read_bool()? {
+            let n = input.read_count()?;
+            for _ in 0..n {
+                exceptions.push(read_exception_body(&mut input, "BroadcastShardOperationFailedException")?);
+            }
+        }
+        if input.remaining() > 0 {
+            return Err(StreamError(format!("the node response has {} bytes left after its end", input.remaining())).into());
+        }
+        Ok(NodeResponse { node_id, total_shards, results, exceptions })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Method: original.
+    use super::*;
+    use crate::routing_table::ShardState;
+
+    fn started_replica() -> ShardRouting {
+        ShardRouting {
+            current_node_id: Some("n2".to_string()),
+            relocating_node_id: None,
+            primary: false,
+            state: ShardState::Started,
+            recovery_source: None,
+            recovery_priority: None,
+            unassigned_info: None,
+            failed_relocations: 0,
+            allocation_id: Some(("a1".to_string(), None)),
+            expected_shard_size: -1,
+            role: crate::routing_table::Role::Default,
+        }
+    }
+
+    #[test]
+    fn a_stats_node_request_reads_back() {
+        let version = TransportVersion::current();
+        let request = IndicesStatsRequest {
+            broadcast: BroadcastRequest {
+                parent_task: None,
+                indices: vec!["i".to_string()],
+                indices_options: IndicesOptions {
+                    ignore_unavailable: false,
+                    allow_no_indices: true,
+                    match_open: true,
+                    match_closed: true,
+                    include_hidden: false,
+                    allow_alias_to_multiple_indices: true,
+                    allow_closed_indices: true,
+                    allow_selectors: true,
+                    include_failure_indices: false,
+                    ignore_throttled: false,
+                    ignore_aliases: false,
+                    resolve_views: false,
+                    resolve_datasets: false,
+                    resolve_cross_project: false,
+                },
+                timeout: None,
+            },
+            flags: CommonStatsFlags::all(),
+        };
+        let copies = vec![ShardCopy { index: Index { name: "i".to_string(), uuid: "u".to_string() }, shard: 0, routing: started_replica() }];
+        let mut out = StreamOut::new();
+        write_node_request(&mut out, &Some(("n1".to_string(), 7)), |o| request.write(o, version), &copies, "n2", version).unwrap();
+        let (task, read, read_copies, node) =
+            read_node_request(&out.into_bytes(), version, |i| IndicesStatsRequest::read(i, version)).unwrap();
+        assert_eq!((task, read, read_copies, node.as_str()), (Some(("n1".to_string(), 7)), request, copies, "n2"));
+    }
+
+    #[test]
+    fn a_node_response_reads_back() {
+        // NodeResponse.writeTo: the node, the total, the optional
+        // results (one null), then an empty failure list
+        let mut out = StreamOut::new();
+        out.write_string("n2");
+        out.write_vint(2);
+        out.write_vint(2);
+        out.write_bool(true);
+        out.write_long(5);
+        out.write_bool(false);
+        out.write_bool(true);
+        out.write_vint(0);
+        let read = NodeResponse::read(&out.into_bytes(), |i| Ok(i.read_long()?)).unwrap();
+        assert_eq!((read.node_id.as_str(), read.total_shards, read.results, read.exceptions.len()), ("n2", 2, vec![5], 0));
+    }
+}

@@ -21,6 +21,7 @@ pub mod analyze;
 pub use es_index::auto_create;
 pub mod can_match;
 pub mod bulk_by_query;
+pub mod broadcast_by_node;
 pub mod capabilities;
 pub mod cat;
 pub mod cat_actions;

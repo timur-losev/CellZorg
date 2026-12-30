@@ -603,6 +603,28 @@ fn read_stack_trace(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Vec<Fu
     Ok(suppressed)
 }
 
+/// ElasticsearchException(StreamInput) of a class without fields of its
+/// own, read where the stream carries the exception itself, not its id
+/// (a list of exceptions of one class): the message, the cause, the stack
+/// trace, the headers and the metadata.
+pub fn read_exception_body(input: &mut StreamIn<'_>, class: &str) -> es_codec::stream::Result<FullException> {
+    Ok(FullException {
+        class: class.to_string(),
+        is_elasticsearch: true,
+        message: input.read_optional_string()?,
+        cause: read_full_exception(input)?.map(Box::new),
+        suppressed: read_stack_trace(input)?,
+        headers: read_map_of_lists(input)?,
+        metadata: read_map_of_lists(input)?,
+        status: None,
+        wrapped_name: None,
+        parse_location: None,
+        phase: None,
+        shard_failures: Vec::new(),
+        shard_target: None,
+    })
+}
+
 /// StreamInput.readOptionalException, read in full: a JDK exception by its
 /// code, an Elasticsearch one by its id, with the fields of the classes
 /// whose own fields are known (a failure for the others).

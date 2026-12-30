@@ -71,7 +71,7 @@ fn failed(node_id: &str, cause: EsException) -> EsException {
 }
 
 /// A node level request's failure as TransportNodesAction reports it
-fn failed_node(node_id: &str, error: RequestError) -> EsException {
+pub(crate) fn failed_node(node_id: &str, error: RequestError) -> EsException {
     let cause = match error {
         RequestError::Remote(r) => match r.full {
             Some(full) => crate::ccs::es_exception(&full),

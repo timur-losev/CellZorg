@@ -106,6 +106,13 @@ impl IndicesOptions {
         ..IndicesOptions::LENIENT_EXPAND_OPEN
     };
 
+    /// IndicesOptions.LENIENT_EXPAND_OPEN_CLOSED_HIDDEN
+    /// (lenientExpandHidden()).
+    pub const LENIENT_EXPAND_OPEN_CLOSED_HIDDEN: IndicesOptions = IndicesOptions {
+        include_hidden: true,
+        ..IndicesOptions::LENIENT_EXPAND_OPEN_CLOSED
+    };
+
     /// IndicesOptions.STRICT_EXPAND_OPEN_FORBID_CLOSED
     /// (BroadcastRequest.DEFAULT_INDICES_OPTIONS).
     pub const STRICT_EXPAND_OPEN_FORBID_CLOSED: IndicesOptions = IndicesOptions {

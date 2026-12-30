@@ -587,52 +587,59 @@ fn wire_by_shard(
     Ok(out)
 }
 
+/// A ShardStats a joined node sent, with the routing fields it prints
+/// (`what` names the answer it came in, for a failure to read it)
+pub(crate) fn shard_stats_from_wire(
+    node_id: &str,
+    what: &str,
+    c: &es_transport::node_stats_answer::WireShardStats,
+) -> Result<es_index::stats::ShardStats, EsException> {
+    use es_index::stats::{CommitStats, RetentionLeaseStats, ShardStats, ShardStatsRouting};
+    let commit_stats = match &c.commit {
+        None => None,
+        Some(commit) => Some(CommitStats {
+            user_data: commit.user_data.clone(),
+            generation: commit.generation,
+            id: commit.id.clone().ok_or_else(|| {
+                crate::node_fanout::unreadable(
+                    node_id,
+                    what,
+                    es_codec::stream::StreamError("a commit without an id is not supported yet".to_string()),
+                )
+            })?,
+            num_docs: commit.num_docs,
+            num_leaves: commit.num_leaves,
+        }),
+    };
+    Ok(ShardStats {
+        shard_routing: ShardStatsRouting {
+            state: c.routing.state.name().to_string(),
+            primary: c.routing.primary,
+            current_node_id: c.routing.current_node_id.clone(),
+            relocating_node_id: c.routing.relocating_node_id.clone(),
+        },
+        common_stats: c.stats.clone(),
+        commit_stats,
+        seq_no_stats: c.seq_no.clone(),
+        retention_lease_stats: c.retention_leases.clone().map(|r| RetentionLeaseStats { retention_leases: r }),
+        // requireNonNullElse(dataPath, statePath)
+        data_path: c.data_path.clone().unwrap_or_else(|| c.state_path.clone()),
+        state_path: c.state_path.clone(),
+        is_custom_data_path: c.custom_data_path,
+        is_search_idle: c.search_idle,
+        search_idle_time: c.search_idle_time,
+    })
+}
+
 /// A joined node's NodeIndicesStats for rendering: its copies by index,
 /// each with the routing fields ShardStats prints
 fn joined_indices(node_id: &str, i: &es_transport::node_stats_answer::IndicesSection) -> Result<NodeIndicesStats, EsException> {
-    use es_index::stats::{CommitStats, RetentionLeaseStats, ShardStats, ShardStatsRouting};
     let mut by_shard = Vec::new();
     for (index, shards) in &i.by_shard {
         let mut copies = Vec::new();
         for s in shards {
             for c in &s.copies {
-                let commit_stats = match &c.commit {
-                    None => None,
-                    Some(commit) => Some(CommitStats {
-                        user_data: commit.user_data.clone(),
-                        generation: commit.generation,
-                        id: commit.id.clone().ok_or_else(|| {
-                            crate::node_fanout::unreadable(
-                                node_id,
-                                "node statistics",
-                                es_codec::stream::StreamError("a commit without an id is not supported yet".to_string()),
-                            )
-                        })?,
-                        num_docs: commit.num_docs,
-                        num_leaves: commit.num_leaves,
-                    }),
-                };
-                copies.push((
-                    s.shard as u32,
-                    ShardStats {
-                        shard_routing: ShardStatsRouting {
-                            state: c.routing.state.name().to_string(),
-                            primary: c.routing.primary,
-                            current_node_id: c.routing.current_node_id.clone(),
-                            relocating_node_id: c.routing.relocating_node_id.clone(),
-                        },
-                        common_stats: c.stats.clone(),
-                        commit_stats,
-                        seq_no_stats: c.seq_no.clone(),
-                        retention_lease_stats: c.retention_leases.clone().map(|r| RetentionLeaseStats { retention_leases: r }),
-                        // requireNonNullElse(dataPath, statePath)
-                        data_path: c.data_path.clone().unwrap_or_else(|| c.state_path.clone()),
-                        state_path: c.state_path.clone(),
-                        is_custom_data_path: c.custom_data_path,
-                        is_search_idle: c.search_idle,
-                        search_idle_time: c.search_idle_time,
-                    },
-                ));
+                copies.push((s.shard as u32, shard_stats_from_wire(node_id, "node statistics", c)?));
             }
         }
         by_shard.push(es_index::node_stats::IndexShards { name: index.name.clone(), uuid: index.uuid.clone(), shards: copies });

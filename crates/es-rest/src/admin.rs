@@ -404,35 +404,13 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
 
 /// RestActions.buildBroadcastShardsHeader of a broadcast replication
 /// (TransportBroadcastReplicationAction): each replica failure as a
-/// DefaultShardOperationFailedException, grouped by ExceptionsHelper.groupBy
-/// (one per index and cause)
+/// DefaultShardOperationFailedException
 fn broadcast_replication_shards(total: u32, successful: u32, failures: &[crate::write_replication::CopyFailure]) -> String {
-    let mut grouped: Vec<&crate::write_replication::CopyFailure> = Vec::new();
-    for f in failures {
-        let same = |g: &&crate::write_replication::CopyFailure| {
-            g.index == f.index && g.cause.error_type == f.cause.error_type && g.cause.reason == f.cause.reason
-        };
-        if !grouped.iter().any(same) {
-            grouped.push(f);
-        }
-    }
-    let rendered: Vec<String> = grouped
+    let failures: Vec<crate::broadcast_by_node::ShardFailure> = failures
         .iter()
-        .map(|f| {
-            format!(
-                r#"{{"shard":{},"index":{},"status":"{}","reason":{{{}}}}}"#,
-                f.shard,
-                crate::json::string(&f.index),
-                es_index::errors::status_name(f.cause.status),
-                crate::rest::exception_fields(&f.cause, false)
-            )
-        })
+        .map(|f| crate::broadcast_by_node::ShardFailure { index: f.index.clone(), shard: f.shard, cause: f.cause.clone() })
         .collect();
-    format!(
-        r#"{{"total":{total},"successful":{successful},"failed":{},"failures":[{}]}}"#,
-        failures.len(),
-        rendered.join(",")
-    )
+    crate::broadcast_by_node::shards_header(total, successful, &failures)
 }
 
 /// RestForceMergeAction + TransportForceMergeAction: every shard of each

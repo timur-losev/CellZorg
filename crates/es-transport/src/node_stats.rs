@@ -59,7 +59,7 @@ pub struct NodeStatsRequest {
 }
 
 /// CommonStatsFlags(StreamInput): a flag per bit of a long
-fn read_flags(input: &mut StreamIn<'_>) -> Result<CommonStatsFlags> {
+pub(crate) fn read_flags(input: &mut StreamIn<'_>) -> Result<CommonStatsFlags> {
     let bits = input.read_long()?;
     let flags: BTreeSet<Flag> = Flag::ALL.iter().copied().filter(|f| bits & (1i64 << f.index()) != 0).collect();
     Ok(CommonStatsFlags {
@@ -72,7 +72,7 @@ fn read_flags(input: &mut StreamIn<'_>) -> Result<CommonStatsFlags> {
     })
 }
 
-fn write_flags(out: &mut StreamOut, flags: &CommonStatsFlags) {
+pub(crate) fn write_flags(out: &mut StreamOut, flags: &CommonStatsFlags) {
     let bits = flags.flags.iter().fold(0i64, |b, f| b | (1i64 << f.index()));
     out.write_long(bits);
     out.write_string_collection(&flags.groups);
