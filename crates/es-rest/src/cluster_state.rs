@@ -707,7 +707,7 @@ impl IndexRouting {
     /// The copies of `shard` the routing table lists: those on a node, node
     /// by node in RoutingNodes' order, then the unassigned ones (the
     /// primary first). Each is (on the node, the primary, its copy).
-    fn ordered(&self, shard: usize) -> Vec<(Option<&str>, Option<&ReplicaCopy>)> {
+    pub(crate) fn ordered(&self, shard: usize) -> Vec<(Option<&str>, Option<&ReplicaCopy>)> {
         let copies = self.copies.get(shard).map(Vec::as_slice).unwrap_or_default();
         let mut out: Vec<(Option<&str>, Option<&ReplicaCopy>)> = Vec::new();
         let on = |node: &str| copies.iter().find(|c| c.assigned().is_some_and(|a| a.node_id == node));
@@ -735,7 +735,7 @@ impl IndexRouting {
     }
 
     /// ShardRouting.toXContent of a copy of `ordered`
-    fn copy_xcontent(&self, shard: usize, copy: Option<&ReplicaCopy>) -> String {
+    pub(crate) fn copy_xcontent(&self, shard: usize, copy: Option<&ReplicaCopy>) -> String {
         match copy {
             None => self.primary(shard),
             Some(ReplicaCopy::Assigned(a)) => self.assigned_replica(shard, a),

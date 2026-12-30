@@ -322,7 +322,7 @@ fn clauses(v: &Value) -> Result<Vec<Query>, EsException> {
 
 /// The query builder a query's JSON parses into (fromXContent of the
 /// builders the transport protocol port carries).
-fn query_of(v: &Value) -> Result<Query, EsException> {
+pub(crate) fn query_of(v: &Value) -> Result<Query, EsException> {
     let Value::Object(outer) = v else { return Err(parse_failure("query", v)) };
     let Some((name, body)) = outer.iter().next() else { return Err(EsException::parsing(1, 1, "query malformed, empty clause found")) };
     let mut q = Query { boost: 1.0, name: None, kind: QueryKind::MatchAll };
