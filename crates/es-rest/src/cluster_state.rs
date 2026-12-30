@@ -29,8 +29,8 @@
 // - metadata: the persisted global metadata and the indices' metadata;
 // - routing: every primary started on this node, every replica unassigned
 //   (es-index records why and since when);
-// - no cluster state customs: this node runs none of the services that add
-//   them (health metadata, snapshots and restores in progress).
+// - the cluster state customs: the health metadata (no snapshot or restore
+//   in progress is ever recorded in the state).
 // Indices and the members of Elasticsearch's hash maps (blocks by index,
 // customs, routing nodes) come out in name order (DIVERGENCES D-0011).
 
@@ -248,7 +248,11 @@ pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
             .collect();
         fields.push(format!(r#""routing_nodes":{{"unassigned":[{}],"nodes":{{{}}}}}"#, unassigned.join(","), nodes.join(",")));
     }
-    // Metric::Customs: this node's cluster state has no customs
+    if metrics.contains(&Metric::Customs) {
+        // the customs: the health metadata alone
+        let health = crate::health_metadata::xcontent(&crate::health_metadata::health_metadata(node));
+        fields.push(format!(r#""{}":{health}"#, es_transport::health_metadata::TYPE));
+    }
     Ok(Response::json(200, format!("{{{}}}", fields.join(","))))
 }
 

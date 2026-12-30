@@ -232,7 +232,7 @@ impl Coordinator {
             nodes: true,
             metadata: true,
             blocks: true,
-            customs: false,
+            customs: true,
             indices: Vec::new(),
             indices_options: IndicesOptions {
                 ignore_unavailable: false,

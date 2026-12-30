@@ -101,6 +101,7 @@ pub(crate) mod span_rewrite;
 pub mod features;
 pub mod field_caps;
 pub mod health_report;
+pub(crate) mod health_metadata;
 pub mod fs_probe;
 pub mod os_probe;
 pub mod get_field_mapping;

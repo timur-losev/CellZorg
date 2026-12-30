@@ -28,7 +28,8 @@
 // mode: a cluster state with the nodes and nothing else but what a state
 // cannot be without - the cluster UUID, the coordination metadata and an
 // empty default project (with its index graveyard), an empty routing table
-// for that project, no blocks and no customs.
+// for that project, no blocks and no customs. The customs this node
+// models: HealthMetadata.
 //
 // The other side, a remote cluster connection's sniff (SniffConnectionStrategy
 // sends RemoteClusterStateRequest(SNIFF_REQUEST_TIMEOUT).clear().nodes(true)
@@ -179,6 +180,44 @@ pub struct ServedState {
     pub routing: Vec<IndexRoutingTable>,
     /// the blocks (empty unless asked for)
     pub blocks: ClusterBlocks,
+    /// the state's customs (empty unless asked for)
+    pub customs: Vec<StateCustom>,
+}
+
+/// The cluster state customs this node models (ClusterState.Custom)
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateCustom {
+    /// HealthMetadata ("health")
+    Health(crate::health_metadata::HealthMetadata),
+}
+
+impl StateCustom {
+    /// getWriteableName
+    pub fn name(&self) -> &'static str {
+        match self {
+            StateCustom::Health(_) => crate::health_metadata::TYPE,
+        }
+    }
+
+    /// StreamOutput.writeNamedWriteable: the name, then the custom (each
+    /// supports every compatible version)
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_string(self.name());
+        match self {
+            StateCustom::Health(h) => h.write(out, version),
+        }
+    }
+
+    /// StreamInput.readNamedWriteable of a custom this node models
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> es_codec::stream::Result<StateCustom> {
+        let name = input.read_string()?;
+        match name.as_str() {
+            crate::health_metadata::TYPE => {
+                Ok(StateCustom::Health(crate::health_metadata::HealthMetadata::read(input, version)?))
+            }
+            _ => Err(es_codec::stream::StreamError(format!("the cluster state custom [{name}] is not supported yet"))),
+        }
+    }
 }
 
 /// CompatibilityVersions: a node's transport version and the mappings
@@ -274,6 +313,7 @@ pub struct ReadState {
     pub nodes: Vec<DiscoveryNode>,
     pub routing: Vec<IndexRoutingTable>,
     pub blocks: ClusterBlocks,
+    pub customs: Vec<StateCustom>,
 }
 
 /// ClusterStateResponse(StreamInput) of a state whose parts this node
@@ -327,10 +367,10 @@ pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::
         input.read_vint()?;
     }
     let blocks = ClusterBlocks::read(input, version)?;
-    let customs = input.read_vint()?;
-    if customs != 0 {
-        let name = input.read_string()?;
-        return Err(es_codec::stream::StreamError(format!("the cluster state custom [{name}] is not supported yet")));
+    let n = input.read_vint()?;
+    let mut customs = Vec::new();
+    for _ in 0..n.max(0) {
+        customs.push(StateCustom::read(input, version)?);
     }
     // waitForTimedOut
     input.read_bool()?;
@@ -340,17 +380,12 @@ pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::
             input.remaining()
         )));
     }
-    Ok(ReadState { cluster_name, version: state_version, state_uuid, metadata, master_node_id, nodes, routing, blocks })
+    Ok(ReadState { cluster_name, version: state_version, state_uuid, metadata, master_node_id, nodes, routing, blocks, customs })
 }
 
 /// ClusterStateResponse.writeTo of the state the node shaped for the
-/// request. The state's customs are refused (DIVERGENCES D-0135).
+/// request.
 pub fn respond(request: &RemoteClusterStateRequest, state: &ServedState, version: TransportVersion) -> Result<Vec<u8>, WireException> {
-    if request.customs {
-        return Err(WireException::illegal_argument(
-            "the cluster state's [customs] over the transport protocol is not supported yet",
-        ));
-    }
     if request.wait_for_metadata_version.is_some() {
         return Err(WireException::illegal_argument(
             "waiting for a metadata version over the transport protocol is not supported yet",
@@ -412,8 +447,11 @@ pub fn write_cluster_state(
         write_features(out, &[]);
     }
     state.blocks.write(out, version)?;
-    // the state's customs
-    out.write_vint(0);
+    // VersionedNamedWriteable.writeVersionedWriteables of the customs
+    out.write_vint(state.customs.len() as i32);
+    for c in &state.customs {
+        c.write(out, version);
+    }
     Ok(())
 }
 
@@ -494,6 +532,7 @@ mod tests {
             node_features: vec![("id1".into(), vec!["f".into()])],
             routing: vec![],
             blocks: ClusterBlocks::default(),
+            customs: vec![],
         };
         let r = RemoteClusterStateRequest::read(&mut StreamIn::new(&sniff_request()), TransportVersion::current()).unwrap();
         let body = respond(&r, &state, TransportVersion::current()).unwrap();
@@ -576,6 +615,7 @@ mod tests {
             node_features: vec![],
             routing: state.routing.clone(),
             blocks: state.blocks.clone(),
+            customs: vec![],
         };
         let ours = respond(&request, &served, version).unwrap();
         let back = read_state_response(&ours, version).unwrap();
@@ -641,15 +681,29 @@ mod tests {
             node_features: vec![],
             routing: state.routing.clone(),
             blocks: state.blocks.clone(),
+            customs: vec![],
         };
         let back = read_state_response(&respond(&request, &served, version).unwrap(), version).unwrap();
         assert_eq!(back.metadata, state.metadata);
     }
 
     #[test]
-    fn the_customs_are_refused() {
+    fn the_customs_round_trip() {
+        use crate::health_metadata::{Disk, HealthMetadata};
+        use es_index::byte_size::ByteSizeValue;
         let mut r = RemoteClusterStateRequest::read(&mut StreamIn::new(&sniff_request()), TransportVersion::current()).unwrap();
         r.customs = true;
+        let health = StateCustom::Health(HealthMetadata {
+            disk: Disk {
+                high_watermark: "1b".into(),
+                high_max_headroom: ByteSizeValue::MINUS_ONE,
+                flood_stage_watermark: "1b".into(),
+                flood_stage_max_headroom: ByteSizeValue::MINUS_ONE,
+                frozen_flood_stage_watermark: "95%".into(),
+                frozen_flood_stage_max_headroom: ByteSizeValue::MINUS_ONE,
+            },
+            shard_limits: None,
+        });
         let state = ServedState {
             cluster_name: "c".into(),
             version: 1,
@@ -662,8 +716,10 @@ mod tests {
             node_features: vec![],
             routing: vec![],
             blocks: ClusterBlocks::default(),
+            customs: vec![health.clone()],
         };
-        let e = respond(&r, &state, TransportVersion::current()).unwrap_err();
-        assert_eq!(e.message.as_deref(), Some("the cluster state's [customs] over the transport protocol is not supported yet"));
+        let version = TransportVersion::current();
+        let back = read_state_response(&respond(&r, &state, version).unwrap(), version).unwrap();
+        assert_eq!(back.customs, [health]);
     }
 }

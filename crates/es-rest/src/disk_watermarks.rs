@@ -53,7 +53,7 @@ impl Relative {
     }
 
     /// getStringRep
-    fn string_rep(&self) -> String {
+    pub(crate) fn string_rep(&self) -> String {
         match self {
             Relative::Percent(p) => format!("{}%", format_no_trailing_zeros(*p)),
             Relative::Absolute(b) => b.string_rep(),

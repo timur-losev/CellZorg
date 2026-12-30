@@ -314,6 +314,11 @@ pub(crate) fn served_state(
         node_features: nodes.features,
         routing: parts.routing,
         blocks: parts.blocks,
+        customs: if request.customs {
+            vec![es_transport::cluster_state::StateCustom::Health(crate::health_metadata::health_metadata(node))]
+        } else {
+            Vec::new()
+        },
     })
 }
 

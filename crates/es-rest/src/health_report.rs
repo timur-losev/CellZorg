@@ -74,11 +74,10 @@ const HEALTH_API_ID_PREFIX: &str = "elasticsearch:health:";
 /// default (every primary is active here: the primaries' buffer never
 /// applies)
 const REPLICA_INACTIVE_BUFFER_MILLIS: i64 = 25_000;
-/// health.shard_capacity.unhealthy_threshold.{yellow,red} defaults
-const SHARD_CAPACITY_THRESHOLD_YELLOW: i64 = 10;
-const SHARD_CAPACITY_THRESHOLD_RED: i64 = 5;
-/// ShardLimitValidator.SETTING_CLUSTER_MAX_SHARDS_PER_NODE_FROZEN default
-const MAX_SHARDS_PER_NODE_FROZEN: i64 = 3000;
+/// health.shard_capacity.unhealthy_threshold.{yellow,red}: the health
+/// metadata's, which cannot be set here
+const SHARD_CAPACITY_THRESHOLD_YELLOW: i64 = crate::health_metadata::SHARD_CAPACITY_UNHEALTHY_THRESHOLD_YELLOW as i64;
+const SHARD_CAPACITY_THRESHOLD_RED: i64 = crate::health_metadata::SHARD_CAPACITY_UNHEALTHY_THRESHOLD_RED as i64;
 
 /// ReferenceDocs.CLUSTER_SHARD_LIMIT as a 9.6 release renders it
 const CLUSTER_SHARD_LIMIT_DOCS: &str = "https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/\
@@ -757,6 +756,11 @@ fn capacity_status(max_per_node: i64, nodes: i64, current_open: i64, group_shard
 /// ShardsCapacityHealthIndicatorService.calculate and mergeIndicators
 fn shards_capacity(node: &Node, svc: &IndicesService, verbose: bool) -> IndicatorResult {
     const NAME: &str = "shards_capacity";
+    // the shard limits of the state's health metadata
+    let limits = crate::health_metadata::health_metadata(node).shard_limits;
+    let (max_per_node, max_per_node_frozen) = limits.map_or((0, 0), |l| {
+        (i64::from(l.max_shards_per_node), i64::from(l.max_shards_per_node_frozen))
+    });
     let current_open = svc.total_open_shards();
     // LimitGroup.FROZEN.numberOfNodes: the data nodes with data_frozen
     let frozen_nodes = i64::from(node.local.roles.contains(&"data_frozen"))
@@ -768,14 +772,9 @@ fn shards_capacity(node: &Node, svc: &IndicesService, verbose: bool) -> Indicato
     let groups = [
         (
             "data",
-            capacity_status(
-                svc.cluster_settings().max_shards_per_node(),
-                svc.normal_data_nodes(),
-                current_open,
-                current_open,
-            ),
+            capacity_status(max_per_node, svc.normal_data_nodes(), current_open, current_open),
         ),
-        ("frozen", capacity_status(MAX_SHARDS_PER_NODE_FROZEN, frozen_nodes, current_open, 0)),
+        ("frozen", capacity_status(max_per_node_frozen, frozen_nodes, current_open, 0)),
     ];
     let status = groups.iter().map(|(_, (s, _))| *s).max().unwrap_or(HealthStatus::Green);
     let mut symptom = String::new();
