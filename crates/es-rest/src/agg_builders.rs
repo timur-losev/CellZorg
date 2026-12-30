@@ -14,6 +14,11 @@
 //     tie-breaker), BucketOrder.java (compound)
 //   metrics/{Min,Max,Sum,Avg,ValueCount,Stats,ExtendedStats,Cardinality}AggregationBuilder.java
 //     (their parsers; extended_stats' sigma 2.0)
+//   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder}.java
+//     (PARSER, parseStringOffset, order), bucket/histogram/DateIntervalWrapper.java
+//     (declareIntervalFields), bucket/histogram/{DoubleBounds,LongBounds}.java (PARSER)
+//   bucket/range/{RangeAggregationBuilder,DateRangeAggregationBuilder}.java (PARSER),
+//     bucket/range/RangeAggregator.java (Range.PARSER and its constructor)
 //   bucket/filter/{FilterAggregationBuilder,FiltersAggregationBuilder}.java
 //     (parse: keyed filters sorted by key, the other bucket),
 //     bucket/missing/MissingAggregationBuilder.java,
@@ -31,7 +36,8 @@
 use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
-    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, FiltersBuilder, IncludeExclude, MetricType, TermsBuilder, ValuesSource,
+    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
+    IncludeExclude, IntervalType, LongBounds, MetricType, RangeBuilder, TermsBuilder, ValuesSource, WireRange,
 };
 use serde_json::Value;
 
@@ -159,6 +165,9 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         "filters" => BuilderKind::Filters(Box::new(filters(name, body)?)),
         "missing" => BuilderKind::Missing(values_source(body)?),
         "global" => BuilderKind::Global,
+        "histogram" => BuilderKind::Histogram(Box::new(histogram(body)?)),
+        "date_histogram" => BuilderKind::DateHistogram(Box::new(date_histogram(body)?)),
+        "range" | "date_range" => BuilderKind::Range(Box::new(range(ty == "date_range", body)?)),
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -197,7 +206,7 @@ fn terms(body: &serde_json::Map<String, Value>) -> Result<TermsBuilder, EsExcept
                     other => return Err(EsException::illegal_argument(format!("Unknown collect mode [{other}]"))),
                 })
             }
-            "order" => t.order = terms_order(v)?,
+            "order" => t.order = bucket_order(v)?,
             _ => {}
         }
     }
@@ -209,7 +218,7 @@ fn terms(body: &serde_json::Map<String, Value>) -> Result<TermsBuilder, EsExcept
 /// order(List): one order kept (a key order alone, any other with the key
 /// ascending after it); several as a compound order, the key ascending
 /// added unless the last is a key order
-fn terms_order(v: &Value) -> Result<BucketOrder, EsException> {
+fn bucket_order(v: &Value) -> Result<BucketOrder, EsException> {
     let items: Vec<&Value> = match v {
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
@@ -242,6 +251,149 @@ fn terms_order(v: &Value) -> Result<BucketOrder, EsException> {
             BucketOrder::Compound(orders)
         }
     })
+}
+
+/// HistogramAggregationBuilder.PARSER over its defaults: ordered by key
+/// ascending, min_doc_count 0, offset 0
+fn histogram(body: &serde_json::Map<String, Value>) -> Result<HistogramBuilder, EsException> {
+    let double = |v: &Value, what: &str| -> Result<f64, EsException> {
+        match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.parse().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| EsException::illegal_argument(format!("[{what}] is not a number: {v}")))
+    };
+    let bounds = |v: &Value| -> Result<DoubleBounds, EsException> {
+        Ok(DoubleBounds {
+            min: v.get("min").filter(|m| !m.is_null()).map(|m| double(m, "min")).transpose()?,
+            max: v.get("max").filter(|m| !m.is_null()).map(|m| double(m, "max")).transpose()?,
+        })
+    };
+    let mut h = HistogramBuilder {
+        source: values_source(body)?,
+        order: BucketOrder::KeyAsc,
+        keyed: false,
+        min_doc_count: 0,
+        interval: 0.0,
+        offset: 0.0,
+        extended_bounds: None,
+        hard_bounds: None,
+    };
+    for (k, v) in body {
+        match k.as_str() {
+            "interval" => h.interval = double(v, k)?,
+            "offset" => h.offset = double(v, k)?,
+            "keyed" => h.keyed = boolean(v),
+            "min_doc_count" => h.min_doc_count = int(v, k)?,
+            "extended_bounds" => h.extended_bounds = Some(bounds(v)?),
+            "hard_bounds" => h.hard_bounds = Some(bounds(v)?),
+            "order" => h.order = bucket_order(v)?,
+            _ => {}
+        }
+    }
+    Ok(h)
+}
+
+/// DateHistogramAggregationBuilder.PARSER over its defaults: the
+/// calendar or fixed interval (DateIntervalWrapper), the offset as
+/// milliseconds (parseStringOffset of a text), bounds as numbers or texts
+/// (LongBounds.PARSER)
+fn date_histogram(body: &serde_json::Map<String, Value>) -> Result<DateHistogramBuilder, EsException> {
+    let long_bounds = |v: &Value| -> LongBounds {
+        let mut b = LongBounds { min: None, max: None, min_text: None, max_text: None };
+        for (key, long, text) in [("min", &mut b.min, &mut b.min_text), ("max", &mut b.max, &mut b.max_text)] {
+            match v.get(key) {
+                Some(Value::String(s)) => *text = Some(s.clone()),
+                Some(Value::Number(n)) => *long = n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+                _ => {}
+            }
+        }
+        b
+    };
+    let mut d = DateHistogramBuilder {
+        source: values_source(body)?,
+        order: BucketOrder::KeyAsc,
+        keyed: false,
+        min_doc_count: 0,
+        interval: None,
+        interval_type: IntervalType::None,
+        offset: 0,
+        extended_bounds: None,
+        hard_bounds: None,
+    };
+    for (k, v) in body {
+        match k.as_str() {
+            "calendar_interval" => {
+                d.interval = Some(text(v));
+                d.interval_type = IntervalType::Calendar;
+            }
+            "fixed_interval" => {
+                d.interval = Some(text(v));
+                d.interval_type = IntervalType::Fixed;
+            }
+            "offset" => {
+                d.offset = match v {
+                    Value::Number(n) => n.as_i64().unwrap_or_default(),
+                    other => parse_string_offset(&text(other))?,
+                }
+            }
+            "keyed" => d.keyed = boolean(v),
+            "min_doc_count" => d.min_doc_count = int(v, k)?,
+            "extended_bounds" => d.extended_bounds = Some(long_bounds(v)),
+            "hard_bounds" => d.hard_bounds = Some(long_bounds(v)),
+            "order" => d.order = bucket_order(v)?,
+            _ => {}
+        }
+    }
+    Ok(d)
+}
+
+/// DateHistogramAggregationBuilder.parseStringOffset: a signed time value
+fn parse_string_offset(offset: &str) -> Result<i64, EsException> {
+    let what = "DateHistogramAggregationBuilder.parseOffset";
+    Ok(match offset.strip_prefix('-') {
+        Some(rest) => -es_index::settings::parse_time_value(rest, what)?,
+        None => es_index::settings::parse_time_value(offset.strip_prefix('+').unwrap_or(offset), what)?,
+    })
+}
+
+/// RangeAggregationBuilder.PARSER and DateRangeAggregationBuilder.PARSER:
+/// the ranges in the request's order, each bound a number or a text (an
+/// open bound infinite, its original value too), keyed off by default
+fn range(date: bool, body: &serde_json::Map<String, Value>) -> Result<RangeBuilder, EsException> {
+    let mut r = RangeBuilder { date, source: values_source(body)?, ranges: Vec::new(), keyed: false };
+    for (k, v) in body {
+        match (k.as_str(), v) {
+            ("keyed", v) => r.keyed = boolean(v),
+            ("ranges", Value::Array(items)) => {
+                for item in items {
+                    let bound = |key: &str| -> (Option<f64>, Option<String>) {
+                        match item.get(key) {
+                            Some(Value::Number(n)) => (n.as_f64(), None),
+                            Some(Value::String(s)) => (None, Some(s.clone())),
+                            _ => (None, None),
+                        }
+                    };
+                    let (from, from_text) = bound("from");
+                    let (to, to_text) = bound("to");
+                    let from = from.unwrap_or(f64::NEG_INFINITY);
+                    let to = to.unwrap_or(f64::INFINITY);
+                    r.ranges.push(WireRange {
+                        key: item.get("key").filter(|k| !k.is_null()).map(text),
+                        from_text,
+                        to_text,
+                        from,
+                        to,
+                        original_from: Some(from),
+                        original_to: Some(to),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(r)
 }
 
 /// IncludeExclude.parseInclude and parseExclude, merged: regular
@@ -342,13 +494,34 @@ mod tests {
         assert_eq!(t.order, BucketOrder::Compound(vec![BucketOrder::CountDesc, BucketOrder::KeyAsc]));
         let BuilderKind::Metric { ty: MetricType::Max, source } = &tree.aggs[0].subs.aggs[0].kind else { panic!("max") };
         assert_eq!(source.missing, Generic::Int(3));
-        let order = |v| terms_order(&v).unwrap();
+        let order = |v| bucket_order(&v).unwrap();
         assert_eq!(order(serde_json::json!({"_key": "desc"})), BucketOrder::KeyDesc);
         assert_eq!(order(serde_json::json!({"_count": "asc"})), BucketOrder::Compound(vec![BucketOrder::CountAsc, BucketOrder::KeyAsc]));
         assert_eq!(
             order(serde_json::json!([{"m": "desc"}, {"_key": "asc"}])),
             BucketOrder::Compound(vec![BucketOrder::Aggregation { path: "m".into(), asc: false }, BucketOrder::KeyAsc])
         );
+    }
+
+    #[test]
+    fn histograms_and_ranges_take_their_builders_defaults() {
+        let tree = tree_of(&serde_json::json!({
+            "h": {"histogram": {"field": "n", "interval": 5, "extended_bounds": {"min": 0}}},
+            "d": {"date_histogram": {"field": "d", "fixed_interval": "1h", "offset": "-30m", "extended_bounds": {"min": "now-1d", "max": 5}}},
+            "r": {"date_range": {"field": "d", "ranges": [{"to": "now"}, {"key": 1, "from": 10}]}}
+        }))
+        .unwrap();
+        let BuilderKind::Histogram(h) = &tree.aggs[0].kind else { panic!("histogram") };
+        assert_eq!((h.order.clone(), h.min_doc_count, h.interval, h.offset), (BucketOrder::KeyAsc, 0, 5.0, 0.0));
+        assert_eq!(h.extended_bounds, Some(DoubleBounds { min: Some(0.0), max: None }));
+        let BuilderKind::DateHistogram(d) = &tree.aggs[1].kind else { panic!("date_histogram") };
+        assert_eq!((d.interval.as_deref(), d.interval_type, d.offset), (Some("1h"), IntervalType::Fixed, -1_800_000));
+        assert_eq!(d.extended_bounds, Some(LongBounds { min: None, max: Some(5), min_text: Some("now-1d".into()), max_text: None }));
+        let BuilderKind::Range(r) = &tree.aggs[2].kind else { panic!("range") };
+        assert!(r.date && !r.keyed);
+        assert_eq!(r.ranges[0].to_text.as_deref(), Some("now"));
+        assert_eq!((r.ranges[0].from, r.ranges[0].original_from), (f64::NEG_INFINITY, Some(f64::NEG_INFINITY)));
+        assert_eq!((r.ranges[1].key.as_deref(), r.ranges[1].from, r.ranges[1].to), (Some("1"), 10.0, f64::INFINITY));
     }
 
     #[test]

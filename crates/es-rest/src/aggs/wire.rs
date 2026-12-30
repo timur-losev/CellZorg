@@ -2783,7 +2783,8 @@ fn with_agg_params(script: &es_transport::update::Script, agg: Option<&Generic>)
 /// (`specs`): each wire result as the shard result this node's own shards
 /// give (the inverse of shard_result), for the final reduce. The result
 /// types read: terms, the numeric metrics, cardinality, the single bucket
-/// aggregations and filters; the others are not supported.
+/// aggregations, filters, histograms and ranges; the others are not
+/// supported.
 pub(crate) fn shard_aggs_of(specs: &[super::AggSpec], aggs: Vec<InternalAggregation>) -> Result<Vec<ShardAgg>, EsException> {
     if specs.len() != aggs.len() {
         return Err(EsException::internal(format!("{} aggregation results for {} aggregations", aggs.len(), specs.len())));
@@ -2805,6 +2806,24 @@ fn format_of(f: &DocValueFormat) -> Result<Format, EsException> {
         }
         DocValueFormat::Decimal(pattern) => super::decimal_format(pattern).map_err(crate::action::dsl_exception)?,
         other => return Err(not_supported(&format!("an aggregation result in the format {other:?} from another node"))),
+    })
+}
+
+/// The HistFormat of a histogram's or a range's DocValueFormat
+fn hist_format_of(f: &DocValueFormat) -> Result<HistFormat, EsException> {
+    Ok(match f {
+        DocValueFormat::Raw => HistFormat::Raw,
+        DocValueFormat::DateTime { pattern, locale, zone, nanos: false, .. } => {
+            let locale = es_data::date::parse_locale(locale).ok_or_else(|| EsException::internal(format!("an unknown locale [{locale}]")))?;
+            let formatter = es_data::date::mapped_formatter(pattern, locale)
+                .map_err(|e| EsException::internal(format!("the date format [{pattern}] of a shard result: {e:?}")))?;
+            let zone = es_data::java_time::TimeZone::of(zone).ok_or_else(|| EsException::internal(format!("an unknown time zone [{zone}]")))?;
+            HistFormat::Date(formatter, zone)
+        }
+        DocValueFormat::Decimal(pattern) => HistFormat::Decimal(
+            es_data::java_text::interned(pattern).map_err(|e| EsException::internal(format!("the decimal format [{pattern}]: {e:?}")))?,
+        ),
+        other => return Err(not_supported(&format!("a histogram or range in the format {other:?} from another node"))),
     })
 }
 
@@ -2848,6 +2867,61 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
                 }),
         ),
         InternalBody::Single { doc_count, aggs, .. } => ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: subs(aggs)? },
+        // a histogram's buckets by key ascending, each double key as a
+        // sortable long; with min_doc_count 0, the sub-aggregations' empty
+        // results
+        InternalBody::Histogram(h) => {
+            let mut buckets = h
+                .buckets
+                .into_iter()
+                .map(|x| {
+                    Ok(Bucket {
+                        key: core_codec_lucene::segment_writer::double_to_sortable_long(x.key),
+                        count: x.doc_count.max(0) as u64,
+                        subs: subs(x.aggs)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by_key(|x| x.key);
+            ShardAgg::Histogram {
+                format: hist_format_of(&h.format)?,
+                buckets,
+                empty: h.empty.map(|e| subs(e.aggs)).transpose()?,
+                bounds: None,
+            }
+        }
+        // a date histogram's, with the shard's parsed, rounded extended
+        // bounds
+        InternalBody::DateHistogram(h) => {
+            if h.downsampled_results_offset {
+                return Err(not_supported("a date histogram over downsampled indices"));
+            }
+            let mut buckets = h
+                .buckets
+                .into_iter()
+                .map(|x| Ok(Bucket { key: x.key, count: x.doc_count.max(0) as u64, subs: subs(x.aggs)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by_key(|x| x.key);
+            let (empty, bounds) = match h.empty {
+                Some(e) => (Some(subs(e.aggs)?), e.bounds.map(|b| (b.min, b.max))),
+                None => (None, None),
+            };
+            ShardAgg::Histogram { format: hist_format_of(&h.format)?, buckets, empty, bounds }
+        }
+        // each range's bucket, its bounds the original ones
+        InternalBody::Range { format, buckets, .. } => {
+            let format = match format {
+                DocValueFormat::Bool => super::range::RangeFormat::Boolean,
+                other => super::range::RangeFormat::Numeric(hist_format_of(&other)?),
+            };
+            let mut ranges = Vec::new();
+            let mut counts = Vec::new();
+            for x in buckets {
+                ranges.push(super::range::Built { key: x.key, from: x.from, to: x.to, original_from: x.from, original_to: x.to });
+                counts.push((x.doc_count.max(0) as u64, subs(x.aggs)?));
+            }
+            ShardAgg::Range(Box::new(super::range::ShardRange { format, ranges, buckets: counts }))
+        }
         InternalBody::Filters { buckets, .. } => ShardAgg::Filters(
             buckets.into_iter().map(|b| Ok((b.doc_count.max(0) as u64, subs(b.aggs)?))).collect::<Result<Vec<_>, EsException>>()?,
         ),

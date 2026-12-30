@@ -32,7 +32,8 @@
 // the cross-cluster search writes it (ccs.rs source_of: queries, paging,
 // track_total_hits, the fetch options), with its sorts and its
 // aggregations (agg_builders.rs: terms, the numeric metrics, cardinality,
-// filter, filters, missing, global, nested and reverse_nested; each shard
+// filter, filters, missing, global, nested, reverse_nested, histogram,
+// date_histogram, range and date_range; each shard
 // then queried alone, as with search.batched_query_phase false, its results
 // read back into this node's shard results and reduced as its own are); a
 // source asking for more (other aggregations, pipeline aggregations, a
