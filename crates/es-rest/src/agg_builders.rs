@@ -64,7 +64,7 @@ use es_codec::stream::Generic;
 use es_index::errors::EsException;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBuilder, DoubleBounds, FiltersBuilder, HistogramBuilder,
-    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MetricType, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
+    CompositeBuilder, CompositeSource, CompositeSourceKind, FieldConfig, IncludeExclude, IntervalType, LongBounds, MatrixStatsBuilder, MetricType, PercentilesBuilder, PercentilesConfig, PipelineBuilder, RangeBuilder, MISSING_ORDERS, TermsBuilder, ValuesSource, WireRange,
 };
 use es_codec::stream::StreamOut;
 use serde_json::Value;
@@ -283,7 +283,8 @@ fn builder(name: &str, ty: &str, value: &Value) -> Result<BuilderKind, EsExcepti
         "weighted_avg" => weighted_avg(body)?,
         "composite" => composite(body)?,
         "ip_range" | "ip_prefix" | "geo_bounds" | "geo_centroid" | "geohash_grid" | "geotile_grid" | "geo_distance" | "adjacency_matrix"
-        | "sampler" | "diversified_sampler" | "significant_terms" | "significant_text" | "rare_terms" => parsed(name, ty, body)?,
+        | "sampler" | "diversified_sampler" | "significant_terms" | "significant_text" | "rare_terms" | "auto_date_histogram"
+        | "variable_width_histogram" | "matrix_stats" | "random_sampler" | "time_series" | "children" | "parent" => parsed(name, ty, body)?,
         "nested" => BuilderKind::Nested(body.get("path").map(text).unwrap_or_default()),
         "reverse_nested" => BuilderKind::ReverseNested(body.get("path").map(text)),
         other => return Err(not_supported(&format!("the [{other}] aggregation"))),
@@ -383,7 +384,8 @@ fn bucket_order(v: &Value) -> Result<BucketOrder, EsException> {
 fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result<BuilderKind, EsException> {
     use crate::aggs::AggKind;
     use es_transport::aggregations::{
-        GeoDistanceBuilder, GeoGridBuilder, IpPrefixBuilder, RareTermsBuilder, SignificantTermsBuilder, SignificantTextBuilder, DISTANCE_UNITS,
+        AutoDateHistogramBuilder, GeoDistanceBuilder, GeoGridBuilder, IpPrefixBuilder, RareTermsBuilder, SignificantTermsBuilder,
+        SignificantTextBuilder, DISTANCE_UNITS,
     };
     let kind = crate::aggs::typed_kind(name, ty, body).map_err(crate::action::dsl_exception)?;
     let source = || values_source(body);
@@ -469,8 +471,54 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
             max_docs_per_value: d.max_docs_per_value,
             execution_hint: d.execution_hint,
         },
+        // AutoDateHistogramAggregationBuilder: the values source (with the
+        // time zone), the target and the minimum interval as given
+        AggKind::AutoDateHistogram(a) => BuilderKind::AutoDateHistogram(Box::new(AutoDateHistogramBuilder {
+            source: source()?,
+            num_buckets: a.buckets,
+            minimum_interval: body.get("minimum_interval").map(text),
+        })),
+        // VariableWidthHistogramAggregationBuilder.innerWriteTo: the target
+        // alone (shard_size and initial_buffer are not sent, so a data
+        // node uses their defaults)
+        AggKind::VariableWidthHistogram(v) => BuilderKind::VariableWidthHistogram { source: source()?, num_buckets: v.buckets },
+        AggKind::MatrixStats(m) => {
+            if body.contains_key("value_type") {
+                return Err(not_supported("a [matrix_stats] aggregation with a value type"));
+            }
+            BuilderKind::MatrixStats(Box::new(matrix_stats(body, m.format.clone())))
+        }
+        AggKind::RandomSampler(r) => BuilderKind::RandomSampler { probability: r.probability, seed: r.seed, shard_seed: r.shard_seed },
+        AggKind::TimeSeries(t) => BuilderKind::TimeSeries { keyed: t.keyed, size: t.size },
+        AggKind::Join(j) => BuilderKind::Join { children: j.children, source: source()?, child_type: j.child_type.clone() },
         _ => return Err(not_supported(&format!("the [{ty}] aggregation"))),
     })
+}
+
+/// ArrayValuesSourceParser's builder: the fields as a list (one field a
+/// singleton list), the missing values in a HashMap (each as
+/// XContentParser.objectText reads it), the format and the mode
+/// (MultiValueMode, AVG unless given)
+fn matrix_stats(body: &serde_json::Map<String, Value>, format: Option<String>) -> MatrixStatsBuilder {
+    use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
+    let fields = match body.get("fields") {
+        Some(Value::Array(items)) => Generic::List(items.iter().map(|v| Generic::String(text(v))).collect()),
+        Some(v) => Generic::List(vec![Generic::String(text(v))]),
+        None => Generic::List(Vec::new()),
+    };
+    let missing = match body.get("missing") {
+        Some(Value::Object(m)) => {
+            let entries: Vec<(String, Generic)> = m.iter().map(|(k, v)| (k.clone(), generic(v))).collect();
+            let order = hash_code_order(&entries.iter().map(|(k, _)| string_hash_code(k)).collect::<Vec<_>>());
+            Generic::Map { linked: false, entries: order.into_iter().map(|i| (Generic::String(entries[i].0.clone()), entries[i].1.clone())).collect() }
+        }
+        _ => Generic::Map { linked: false, entries: Vec::new() },
+    };
+    let mode = body
+        .get("mode")
+        .and_then(|m| es_transport::aggregations::MULTI_VALUE_MODES.iter().position(|n| n.eq_ignore_ascii_case(&text(m))))
+        .unwrap_or(1);
+    MatrixStatsBuilder { fields, value_type: None, format, missing, mode }
 }
 
 /// The bucket count thresholds of a significant terms or text builder
@@ -1028,7 +1076,7 @@ mod tests {
         assert_eq!(f.filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
-        assert!(tree_of(&serde_json::json!({"h": {"matrix_stats": {"fields": ["p"]}}})).is_err());
+        assert!(tree_of(&serde_json::json!({"h": {"top_hits": {}}})).is_err());
     }
 
     #[test]
@@ -1108,6 +1156,38 @@ mod tests {
         assert!(s.include_exclude.is_some() && s.background_filter.is_none());
         let BuilderKind::RareTerms(r) = &tree.aggs[1].kind else { panic!("rare_terms") };
         assert_eq!((r.max_doc_count, r.include_exclude.is_none()), (1, true));
+    }
+
+    #[test]
+    fn histograms_samplers_series_joins_and_matrices_take_their_builders_defaults() {
+        let tree = tree_of(&serde_json::json!({
+            "a": {"auto_date_histogram": {"field": "d", "minimum_interval": "day"}},
+            "w": {"variable_width_histogram": {"field": "v", "shard_size": 100}},
+            "m": {"matrix_stats": {"fields": "v", "missing": {"a": 1, "zz": 2.5}}},
+            "mm": {"matrix_stats": {"fields": ["v", "w"], "mode": "max"}},
+            "r": {"random_sampler": {"probability": 0.25, "seed": 9}},
+            "t": {"time_series": {}},
+            "c": {"children": {"type": "answer"}}
+        }))
+        .unwrap();
+        let BuilderKind::AutoDateHistogram(a) = &tree.aggs[0].kind else { panic!("auto_date_histogram") };
+        assert_eq!((a.num_buckets, a.minimum_interval.as_deref()), (10, Some("day")));
+        assert!(matches!(tree.aggs[1].kind, BuilderKind::VariableWidthHistogram { num_buckets: 10, .. }));
+        let BuilderKind::MatrixStats(m) = &tree.aggs[2].kind else { panic!("matrix_stats") };
+        assert_eq!(m.fields, Generic::List(vec![Generic::String("v".into())]));
+        // the missing values in a Java HashMap's order: "zz" hashes to bucket 0
+        let keys = match &m.missing {
+            Generic::Map { linked: false, entries } => entries.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(keys, [(Generic::String("zz".into()), Generic::Double(2.5)), (Generic::String("a".into()), Generic::Int(1))]);
+        assert_eq!(m.mode, 1);
+        let BuilderKind::MatrixStats(mm) = &tree.aggs[3].kind else { panic!("matrix_stats") };
+        assert_eq!((mm.mode, &mm.missing), (4, &Generic::Map { linked: false, entries: Vec::new() }));
+        assert_eq!(tree.aggs[4].kind, BuilderKind::RandomSampler { probability: 0.25, seed: 9, shard_seed: None });
+        assert_eq!(tree.aggs[5].kind, BuilderKind::TimeSeries { keyed: true, size: 65536 });
+        assert!(matches!(&tree.aggs[6].kind, BuilderKind::Join { children: true, child_type, .. } if child_type == "answer"));
+        assert!(tree_of(&serde_json::json!({"m": {"matrix_stats": {"fields": ["v"], "value_type": "long"}}})).is_err());
     }
 
     #[test]

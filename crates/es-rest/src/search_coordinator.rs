@@ -37,7 +37,10 @@
 // median_absolute_deviation, weighted_avg, composite, ip_range, ip_prefix,
 // geo_bounds, geo_centroid, geohash_grid, geotile_grid, geo_distance,
 // adjacency_matrix, sampler, diversified_sampler, significant_terms,
-// significant_text and rare_terms, and the pipeline aggregations of
+// significant_text, rare_terms, auto_date_histogram,
+// variable_width_histogram, matrix_stats, random_sampler (this node's
+// reduce taking the seeds of the builders sent), time_series, children
+// and parent, and the pipeline aggregations of
 // bucket metrics, cumulative_sum, derivative, serial_diff, bucket_script,
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results
@@ -451,6 +454,20 @@ fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// A random sampler the request gave no seed draws one as it is parsed
+/// (Randomness.get().nextInt()); the coordinator parses the request once,
+/// so the seed its result shows is the one the shards sampled with: this
+/// node's own parse of the aggregations takes the sent builders' seeds
+fn same_seeds(specs: &mut [crate::aggs::AggSpec], sent: &[es_transport::aggregations::AggregationBuilder]) {
+    for spec in specs {
+        let Some(b) = sent.iter().find(|b| b.name == spec.name) else { continue };
+        if let (crate::aggs::AggKind::RandomSampler(rs), es_transport::aggregations::BuilderKind::RandomSampler { seed, .. }) = (&mut spec.kind, &b.kind) {
+            rs.seed = *seed;
+        }
+        same_seeds(&mut spec.subs, &b.subs.aggs);
+    }
+}
+
 /// The search of the shards, coordinated here (TransportSearchAction with
 /// SearchQueryThenFetchAsyncAction, then FetchSearchPhase): its response
 pub(crate) fn search(
@@ -475,7 +492,10 @@ pub(crate) fn search(
     }
     let seq_no_asked = source.seq_no_primary_term == Some(true);
     // the aggregations, as this node reduces them
-    let agg_request = crate::search::body_aggs(&params.body).map_err(crate::action::dsl_exception)?.unwrap_or_default();
+    let mut agg_request = crate::search::body_aggs(&params.body).map_err(crate::action::dsl_exception)?.unwrap_or_default();
+    if let Some(tree) = &source.aggregations {
+        same_seeds(&mut agg_request.aggs, &tree.aggs);
+    }
     let aggs_requested = source.aggregations.is_some();
     let track_total_hits_up_to = source.track_total_hits_up_to.unwrap_or(TRACK_DEFAULT);
     let parent_task = crate::tasks::current().map(|t| (node.local.id.clone(), t.id));

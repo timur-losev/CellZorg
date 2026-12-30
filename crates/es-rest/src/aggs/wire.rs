@@ -2836,9 +2836,31 @@ fn key_format_of(f: &DocValueFormat) -> Result<KeyFormat, EsException> {
     })
 }
 
+/// The result classes (by writeable name) an aggregation's shards answer
+/// with: its own name, or those of its mapped and unmapped variants
+fn result_fits(ty: &str, result: &str) -> bool {
+    ty == result
+        || match ty {
+            "terms" => matches!(result, "sterms" | "lterms" | "dterms" | "umterms"),
+            "percentiles" => matches!(result, "tdigest_percentiles" | "hdr_percentiles"),
+            "percentile_ranks" => matches!(result, "tdigest_percentile_ranks" | "hdr_percentile_ranks"),
+            "sampler" | "diversified_sampler" => matches!(result, "mapped_sampler" | "unmapped_sampler"),
+            "random_sampler" => result == "mapped_random_sampler",
+            "significant_terms" | "significant_text" => matches!(result, "sigsterms" | "siglterms" | "umsigterms"),
+            "rare_terms" => matches!(result, "srareterms" | "lrareterms" | "umrareterms"),
+            _ => false,
+        }
+}
+
 fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAgg, EsException> {
     if a.name != spec.name {
         return Err(EsException::internal(format!("the result [{}] for the aggregation [{}]", a.name, spec.name)));
+    }
+    // the reduction casts each result to its builder's result class (a
+    // ClassCastException in Elasticsearch): another class is an error
+    let (ty, result) = (spec.kind.name(), a.writeable_name());
+    if !result_fits(ty, result) {
+        return Err(EsException::internal(format!("a [{result}] result for the [{ty}] aggregation [{}]", spec.name)));
     }
     let subs = |aggs: Vec<InternalAggregation>| shard_aggs_of(&spec.subs, aggs);
     let metric = |format: &DocValueFormat, mapped: bool, count: i64, min: f64, max: f64, sum: f64, sum_of_squares: f64| {
@@ -2987,6 +3009,44 @@ fn shard_agg_of(spec: &super::AggSpec, a: InternalAggregation) -> Result<ShardAg
             ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: Vec::new() }
         }
         InternalBody::Single { doc_count, aggs, .. } => ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: subs(aggs)? },
+        // a random sampler's shard result is its sampled doc count and
+        // sub-aggregations (the seeds and probability are the request's)
+        InternalBody::RandomSampler { doc_count, aggs, .. } => ShardAgg::Single { doc_count: doc_count.max(0) as u64, aggs: subs(aggs)? },
+        InternalBody::TimeSeries { keyed, buckets, .. } => ShardAgg::TimeSeries(Box::new(super::time_series::ShardTimeSeries {
+            keyed,
+            buckets: buckets
+                .into_iter()
+                .map(|x| Ok((x.key, x.doc_count.max(0) as u64, subs(x.aggs)?)))
+                .collect::<Result<Vec<_>, EsException>>()?,
+        })),
+        InternalBody::MatrixStats { stats, .. } => {
+            ShardAgg::MatrixStats(stats.map(|s| Box::new(super::matrix_stats::RunningStats::from_wire(&s))))
+        }
+        // the rounding index is into the roundings the builder's minimum
+        // interval starts, as this node's own
+        InternalBody::AutoDateHistogram(h) => {
+            let mut buckets = h
+                .buckets
+                .into_iter()
+                .map(|x| Ok(Bucket { key: x.key, count: x.doc_count.max(0) as u64, subs: subs(x.aggs)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by_key(|x| x.key);
+            ShardAgg::AutoDateHistogram {
+                format: hist_format_of(&h.format)?,
+                buckets,
+                idx: h.rounding_idx.max(0) as usize,
+                empty: subs(h.empty_aggs)?,
+            }
+        }
+        InternalBody::VariableWidthHistogram(h) => {
+            let mut buckets = h
+                .buckets
+                .into_iter()
+                .map(|x| Ok(Bucket { key: [x.centroid, x.min, x.max], count: x.doc_count.max(0) as u64, subs: subs(x.aggs)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            buckets.sort_by(|x, y| x.key[0].total_cmp(&y.key[0]));
+            ShardAgg::VariableWidthHistogram { format: hist_format_of(&h.format)?, buckets, empty: subs(h.empty_aggs)? }
+        }
         InternalBody::Adjacency(buckets) => ShardAgg::Adjacency(
             buckets
                 .into_iter()
@@ -3190,7 +3250,8 @@ mod tests {
         // a result in the wrong place, and a type not read
         assert!(shard_aggs_of(&request.aggs, vec![stats(1, 1.0, 1.0, 1.0), terms(Vec::new())]).is_err());
         let matrix = agg("t", InternalBody::MatrixStats { stats: None, results: None });
-        assert!(shard_aggs_of(&request.aggs, vec![matrix, stats(1, 1.0, 1.0, 1.0)]).is_err());
+        let e = shard_aggs_of(&request.aggs, vec![matrix, stats(1, 1.0, 1.0, 1.0)]).unwrap_err();
+        assert!(e.reason.contains("a [matrix_stats] result for the [terms] aggregation [t]"), "{}", e.reason);
     }
 
     #[test]
