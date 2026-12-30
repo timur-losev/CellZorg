@@ -110,8 +110,9 @@
 // random_sampler, time_series, children, parent, scripted_metric and
 // top_hits) it also reads, as a
 // coordinator.
-// Any other aggregation, a pipeline aggregation and a script are refused
-// by name.
+// A values source carries its script (alone or a value script); any
+// other aggregation and a composite source's or a weighted_avg field's
+// script are refused by name.
 
 use core_codec_lucene::hdr_histogram::DoubleHistogram;
 use core_codec_lucene::tdigest::TDigest;
@@ -1373,6 +1374,8 @@ impl AggregationBuilder {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValuesSource {
     pub field: Option<String>,
+    /// a value script (over the field's values, or alone)
+    pub script: Option<crate::update::Script>,
     pub value_type: Option<u8>,
     pub format: Option<String>,
     pub missing: Generic,
@@ -1401,14 +1404,12 @@ impl ValuesSource {
             return not_supported(format!("the target value type [{}] of a [{agg}] aggregation", value_type_name(id).unwrap_or("")));
         }
         let field = input.read_optional_string()?;
-        if input.read_bool()? {
-            return not_supported(format!("the script of a [{agg}] aggregation"));
-        }
+        let script = if input.read_bool()? { Some(crate::update::Script::read(input)?) } else { None };
         let value_type = if input.read_bool()? { Some(read_value_type(input)?) } else { None };
         let format = input.read_optional_string()?;
         let missing = input.read_generic()?;
         let time_zone = if input.read_bool()? { Some(input.read_string()?) } else { None };
-        Ok(ValuesSource { field, value_type, format, missing, time_zone })
+        Ok(ValuesSource { field, script, value_type, format, missing, time_zone })
     }
 
     fn write(&self, out: &mut StreamOut, target_value_type: bool) {
@@ -1416,8 +1417,10 @@ impl ValuesSource {
             out.write_bool(false);
         }
         out.write_optional_string(self.field.as_deref());
-        // no script
-        out.write_bool(false);
+        out.write_bool(self.script.is_some());
+        if let Some(s) = &self.script {
+            s.write(out);
+        }
         out.write_bool(self.value_type.is_some());
         if let Some(id) = self.value_type {
             out.write_byte(id);
@@ -4076,7 +4079,7 @@ mod tests {
             metadata: Generic::Null,
             kind: BuilderKind::Metric {
                 ty,
-                source: ValuesSource { field: Some("n".into()), value_type: None, format: None, missing: Generic::Null, time_zone: None },
+                source: ValuesSource { field: Some("n".into()), script: None, value_type: None, format: None, missing: Generic::Null, time_zone: None },
             },
         };
         let tree = AggregationTree {
@@ -4087,6 +4090,7 @@ mod tests {
                 kind: BuilderKind::Terms(Box::new(TermsBuilder {
                     source: ValuesSource {
                         field: Some("k".into()),
+                        script: None,
                         value_type: Some(1),
                         format: None,
                         missing: Generic::Null,
@@ -4125,6 +4129,7 @@ mod tests {
         use crate::search::QueryKind;
         let source = |field: &str, zone: Option<&str>| ValuesSource {
             field: Some(field.into()),
+            script: None,
             value_type: None,
             format: None,
             missing: Generic::Null,
@@ -4292,6 +4297,37 @@ mod tests {
                 assert_eq!((p.ty.as_str(), p.name.as_str(), p.buckets_paths.as_slice(), p.body.as_slice()), ("max_bucket", "m", &["h>x.avg".to_string()][..], &body[..]));
                 p
             }],
+        };
+        assert_eq!(round_trip(&tree), tree);
+    }
+
+    #[test]
+    fn a_value_script_rides_with_its_values_source() {
+        let script = crate::update::Script {
+            script_type: 0,
+            lang: Some("painless".into()),
+            id_or_code: "_value * params.f".into(),
+            options: Generic::Null,
+            params: Generic::Map { linked: false, entries: vec![(Generic::String("f".into()), Generic::Int(2))] },
+        };
+        let tree = AggregationTree {
+            aggs: vec![AggregationBuilder {
+                name: "a".into(),
+                subs: AggregationTree::default(),
+                metadata: Generic::Null,
+                kind: BuilderKind::Metric {
+                    ty: MetricType::Avg,
+                    source: ValuesSource {
+                        field: Some("n".into()),
+                        script: Some(script),
+                        value_type: None,
+                        format: None,
+                        missing: Generic::Null,
+                        time_zone: None,
+                    },
+                },
+            }],
+            pipelines: Vec::new(),
         };
         assert_eq!(round_trip(&tree), tree);
     }

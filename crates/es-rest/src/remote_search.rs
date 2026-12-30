@@ -1597,6 +1597,9 @@ fn values_source_json(s: &es_transport::aggregations::ValuesSource, agg: &str) -
     if let Some(f) = &s.field {
         o.insert("field".into(), Value::String(f.clone()));
     }
+    if let Some(script) = &s.script {
+        o.insert("script".into(), script_json(script)?);
+    }
     if let Some(id) = s.value_type {
         let name = es_transport::aggregations::value_type_name(id).unwrap_or_default();
         o.insert("value_type".into(), Value::String(name.into()));

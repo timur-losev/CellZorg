@@ -57,8 +57,9 @@
 // aggregations object turned into the builders the transport protocol
 // writes (es-transport aggregations.rs), with each builder's defaults. The
 // request is validated by this node's own parser first (aggs.rs); this
-// reads what it accepted. The aggregation types not built here and the
-// aggregations' value scripts are refused as not supported.
+// reads what it accepted, value scripts included. The aggregation types
+// not built here, and the scripts of composite sources and of
+// weighted_avg's field configs, are refused as not supported.
 
 use es_codec::stream::Generic;
 use es_index::errors::EsException;
@@ -157,11 +158,9 @@ fn value_type(name: &str) -> Result<u8, EsException> {
 /// ValuesSourceAggregationBuilder's fields of a body (field, missing,
 /// value_type, format, time_zone); the others are left to the caller
 fn values_source(body: &serde_json::Map<String, Value>) -> Result<ValuesSource, EsException> {
-    if body.contains_key("script") {
-        return Err(not_supported("an aggregation's script"));
-    }
     Ok(ValuesSource {
         field: body.get("field").map(text),
+        script: body.get("script").map(wire_script).transpose()?,
         value_type: body.get("value_type").map(|v| value_type(&text(v))).transpose()?,
         format: body.get("format").map(text),
         missing: body.get("missing").map(generic).unwrap_or(Generic::Null),
@@ -1249,6 +1248,23 @@ mod tests {
         assert_eq!(tree.aggs[5].kind, BuilderKind::TimeSeries { keyed: true, size: 65536 });
         assert!(matches!(&tree.aggs[6].kind, BuilderKind::Join { children: true, child_type, .. } if child_type == "answer"));
         assert!(tree_of(&serde_json::json!({"m": {"matrix_stats": {"fields": ["v"], "value_type": "long"}}})).is_err());
+    }
+
+    #[test]
+    fn value_scripts_ride_with_their_values_sources() {
+        let tree = tree_of(&serde_json::json!({
+            "a": {"avg": {"field": "n", "script": {"source": "_value * params.f", "params": {"f": 2}}}},
+            "t": {"terms": {"script": "doc['k'].value"}}
+        }))
+        .unwrap();
+        let BuilderKind::Metric { source, .. } = &tree.aggs[0].kind else { panic!("avg") };
+        let s = source.script.as_ref().expect("a script");
+        assert_eq!((source.field.as_deref(), s.id_or_code.as_str()), (Some("n"), "_value * params.f"));
+        let BuilderKind::Terms(t) = &tree.aggs[1].kind else { panic!("terms") };
+        assert_eq!((t.source.field.is_none(), t.source.script.as_ref().map(|s| s.id_or_code.as_str())), (true, Some("doc['k'].value")));
+        // a composite source's script is not sent
+        let composite = serde_json::json!({"c": {"composite": {"sources": [{"k": {"terms": {"script": "1"}}}]}}});
+        assert_eq!(tree_of(&composite).unwrap_err().error_type, "feature_not_supported");
     }
 
     #[test]

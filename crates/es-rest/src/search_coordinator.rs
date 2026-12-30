@@ -46,7 +46,7 @@
 // bucket_selector, bucket_sort and moving_fn, run in the final reduce; each shard
 // then queried alone, as with search.batched_query_phase false, its results
 // read back into this node's shard results and reduced as its own are); a
-// source asking for more (value scripts, a
+// source asking for more (composite sources' scripts, a
 // collapse, highlighting, suggestions, rescoring), an index boost, or an
 // alias filter is refused as not supported.
 
