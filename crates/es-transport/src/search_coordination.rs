@@ -27,10 +27,12 @@
 // The coordinating side of the search phases: what this node sends a node
 // holding copies it searches (the batched query of the node's shards, the
 // fetch of the documents picked from a shard's context, the release of a
-// context) and how it reads the answers. A shard result holding
-// aggregations, suggestions, a profile, its shard request or a rank result,
-// and a merge result holding aggregations, fail as not supported: this
-// node's coordinator does not send searches that ask for them.
+// context) and how it reads the answers. A shard result's aggregations are
+// read (aggregations.rs read_delayable_aggregations, the result types it
+// reads); one holding suggestions, a profile, its shard request or a rank
+// result, and a merge result holding aggregations, fail as not supported:
+// this node's coordinator does not send searches that ask for them (it
+// queries the shards of a search with aggregations one by one).
 
 use es_codec::stream::{StreamError, StreamIn, StreamOut};
 
@@ -285,7 +287,7 @@ fn read_field_doc(input: &mut StreamIn<'_>) -> Result<ScoreDoc> {
 
 impl DocValueFormat {
     /// DocValueFormat's named writeables
-    fn read(input: &mut StreamIn<'_>) -> Result<DocValueFormat> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<DocValueFormat> {
         let name = input.read_string()?;
         Ok(match name.as_str() {
             "raw" => DocValueFormat::Raw,
@@ -380,9 +382,9 @@ impl ShardQueryResult {
         } else {
             (None, None)
         };
-        if input.read_bool()? {
-            return not_supported("the aggregations of a shard's query result");
-        }
+        // the aggregations (a DelayableWriteable), unless the node's
+        // reduction consumed them
+        let aggs = if input.read_bool()? { Some(crate::aggregations::read_delayable_aggregations(input, version)?) } else { None };
         if input.read_bool()? {
             return not_supported("the suggestions of a shard's query result");
         }
@@ -432,7 +434,7 @@ impl ShardQueryResult {
             rescore_doc_ids,
             suggest: None,
             empty_sort_formats,
-            aggs: None,
+            aggs,
             reduced,
         }))
     }

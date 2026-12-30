@@ -67,7 +67,7 @@
 //   bucket/composite/{CompositeAggregationBuilder,CompositeValuesSourceParserHelper,
 //     CompositeValuesSourceBuilder,TermsValuesSourceBuilder,HistogramValuesSourceBuilder,
 //     DateHistogramValuesSourceBuilder,MissingOrder,InternalComposite,CompositeKey}.java
-//   InternalAggregation.java (writeTo, writeSize), InternalAggregations.java
+//   InternalAggregation.java (writeTo, writeSize, readSize), InternalAggregations.java
 //   bucket/terms/{InternalTerms,InternalMappedTerms,StringTerms,LongTerms,DoubleTerms,
 //     UnmappedTerms}.java
 //   metrics/{InternalNumericMetricsAggregation,Min,Max,Sum,InternalAvg,InternalValueCount,
@@ -81,7 +81,7 @@
 //     (their stream forms),
 //     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/range/{InternalRange,InternalDateRange}.java
-//   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
+//   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo, readFrom)
 //   metrics/{AbstractInternalTDigestPercentiles,InternalTDigestPercentiles,
 //     InternalTDigestPercentileRanks,InternalMedianAbsoluteDeviation,HistogramUnionState,
 //     TDigestState}.java (writeTo, write), metrics/{AbstractInternalHDRPercentiles,
@@ -99,7 +99,9 @@
 // filters, missing, global, time_series, children and parent bucket aggregations and the min, max, sum, avg, value_count,
 // stats, extended_stats, cardinality, percentiles, percentile_ranks,
 // median_absolute_deviation and top_hits metrics, at any depth), and the aggregation
-// results this node answers with (InternalAggregation's named writeables).
+// results this node answers with (InternalAggregation's named writeables),
+// some of which (terms, the numeric metrics, the single bucket ones,
+// filters, ranges, cardinality) it also reads, as a coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
 
@@ -3252,6 +3254,197 @@ pub fn write_delayable_aggregations(aggs: &[InternalAggregation], out: &mut Stre
     Ok(plain.len() as i64)
 }
 
+/// InternalAggregation.readSize: 0 for Integer.MAX_VALUE
+fn read_size(input: &mut StreamIn<'_>) -> Result<i32> {
+    let size = input.read_vint()?;
+    Ok(if size == 0 { i32::MAX } else { size })
+}
+
+/// InternalAggregations.readFrom: the results as named writeables (the
+/// result types a coordinator reads here; the others are not supported)
+pub fn read_aggregations(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Vec<InternalAggregation>> {
+    let n = input.read_vint()?;
+    (0..n.max(0)).map(|_| InternalAggregation::read(input, version)).collect()
+}
+
+/// DelayableWriteable.delayed(...)'s read of the form
+/// write_delayable_aggregations writes: the compressed length, the
+/// uncompressed size, then the compressed InternalAggregations, read
+/// whole
+pub fn read_delayable_aggregations(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Vec<InternalAggregation>> {
+    if !version.supports(TransportVersion::from_name("delayable_writeable_uncompressed_size"))
+        || !version.supports(TransportVersion::from_name("batched_query_execution_delayable_writeable"))
+    {
+        return not_supported("aggregations of a node of an older transport version");
+    }
+    let len = input.read_int()?;
+    input.read_vlong()?;
+    let compressed = input.read_bytes(usize::try_from(len).map_err(|_| StreamError(format!("a negative length [{len}]")))?)?;
+    let plain = crate::compression::decompress(compressed).map_err(StreamError)?;
+    let mut inner = StreamIn::new(&plain);
+    let aggs = read_aggregations(&mut inner, version)?;
+    if inner.remaining() != 0 {
+        return Err(StreamError(format!("{} bytes left after the aggregations", inner.remaining())).into());
+    }
+    Ok(aggs)
+}
+
+impl InternalAggregation {
+    /// StreamInput.readNamedWriteable(InternalAggregation.class)
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<InternalAggregation> {
+        let writeable = input.read_string()?;
+        let name = input.read_string()?;
+        let metadata = input.read_generic()?;
+        let single = |kind: SingleKind, input: &mut StreamIn<'_>| -> Result<InternalBody> {
+            Ok(InternalBody::Single { kind, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? })
+        };
+        let body = match writeable.as_str() {
+            "sterms" | "lterms" | "dterms" | "umterms" => InternalBody::Terms(Box::new(InternalTerms::read(input, version, &writeable)?)),
+            // Min and Max: nonEmpty unless the infinity of no value in
+            // the RAW format
+            "min" => {
+                let format = DocValueFormat::read(input)?;
+                let value = input.read_double()?;
+                let non_empty = value != f64::INFINITY || format != DocValueFormat::Raw;
+                InternalBody::Min { format, value, non_empty }
+            }
+            "max" => {
+                let format = DocValueFormat::read(input)?;
+                let value = input.read_double()?;
+                let non_empty = value != f64::NEG_INFINITY || format != DocValueFormat::Raw;
+                InternalBody::Max { format, value, non_empty }
+            }
+            "sum" => InternalBody::Sum { format: DocValueFormat::read(input)?, value: input.read_double()? },
+            "avg" => InternalBody::Avg { format: DocValueFormat::read(input)?, sum: input.read_double()?, count: input.read_vlong()? },
+            "weighted_avg" => {
+                InternalBody::WeightedAvg { format: DocValueFormat::read(input)?, sum: input.read_double()?, weight: input.read_double()? }
+            }
+            "value_count" => InternalBody::ValueCount(input.read_vlong()?),
+            "stats" => InternalBody::Stats {
+                format: DocValueFormat::read(input)?,
+                count: input.read_vlong()?,
+                min: input.read_double()?,
+                max: input.read_double()?,
+                sum: input.read_double()?,
+            },
+            "extended_stats" => InternalBody::ExtendedStats {
+                format: DocValueFormat::read(input)?,
+                count: input.read_vlong()?,
+                min: input.read_double()?,
+                max: input.read_double()?,
+                sum: input.read_double()?,
+                sum_of_squares: input.read_double()?,
+                sigma: input.read_double()?,
+            },
+            "filter" => single(SingleKind::Filter, input)?,
+            "missing" => single(SingleKind::Missing, input)?,
+            "global" => single(SingleKind::Global, input)?,
+            "nested" => single(SingleKind::Nested, input)?,
+            "reverse_nested" => single(SingleKind::ReverseNested, input)?,
+            "filters" => {
+                let keyed = input.read_bool()?;
+                let keyed_bucket = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    buckets.push(FiltersBucket {
+                        key: input.read_optional_string()?,
+                        doc_count: input.read_vlong()?,
+                        aggs: read_aggregations(input, version)?,
+                    });
+                }
+                InternalBody::Filters { keyed, keyed_bucket, buckets }
+            }
+            // InternalRange.Bucket: each bound, then the original one
+            "range" | "date_range" => {
+                let format = DocValueFormat::read(input)?;
+                let keyed = input.read_bool()?;
+                let n = input.read_vint()?;
+                let mut buckets = Vec::new();
+                for _ in 0..n.max(0) {
+                    let key = input.read_optional_string()?;
+                    let from = input.read_double()?;
+                    let from = read_optional_double(input)?.unwrap_or(from);
+                    let to = input.read_double()?;
+                    let to = read_optional_double(input)?.unwrap_or(to);
+                    buckets.push(RangeBucket { key, from, to, doc_count: input.read_vlong()?, aggs: read_aggregations(input, version)? });
+                }
+                InternalBody::Range { date: writeable == "date_range", format, keyed, buckets }
+            }
+            // InternalCardinality: the sketch, when it counted anything
+            // (AbstractHyperLogLogPlusPlus.readFrom: a linear counting's
+            // hashes or the registers)
+            "cardinality" => {
+                let format = DocValueFormat::read(input)?;
+                let counts = if input.read_bool()? {
+                    let precision = input.read_vint()?;
+                    if !(4..=18).contains(&precision) {
+                        return Err(StreamError(format!("a cardinality sketch of precision [{precision}]")).into());
+                    }
+                    let sketch = if input.read_bool()? {
+                        CardinalitySketch::Registers(input.read_bytes(1 << precision)?.to_vec())
+                    } else {
+                        let n = input.read_vlong()?;
+                        let mut hashes = Vec::new();
+                        for _ in 0..n.max(0) {
+                            hashes.push(input.read_int()?);
+                        }
+                        CardinalitySketch::Linear(hashes)
+                    };
+                    Some(CardinalityCounts { precision: precision as _, sketch })
+                } else {
+                    None
+                };
+                InternalBody::Cardinality { format, counts }
+            }
+            other => return not_supported(&format!("reading the aggregation result [{other}]")),
+        };
+        Ok(InternalAggregation { name, metadata, body })
+    }
+}
+
+impl InternalTerms {
+    /// InternalTerms(StreamInput), then the mapped kinds' own fields
+    /// (InternalMappedTerms) and buckets
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion, writeable: &str) -> Result<InternalTerms> {
+        let reduce_order = BucketOrder::read(input)?;
+        let order = BucketOrder::read(input)?;
+        let required_size = read_size(input)?;
+        let min_doc_count = input.read_vlong()?;
+        let kind = match writeable {
+            "sterms" => TermsKind::String,
+            "lterms" => TermsKind::Long,
+            "dterms" => TermsKind::Double,
+            _ => return Ok(InternalTerms { reduce_order, order, required_size, min_doc_count, mapped: None }),
+        };
+        let doc_count_error = if input.read_bool()? { Some(input.read_zlong()?) } else { None };
+        let format = DocValueFormat::read(input)?;
+        let shard_size = read_size(input)?;
+        let show_term_doc_count_error = input.read_bool()?;
+        let other_doc_count = input.read_vlong()?;
+        let n = input.read_vint()?;
+        let mut buckets = Vec::new();
+        for _ in 0..n.max(0) {
+            let doc_count = input.read_vlong()?;
+            let doc_count_error = if show_term_doc_count_error { input.read_long()? } else { -1 };
+            let aggs = read_aggregations(input, version)?;
+            let key = match kind {
+                TermsKind::String => TermKey::Bytes(input.read_byte_array()?),
+                TermsKind::Long => TermKey::Long(input.read_long()?),
+                TermsKind::Double => TermKey::Double(input.read_double()?),
+            };
+            buckets.push(TermsBucket { doc_count, doc_count_error, aggs, key });
+        }
+        Ok(InternalTerms {
+            reduce_order,
+            order,
+            required_size,
+            min_doc_count,
+            mapped: Some(MappedTerms { kind, doc_count_error, format, shard_size, show_term_doc_count_error, other_doc_count, buckets }),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Method: original.
@@ -4239,5 +4432,97 @@ mod tests {
         write_aggregations(&aggs, &mut expected, TransportVersion::current());
         assert_eq!(plain, expected.into_bytes());
         assert_eq!(plain.len() as i64, size);
+    }
+
+    #[test]
+    fn aggregation_results_read_back_as_written() {
+        let agg = |name: &str, body: InternalBody| InternalAggregation { name: name.into(), metadata: Generic::Null, body };
+        let sub = vec![
+            agg("mn", InternalBody::Min { format: DocValueFormat::Raw, value: 2.5, non_empty: true }),
+            agg("mx", InternalBody::Max { format: DocValueFormat::Raw, value: f64::NEG_INFINITY, non_empty: false }),
+            agg("c", InternalBody::ValueCount(7)),
+        ];
+        let terms = |kind: TermsKind, key: TermKey| InternalTerms {
+            reduce_order: BucketOrder::KeyAsc,
+            order: BucketOrder::Compound(vec![BucketOrder::CountDesc, BucketOrder::KeyAsc]),
+            required_size: 10,
+            min_doc_count: 1,
+            mapped: Some(MappedTerms {
+                kind,
+                doc_count_error: Some(0),
+                format: DocValueFormat::Raw,
+                shard_size: i32::MAX,
+                show_term_doc_count_error: true,
+                other_doc_count: 3,
+                buckets: vec![TermsBucket { doc_count: 4, doc_count_error: 0, aggs: sub.clone(), key }],
+            }),
+        };
+        let aggs = vec![
+            agg("s", InternalBody::Terms(Box::new(terms(TermsKind::String, TermKey::Bytes(b"fox".to_vec()))))),
+            agg("l", InternalBody::Terms(Box::new(terms(TermsKind::Long, TermKey::Long(-3))))),
+            agg("d", InternalBody::Terms(Box::new(terms(TermsKind::Double, TermKey::Double(0.5))))),
+            agg("u", InternalBody::Terms(Box::new(InternalTerms { mapped: None, ..terms(TermsKind::String, TermKey::Long(0)) }))),
+            agg("sum", InternalBody::Sum { format: DocValueFormat::Decimal("0.0".into()), value: 1.25 }),
+            agg("avg", InternalBody::Avg { format: DocValueFormat::Raw, sum: 9.0, count: 2 }),
+            agg("w", InternalBody::WeightedAvg { format: DocValueFormat::Raw, sum: 9.0, weight: 3.0 }),
+            agg("st", InternalBody::Stats { format: DocValueFormat::Raw, count: 2, min: 1.0, max: 8.0, sum: 9.0 }),
+            agg(
+                "es",
+                InternalBody::ExtendedStats { format: DocValueFormat::Raw, count: 2, min: 1.0, max: 8.0, sum: 9.0, sum_of_squares: 65.0, sigma: 2.0 },
+            ),
+            agg("f", InternalBody::Single { kind: SingleKind::Filter, doc_count: 5, aggs: sub.clone() }),
+            agg("g", InternalBody::Single { kind: SingleKind::Global, doc_count: 9, aggs: Vec::new() }),
+            agg("m", InternalBody::Single { kind: SingleKind::Missing, doc_count: 0, aggs: Vec::new() }),
+            agg(
+                "fs",
+                InternalBody::Filters {
+                    keyed: true,
+                    keyed_bucket: false,
+                    buckets: vec![FiltersBucket { key: Some("a".into()), doc_count: 2, aggs: sub.clone() }],
+                },
+            ),
+            agg(
+                "r",
+                InternalBody::Range {
+                    date: true,
+                    format: DocValueFormat::Raw,
+                    keyed: false,
+                    buckets: vec![RangeBucket { key: None, from: f64::NEG_INFINITY, to: 10.0, doc_count: 1, aggs: sub.clone() }],
+                },
+            ),
+            agg("card", InternalBody::Cardinality { format: DocValueFormat::Raw, counts: None }),
+            agg(
+                "card2",
+                InternalBody::Cardinality {
+                    format: DocValueFormat::Raw,
+                    counts: Some(CardinalityCounts { precision: 14, sketch: CardinalitySketch::Linear(vec![5, -9]) }),
+                },
+            ),
+            agg(
+                "card3",
+                InternalBody::Cardinality {
+                    format: DocValueFormat::Raw,
+                    counts: Some(CardinalityCounts { precision: 4, sketch: CardinalitySketch::Registers((0..16).collect()) }),
+                },
+            ),
+        ];
+        let version = TransportVersion::current();
+        let mut out = StreamOut::new();
+        write_aggregations(&aggs, &mut out, version);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(read_aggregations(&mut input, version).unwrap(), aggs);
+        assert_eq!(input.remaining(), 0);
+        // the delayable form
+        let mut out = StreamOut::new();
+        write_delayable_aggregations(&aggs, &mut out, version).unwrap();
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(read_delayable_aggregations(&mut input, version).unwrap(), aggs);
+        // a result type not read here
+        let mut out = StreamOut::new();
+        write_aggregations(&[agg("gb", InternalBody::GeoCentroid { centroid: None, count: 0 })], &mut out, version);
+        let bytes = out.into_bytes();
+        assert!(read_aggregations(&mut StreamIn::new(&bytes), version).is_err());
     }
 }
