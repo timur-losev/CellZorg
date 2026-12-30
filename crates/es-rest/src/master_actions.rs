@@ -356,24 +356,23 @@ fn allocation_stats(
     r: &AllocationStatsRequest,
     version: es_transport::version::TransportVersion,
 ) -> Result<Vec<u8>, EsException> {
-    // AllocationStatsService.stats: the routing nodes, the data nodes,
-    // which here is this node alone (a joined node holds no data)
+    // AllocationStatsService.stats: the routing nodes, the data nodes
     let mut stats = Vec::new();
     if r.metrics.contains(&"allocations") {
-        let indices = node.indices_service()?;
-        let figures = crate::cat_allocation::allocation_figures(indices)?;
         // no write load forecaster, no desired balance apart from where
         // the copies are
-        stats.push((
-            indices.node_id().to_string(),
-            NodeAllocationStats {
-                shards: figures.shards,
-                undesired_shards: 0,
-                forecasted_ingest_load: 0.0,
-                forecasted_disk_usage: figures.store_bytes,
-                current_disk_usage: figures.store_bytes,
-            },
-        ));
+        for n in crate::cat_allocation::allocation_figures(node)?.nodes {
+            stats.push((
+                n.node_id,
+                NodeAllocationStats {
+                    shards: n.shards,
+                    undesired_shards: 0,
+                    forecasted_ingest_load: 0.0,
+                    forecasted_disk_usage: n.disk_bytes,
+                    current_disk_usage: n.disk_bytes,
+                },
+            ));
+        }
     }
     let thresholds = r.metrics.contains(&"fs").then(|| {
         let w = &node.settings.disk_watermarks;

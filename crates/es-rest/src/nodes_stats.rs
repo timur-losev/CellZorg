@@ -67,7 +67,7 @@ use es_index::node_stats::NodeIndicesStats;
 use es_index::stats::{CommonStats, CommonStatsFlags, Flag, StatsParams, XContentBuilder};
 
 use crate::action::Node;
-use crate::cat_allocation::{allocation_figures, AllocationFigures};
+use crate::cat_allocation::{allocation_figures, AllocationFigures, NodeFigures};
 use crate::fs_probe::{file_store_names, fs_info};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
@@ -297,7 +297,8 @@ struct NodeStatsData {
     process: Option<ProcessSection>,
     jvm: Option<JvmSection>,
     fs: Option<FsSection>,
-    allocations: Option<AllocationFigures>,
+    /// NodeAllocationStats: a data node's
+    allocations: Option<NodeFigures>,
     /// the registered repositories' names
     repositories: Option<Vec<String>>,
     thread_pool: Option<Vec<ThreadPoolStats>>,
@@ -436,15 +437,14 @@ fn wire_repositories(node: &Node) -> Result<Vec<(String, SnapshotStats)>, EsExce
         .collect())
 }
 
-fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
+fn gather(node: &Node, r: &StatsRequest, figures: Option<&AllocationFigures>) -> Result<NodeStatsData, EsException> {
     let timestamp = now_millis();
     let indices = if r.indices.any_set() { Some(node.indices_service()?.node_indices_stats(&r.indices)?) } else { None };
     let os = r.metrics.contains("os").then(|| wire_os(os_stats()));
     let process = r.metrics.contains("process").then(|| wire_process(process_stats()));
     let jvm = r.metrics.contains("jvm").then(local_jvm_stats);
     let fs = r.metrics.contains("fs").then(|| fs_stats(node.indices_service().ok().map(|i| i.data_path())));
-    let allocations =
-        if r.metrics.contains("allocations") { Some(allocation_figures(node.indices_service()?)?) } else { None };
+    let allocations = figures.and_then(|f| f.of(&node.local.id)).cloned();
     let repositories = if r.metrics.contains("repositories") {
         Some(crate::repositories::repository_names(node)?.into_iter().map(|(n, _)| n).collect())
     } else {
@@ -645,7 +645,7 @@ pub(crate) fn shard_stats_from_wire(
 
 /// A joined node's NodeIndicesStats for rendering: its copies by index,
 /// each with the routing fields ShardStats prints
-fn joined_indices(node_id: &str, i: &es_transport::node_stats_answer::IndicesSection) -> Result<NodeIndicesStats, EsException> {
+pub(crate) fn joined_indices(node_id: &str, i: &es_transport::node_stats_answer::IndicesSection) -> Result<NodeIndicesStats, EsException> {
     let mut by_shard = Vec::new();
     for (index, shards) in &i.by_shard {
         let mut copies = Vec::new();
@@ -674,7 +674,9 @@ pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     let others: Vec<_> = followers.iter().map(|(n, _)| n.clone()).collect();
     let (selected, others_selected) = crate::nodes_info::resolve_cluster_nodes(&node.local, &others, &r.node_ids)?;
     let targets: Vec<_> = followers.into_iter().zip(others_selected).filter(|(_, s)| *s).map(|(f, _)| f).collect();
-    let data = if selected { Some(gather(node, &r)?) } else { None };
+    // NodeAllocationStats come from the master (TransportGetAllocationStatsAction): this node
+    let figures = if r.metrics.contains("allocations") { Some(allocation_figures(node)?) } else { None };
+    let data = if selected { Some(gather(node, &r, figures.as_ref())?) } else { None };
     let mut answers = Vec::new();
     let mut failures = Vec::new();
     if !targets.is_empty() {
@@ -702,7 +704,8 @@ pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         render_node(&mut b, node, &r, data);
     }
     for (answer, indices) in &answers {
-        render_joined(&mut b, answer, indices.as_ref(), &r, &node.settings.disk_watermarks);
+        let allocations = figures.as_ref().and_then(|f| f.of(&answer.node.id));
+        render_joined(&mut b, answer, indices.as_ref(), &r, &node.settings.disk_watermarks, allocations);
     }
     b.end_object();
     let total = usize::from(selected) + targets.len();
@@ -715,9 +718,6 @@ pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     );
     Ok(Response::json(200, body))
 }
-
-/// The data roles (DiscoveryNodeRole.canContainData)
-const DATA_ROLES: [&str; 6] = ["data", "data_content", "data_hot", "data_warm", "data_cold", "data_frozen"];
 
 /// NodesStatsRequestParameters of the node level request: the index
 /// statistics and metrics asked for, the shards' statistics unless the
@@ -733,14 +733,14 @@ fn wire_request(r: &StatsRequest) -> es_transport::node_stats::NodeStatsRequest 
 /// NodeStats.toXContentChunked of a node that joined this one, from its
 /// answer: the effective watermarks are this master's
 /// (withNodeAllocationStats), the allocations those of the master's
-/// routing, where only a data node has an entry (every shard is on this
-/// node: none on it).
+/// routing, where only a data node has an entry.
 fn render_joined(
     b: &mut XContentBuilder,
     a: &NodeStatsAnswer,
     indices: Option<&NodeIndicesStats>,
     r: &StatsRequest,
     watermarks: &DiskWatermarks,
+    allocations: Option<&NodeFigures>,
 ) {
     let n = &a.node;
     b.start_object(Some(&n.id));
@@ -812,14 +812,8 @@ fn render_joined(
     if let Some(repositories) = &a.repositories {
         render_snapshot_stats(b, repositories);
     }
-    if r.metrics.contains("allocations") && n.roles.iter().any(|role| DATA_ROLES.contains(&role.as_str())) {
-        b.start_object(Some("allocations"));
-        b.field_i64("shards", 0);
-        b.field_i64("undesired_shards", 0);
-        b.field_f64("forecasted_ingest_load", 0.0);
-        b.human_readable_bytes("forecasted_disk_usage_in_bytes", "forecasted_disk_usage", 0);
-        b.human_readable_bytes("current_disk_usage_in_bytes", "current_disk_usage", 0);
-        b.end_object();
+    if let Some(a) = allocations.filter(|_| r.metrics.contains("allocations")) {
+        render_allocations(b, a);
     }
     b.end_object();
 }
@@ -1222,16 +1216,21 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
         crate::repositories::render_repositories_stats(b, data.repositories.as_deref().unwrap_or_default());
     }
     if let Some(a) = &data.allocations {
-        // NodeAllocationStats: every copy where the desired balance wants
-        // it; no write load forecaster
-        b.start_object(Some("allocations"));
-        b.field_i64("shards", i64::from(a.shards));
-        b.field_i64("undesired_shards", 0);
-        b.field_f64("forecasted_ingest_load", 0.0);
-        b.human_readable_bytes("forecasted_disk_usage_in_bytes", "forecasted_disk_usage", a.store_bytes);
-        b.human_readable_bytes("current_disk_usage_in_bytes", "current_disk_usage", a.store_bytes);
-        b.end_object();
+        render_allocations(b, a);
     }
+    b.end_object();
+}
+
+/// NodeAllocationStats.toXContent: every copy where the desired balance
+/// wants it; no write load forecaster, no forecasted shard size (the
+/// forecast is the size)
+fn render_allocations(b: &mut XContentBuilder, a: &NodeFigures) {
+    b.start_object(Some("allocations"));
+    b.field_i64("shards", i64::from(a.shards));
+    b.field_i64("undesired_shards", 0);
+    b.field_f64("forecasted_ingest_load", 0.0);
+    b.human_readable_bytes("forecasted_disk_usage_in_bytes", "forecasted_disk_usage", a.disk_bytes);
+    b.human_readable_bytes("current_disk_usage_in_bytes", "current_disk_usage", a.disk_bytes);
     b.end_object();
 }
 
@@ -1652,15 +1651,16 @@ mod tests {
         let mut b = XContentBuilder::new(true);
         b.start_object(None);
         let indices = a.indices.as_ref().map(|i| joined_indices("es3", i).unwrap());
-        render_joined(&mut b, &a, indices.as_ref(), &r, &DiskWatermarks::default());
+        // es3 is a data node: an entry in this master's allocations
+        let figures = NodeFigures { node_id: a.node.id.clone(), assigned: 1, shards: 1, disk_bytes: 300 };
+        render_joined(&mut b, &a, indices.as_ref(), &r, &DiskWatermarks::default(), Some(&figures));
         b.end_object();
         let out = b.into_string();
         let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
         let node = doc.as_object().unwrap().values().next().unwrap().as_object().unwrap();
         let keys: Vec<&str> = node.keys().map(String::as_str).collect();
         let sections: Vec<&str> = keys.iter().copied().skip_while(|k| *k != "indices").collect();
-        // the script cache comes with the script statistics; es3 is a data
-        // node: an entry in this master's allocations, with no shard
+        // the script cache comes with the script statistics
         assert_eq!(
             sections,
             [
@@ -1675,7 +1675,7 @@ mod tests {
         assert_eq!(collectors, ["young", "G1 Concurrent GC", "old"]);
         // this master's watermarks on every data path
         assert!(node["fs"]["data"][0].get("low_watermark_free_space_in_bytes").is_some());
-        assert_eq!(node["allocations"]["shards"], 0);
+        assert_eq!((&node["allocations"]["shards"], &node["allocations"]["current_disk_usage_in_bytes"]), (&serde_json::json!(1), &serde_json::json!(300)));
     }
 
     #[test]

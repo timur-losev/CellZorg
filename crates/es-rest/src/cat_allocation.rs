@@ -23,7 +23,6 @@
 // request, the figure ClusterInfo holds after its next poll.
 
 use es_index::errors::EsException;
-use es_index::indices::IndicesService;
 use es_index::stats::{CommonStatsFlags, Flag};
 
 use crate::action::Node;
@@ -100,40 +99,103 @@ pub(crate) fn role_abbreviations(roles: &[&str]) -> String {
     abbreviations.concat()
 }
 
-/// The routing table's figures on this node: the copies started here
-/// (each index's primaries, closed indices included), the replica copies
-/// left unassigned, and the store size of the started copies (the
-/// ClusterInfo shard sizes NodeAllocationStatsAndWeightsCalculator sums).
-pub(crate) struct AllocationFigures {
-    pub shards: i32,
-    pub unassigned: i32,
-    pub store_bytes: i64,
+/// DiscoveryNodeRole.canContainData
+pub(crate) fn is_data_role(role: &str) -> bool {
+    matches!(role, "data" | "data_content" | "data_hot" | "data_warm" | "data_cold" | "data_frozen")
 }
 
-pub(crate) fn allocation_figures(indices: &IndicesService) -> Result<AllocationFigures, EsException> {
+/// A data node's figures: the copies the routing table assigns to it
+/// (`assigned`, the count RestAllocationAction makes), those
+/// NodeAllocationStatsAndWeightsCalculator counts (`shards`: less the
+/// copies relocating away), and the sum of their ClusterInfo shard sizes.
+#[derive(Debug, Clone)]
+pub(crate) struct NodeFigures {
+    pub node_id: String,
+    pub assigned: i32,
+    pub shards: i32,
+    pub disk_bytes: i64,
+}
+
+/// The routing table's figures: per data node (this one, then those that
+/// joined it), and the copies assigned to no node.
+pub(crate) struct AllocationFigures {
+    pub nodes: Vec<NodeFigures>,
+    pub unassigned: i32,
+}
+
+impl AllocationFigures {
+    pub(crate) fn of(&self, node_id: &str) -> Option<&NodeFigures> {
+        self.nodes.iter().find(|n| n.node_id == node_id)
+    }
+}
+
+/// AllocationStatsService over the routing table. A copy's size is its
+/// ClusterInfo shard size, keyed by shard and whether the copy is the
+/// primary (a replica's is that of one of the shard's replicas): the
+/// store sizes of the copies, here and on the joined nodes, at the
+/// request.
+pub(crate) fn allocation_figures(node: &Node) -> Result<AllocationFigures, EsException> {
+    let indices = node.indices_service()?;
     if let Some(name) = indices.foreign().keys().next() {
         return Err(EsException::not_supported(format!(
             "statistics of index [{name}], served read-only from its directory, are not supported yet"
         )));
     }
     let store_flags = CommonStatsFlags::from_flags(&[Flag::Store]);
-    let mut figures = AllocationFigures { shards: 0, unassigned: 0, store_bytes: 0 };
+    // InternalClusterInfoService.buildShardLevelInfo: each copy's store
+    // size, by index uuid, shard and primary
+    let mut sizes: Vec<((String, u32, bool), i64)> = Vec::new();
+    let mut names = Vec::new();
     for svc in indices.all() {
-        // each shard's primary (here unless it is unassigned), and its
-        // unassigned replica copies, alike for every shard
-        let primaries = svc.number_of_shards() as i32;
-        let active = svc.active_primaries() as i32;
-        figures.shards += active;
-        if svc.has_assigned_replicas() {
-            return Err(EsException::not_supported(format!(
-                "the allocation of index [{}], which has copies on other nodes, is not supported yet",
-                svc.name()
-            )));
+        names.push(svc.name().to_string());
+        for (id, stats) in svc.shard_stats(&store_flags)? {
+            let size = stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
+            sizes.push(((svc.uuid().to_string(), id, stats.shard_routing.primary), size));
         }
-        let unassigned_replicas: usize = (0..svc.number_of_shards()).map(|s| svc.unassigned_replicas_of(s).len()).sum();
-        figures.unassigned += primaries - active + unassigned_replicas as i32;
-        for (_, stats) in svc.shard_stats(&store_flags)? {
-            figures.store_bytes += stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
+    }
+    let (remote, _) = crate::indices_stats::remote_shard_stats(
+        node,
+        &names,
+        &names,
+        crate::indices_options::IndicesOptions::LENIENT_EXPAND_OPEN_CLOSED_HIDDEN,
+        &store_flags,
+    )?;
+    for (uuid, id, stats) in remote {
+        let size = stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
+        sizes.push(((uuid, id, stats.shard_routing.primary), size));
+    }
+    // ClusterInfo.getShardSize(shardId, primary, 0)
+    let size_of = |uuid: &str, shard: u32, primary: bool| {
+        sizes.iter().rev().find(|((u, s, p), _)| u == uuid && *s == shard && *p == primary).map_or(0, |(_, size)| *size)
+    };
+
+    // the routing nodes: the data nodes
+    let mut figures = AllocationFigures { nodes: Vec::new(), unassigned: 0 };
+    let blank = |id: &str| NodeFigures { node_id: id.to_string(), assigned: 0, shards: 0, disk_bytes: 0 };
+    if node.local.roles.iter().any(|r| is_data_role(r)) {
+        figures.nodes.push(blank(&node.local.id));
+    }
+    for (n, _) in crate::node_fanout::followers(node) {
+        if n.roles.iter().any(|r| is_data_role(r)) {
+            figures.nodes.push(blank(&n.id));
+        }
+    }
+    for table in crate::cluster_state::wire_routing_tables(node)? {
+        for (shard, copies) in table.shards.iter().enumerate() {
+            for copy in copies {
+                let Some(id) = copy.current_node_id.as_deref() else {
+                    figures.unassigned += 1;
+                    continue;
+                };
+                let Some(n) = figures.nodes.iter_mut().find(|n| n.node_id == id) else { continue };
+                n.assigned += 1;
+                // a copy relocating away counts on the node recovering it
+                if copy.relocating_node_id.is_some() && copy.state == es_transport::routing_table::ShardState::Relocating {
+                    continue;
+                }
+                n.shards += 1;
+                n.disk_bytes += size_of(&table.index.uuid, shard as u32, copy.primary);
+            }
         }
     }
     Ok(figures)
@@ -148,14 +210,17 @@ pub fn cat_allocation(node: &Node, req: &RestRequest) -> Result<Response, EsExce
         req.finish_prepare()?;
 
         let indices = node.indices_service()?;
-        let AllocationFigures { shards, unassigned, store_bytes } = allocation_figures(indices)?;
+        let figures = allocation_figures(node)?;
 
         let local = &node.local;
         let mut table = allocation_table(req);
-        // NodesStatsRequest(nodes): the selected nodes
-        if crate::nodes_info::resolve_nodes(local, &nodes)? {
-            let fs = crate::fs_probe::fs_info(indices.data_path());
-            let (total, avail) = fs.map_or((-1, -1), |f| (f.total, f.available));
+        // NodesStatsRequest(nodes) with fs, allocations and the store
+        // statistics: this node, then the selected nodes that joined it
+        let followers = crate::node_fanout::followers(node);
+        let others: Vec<_> = followers.iter().map(|(n, _)| n.clone()).collect();
+        let (selected, others_selected) = crate::nodes_info::resolve_cluster_nodes(local, &others, &nodes)?;
+        let row = |table: &mut Table, id: &str, fs: (i64, i64), store: i64, host: &str, ip: &str, name: &str, roles: String| {
+            let (total, avail) = fs;
             // if we don't know how much we use (non data nodes), it means 0
             let mut used = 0i64;
             let mut disk_percent = -1i32;
@@ -166,25 +231,57 @@ pub fn cat_allocation(node: &Node, req: &RestRequest) -> Result<Response, EsExce
                     disk_percent = i32::from((used.wrapping_mul(100) / (used + avail)) as i16);
                 }
             }
+            let stats = figures.of(id);
             table.start_row();
-            table.add_cell(shards);
-            table.add_cell(0i32);
-            table.add_cell(0.0f64);
-            table.add_cell(Value::Bytes(store_bytes));
-            table.add_cell(Value::Bytes(store_bytes));
+            table.add_cell(stats.map_or(0, |s| s.assigned));
+            // NodeAllocationStats: absent for a node that is no data node
+            table.add_cell(stats.map_or(Value::Null, |_| Value::Int(0)));
+            table.add_cell(stats.map_or(Value::Null, |_| Value::from(0.0f64)));
+            table.add_cell(stats.map_or(Value::Null, |s| Value::Bytes(s.disk_bytes)));
+            table.add_cell(Value::Bytes(store));
             table.add_cell(if used < 0 { Value::Null } else { Value::Bytes(used) });
             table.add_cell(if avail < 0 { Value::Null } else { Value::Bytes(avail) });
             table.add_cell(if total < 0 { Value::Null } else { Value::Bytes(total) });
             table.add_cell(if disk_percent < 0 { Value::Null } else { Value::Int(disk_percent) });
-            table.add_cell(local.host_name.as_str());
-            table.add_cell(local.host_address.as_str());
-            table.add_cell(local.name.as_str());
-            table.add_cell(role_abbreviations(&local.roles));
+            table.add_cell(host);
+            table.add_cell(ip);
+            table.add_cell(name);
+            table.add_cell(roles);
             table.end_row();
+        };
+        if selected {
+            let fs = crate::fs_probe::fs_info(indices.data_path()).map_or((-1, -1), |f| (f.total, f.available));
+            let store_flags = CommonStatsFlags::from_flags(&[Flag::Store]);
+            let store = indices.node_indices_stats(&store_flags)?.stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
+            row(&mut table, &local.id, fs, store, &local.host_name, &local.host_address, &local.name, role_abbreviations(&local.roles));
         }
-        if unassigned > 0 {
+        let targets: Vec<_> = followers.into_iter().zip(others_selected).filter(|(_, s)| *s).map(|(f, _)| f).collect();
+        if !targets.is_empty() {
+            let request = es_transport::node_stats::NodeStatsRequest {
+                flags: CommonStatsFlags::from_flags(&[Flag::Store]),
+                metrics: vec!["fs", "allocations"],
+                include_shards_stats: false,
+            };
+            let mut out = es_codec::stream::StreamOut::new();
+            request.write(&mut out);
+            let body = out.into_bytes();
+            let timeout = crate::node_fanout::timeout_of(None);
+            let replies = crate::node_fanout::send_to_nodes(&targets, es_transport::node_stats::NODE_ACTION_NAME, &body, timeout);
+            for ((n, connection), reply) in targets.iter().zip(replies) {
+                // a node that failed is left out of the table
+                let Ok(bytes) = reply else { continue };
+                let answer = es_transport::node_stats_answer::NodeStatsAnswer::read(&bytes, connection.version())
+                    .map_err(|e| crate::node_fanout::unreadable(&n.id, "node statistics", e))?;
+                let fs = answer.fs.as_ref().map(crate::nodes_stats::fs_total).map_or((-1, -1), |t| (t.total, t.available));
+                let indices_stats = answer.indices.as_ref().map(|i| crate::nodes_stats::joined_indices(&n.id, i)).transpose()?;
+                let store = indices_stats.as_ref().and_then(|i| i.stats.store.as_ref()).map_or(0, |s| s.size_in_bytes);
+                let roles: Vec<&str> = n.roles.iter().map(String::as_str).collect();
+                row(&mut table, &n.id, fs, store, &n.host_name, &n.host_address, &n.name, role_abbreviations(&roles));
+            }
+        }
+        if figures.unassigned > 0 {
             table.start_row();
-            table.add_cell(unassigned);
+            table.add_cell(figures.unassigned);
             for _ in 0..10 {
                 table.add_cell(Value::Null);
             }
