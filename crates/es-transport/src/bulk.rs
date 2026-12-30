@@ -308,12 +308,14 @@ pub enum DocWriteRequest {
     Update(Box<UpdateRequest>),
 }
 
-/// BulkItemRequest: the item's position in the bulk request and its
-/// request
+/// BulkItemRequest: the item's position in the bulk request, its request
+/// and, once the primary ran it, the primary's response (which the
+/// replicas apply)
 #[derive(Debug, Clone, PartialEq)]
 pub struct BulkItemRequest {
     pub id: i32,
     pub request: DocWriteRequest,
+    pub primary_response: Option<BulkItemResponse>,
 }
 
 /// BulkShardRequest
@@ -330,7 +332,15 @@ pub struct BulkShardRequest {
 impl BulkShardRequest {
     pub fn read(body: &[u8], version: TransportVersion) -> Result<BulkShardRequest> {
         let mut input = StreamIn::new(body);
-        let input = &mut input;
+        let request = Self::read_from(&mut input, version)?;
+        if input.remaining() > 0 {
+            return Err(StreamError(format!("the shard bulk request has {} bytes left after its end", input.remaining())).into());
+        }
+        Ok(request)
+    }
+
+    /// The request, from a stream it may not end
+    pub fn read_from(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<BulkShardRequest> {
         let header = ReplicationHeader::read(input, version)?;
         let refresh_policy = WireRefreshPolicy::read(input)?;
         let shard = header.shard_id.clone().ok_or_else(|| StreamError("a shard bulk request without its shard".to_string()))?;
@@ -348,19 +358,14 @@ impl BulkShardRequest {
                 2 => DocWriteRequest::Update(Box::new(UpdateRequest::read(input, Some(&shard), version)?)),
                 t => return Err(StreamError(format!("invalid request type [{t} ]")).into()),
             };
-            if input.read_bool()? {
-                return Err(WireError::NotSupported("the primary response of a shard bulk request's item".to_string()));
-            }
-            items.push(Some(BulkItemRequest { id, request }));
+            let primary_response = if input.read_bool()? { Some(read_item_response(input, version)?) } else { None };
+            items.push(Some(BulkItemRequest { id, request, primary_response }));
         }
         let is_simulated = input.read_bool()?;
         if version.supports(bulk_shard_batch_version()) && input.read_bool()? {
             return Err(WireError::NotSupported("the source batch of a shard bulk request".to_string()));
         }
         let split_shard_count_summary = read_split_summary(input, version)?;
-        if input.remaining() > 0 {
-            return Err(StreamError(format!("the shard bulk request has {} bytes left after its end", input.remaining())).into());
-        }
         Ok(BulkShardRequest { header, refresh_policy, items, is_simulated, split_shard_count_summary })
     }
 
@@ -389,7 +394,13 @@ impl BulkShardRequest {
                     r.write(out, version, true);
                 }
             }
-            out.write_bool(false);
+            match &item.primary_response {
+                Some(r) => {
+                    out.write_bool(true);
+                    write_item_response(r, out, version);
+                }
+                None => out.write_bool(false),
+            }
         }
         out.write_bool(self.is_simulated);
         if version.supports(bulk_shard_batch_version()) {
@@ -432,6 +443,24 @@ impl DocWriteResponse {
             ResponseKind::Delete => 1,
             ResponseKind::Update { .. } => 3,
         }
+    }
+
+    /// The StreamInput constructors with no shard: what writeThin wrote,
+    /// for the response type byte `kind` (0 index, 1 delete, 3 update)
+    pub fn read_thin(input: &mut StreamIn<'_>, kind: u8) -> Result<DocWriteResponse> {
+        let shard_info = ShardInfo::read(input)?;
+        let id = input.read_string()?;
+        let version = input.read_zlong()?;
+        let seq_no = input.read_zlong()?;
+        let primary_term = input.read_vlong()?;
+        let forced_refresh = input.read_bool()?;
+        let result = input.read_byte()?;
+        let kind = match kind {
+            0 => ResponseKind::Index { executed_pipelines: read_optional_strings(input)?, failure_store_status: input.read_byte()? },
+            1 => ResponseKind::Delete,
+            _ => ResponseKind::Update { get: if input.read_bool()? { Some(GetResult::read(input)?) } else { None } },
+        };
+        Ok(DocWriteResponse { shard_info, id, version, seq_no, primary_term, forced_refresh, result, kind })
     }
 
     /// writeThin, or writeTo (with the shard) when `shard` is given
@@ -497,30 +526,54 @@ pub fn write_bulk_shard_response(
     shard.write(out);
     out.write_vint(items.len() as i32);
     for item in items {
-        out.write_vint(item.id);
-        out.write_byte(item.op_type);
-        match &item.outcome {
-            Ok(r) => {
-                out.write_byte(r.type_byte());
-                r.write(None, out);
+        write_item_response(item, out, version);
+    }
+}
+
+/// BulkItemResponse.THIN_WRITER
+pub fn write_item_response(item: &BulkItemResponse, out: &mut StreamOut, version: TransportVersion) {
+    out.write_vint(item.id);
+    out.write_byte(item.op_type);
+    match &item.outcome {
+        Ok(r) => {
+            out.write_byte(r.type_byte());
+            r.write(None, out);
+            out.write_bool(false);
+        }
+        Err(f) => {
+            out.write_byte(2);
+            out.write_bool(true);
+            out.write_string(&f.index);
+            out.write_optional_string(f.id.as_deref());
+            f.cause.write(out);
+            out.write_zlong(f.seq_no);
+            out.write_vlong(f.term);
+            out.write_bool(f.aborted);
+            out.write_byte(f.failure_store_status);
+            if version.supports(failure_store_cause_version()) {
                 out.write_bool(false);
-            }
-            Err(f) => {
-                out.write_byte(2);
-                out.write_bool(true);
-                out.write_string(&f.index);
-                out.write_optional_string(f.id.as_deref());
-                f.cause.write(out);
-                out.write_zlong(f.seq_no);
-                out.write_vlong(f.term);
-                out.write_bool(f.aborted);
-                out.write_byte(f.failure_store_status);
-                if version.supports(failure_store_cause_version()) {
-                    out.write_bool(false);
-                }
             }
         }
     }
+}
+
+/// BulkItemResponse(ShardId, StreamInput): an item's response as the thin
+/// writer wrote it. A failure is not read (its exception would be): an
+/// error.
+pub fn read_item_response(input: &mut StreamIn<'_>, _version: TransportVersion) -> Result<BulkItemResponse> {
+    let id = input.read_vint()?;
+    let op_type = input.read_byte()?;
+    let kind = input.read_byte()?;
+    let response = match kind {
+        2 => None,
+        0..=1 | 3 => Some(DocWriteResponse::read_thin(input, kind)?),
+        t => return Err(StreamError(format!("invalid response type [{t}]")).into()),
+    };
+    if input.read_bool()? {
+        return Err(WireError::NotSupported("the failure of a shard bulk request's item".to_string()));
+    }
+    let outcome = response.ok_or_else(|| StreamError("an item response with neither a response nor a failure".to_string()))?;
+    Ok(BulkItemResponse { id, op_type, outcome: Ok(outcome) })
 }
 
 #[cfg(test)]
@@ -589,9 +642,9 @@ mod tests {
             header: header("i"),
             refresh_policy: WireRefreshPolicy::WaitUntil,
             items: vec![
-                Some(BulkItemRequest { id: 0, request: DocWriteRequest::Index(index_request()) }),
+                Some(BulkItemRequest { id: 0, request: DocWriteRequest::Index(index_request()), primary_response: None }),
                 None,
-                Some(BulkItemRequest { id: 2, request: DocWriteRequest::Delete(delete) }),
+                Some(BulkItemRequest { id: 2, request: DocWriteRequest::Delete(delete), primary_response: None }),
             ],
             is_simulated: false,
             split_shard_count_summary: Some(1),
@@ -636,5 +689,35 @@ mod tests {
         // no forced refresh, created, no pipelines, no failure store, no
         // failure
         assert_eq!(bytes, [1, 1, 0, 1, b'i', 1, b'u', 0, 1, 0, 0, 0, 1, 1, 0, 1, b'1', 2, 0, 1, 0, 0, 0, 0, 0]);
+    }
+
+    // An Elasticsearch 9.6.0 primary replicating a one-document shard bulk
+    // request to the copy a peer recovery started on another node (seq_no
+    // 10, the global checkpoint 9), and the copy's answer.
+    #[test]
+    fn a_replica_bulk_request_reads_and_writes_back() {
+        use crate::replication::{ReplicaResponse, ReplicaTarget};
+        let version = TransportVersion::current();
+        let body = include_bytes!("../testdata/bulk_replica_request.bin");
+        let (target, request) = ReplicaTarget::read(body, |input| BulkShardRequest::read_from(input, version)).unwrap();
+        assert_eq!(target.target_allocation_id, "ErSJPhbMRradq8GknO8OkQ");
+        assert_eq!((target.primary_term, target.global_checkpoint, target.max_seq_no_of_updates_or_deletes), (1, 9, 9));
+        let item = request.items[0].as_ref().unwrap();
+        let primary = item.primary_response.as_ref().unwrap();
+        let response = primary.outcome.as_ref().unwrap();
+        assert_eq!((response.id.as_str(), response.seq_no, response.version, response.result), ("10", 10, 1, RESULT_CREATED));
+        // the primary coordinated the bulk itself: its items were never read
+        // thin, so their shard id is null and their index written
+        let mut request = request;
+        for item in request.items.iter_mut().flatten() {
+            if let DocWriteRequest::Index(r) = &mut item.request {
+                r.header.shard_id = None;
+            }
+        }
+        let mut out = StreamOut::new();
+        target.write(&mut out, |out| request.write(out, version));
+        assert_eq!(out.into_bytes(), body);
+        let answer = ReplicaResponse::read(&[0x14, 0x12]).unwrap();
+        assert_eq!((answer.local_checkpoint, answer.global_checkpoint), (10, 9));
     }
 }

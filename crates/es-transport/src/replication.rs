@@ -13,6 +13,12 @@
 //   action/support/WriteRequest.java (RefreshPolicy ordinals)
 //   action/support/ActiveShardCount.java (an int)
 //   action/admin/indices/refresh/TransportShardRefreshAction.java (NAME)
+//   action/support/replication/TransportReplicationAction.java
+//     (ConcreteShardRequest, ConcreteReplicaRequest, ReplicaResponse)
+//   action/bulk/TransportShardBulkAction.java (the replica action's name)
+//   index/seqno/GlobalCheckpointSyncAction.java (ACTION_NAME)
+//   index/seqno/RetentionLeaseBackgroundSyncAction.java (ACTION_NAME, Request)
+//   index/seqno/RetentionLeases.java, RetentionLease.java (writeTo)
 //
 // What the replication actions' requests start with, the shard info
 // their responses carry, and the shard refresh request.
@@ -188,18 +194,145 @@ pub struct BasicReplicationRequest {
 impl BasicReplicationRequest {
     pub fn read(body: &[u8], version: TransportVersion) -> Result<BasicReplicationRequest> {
         let mut input = StreamIn::new(body);
-        let input = &mut input;
-        let header = ReplicationHeader::read(input, version)?;
-        let split_shard_count_summary = read_split_summary(input, version)?;
+        let request = Self::read_from(&mut input, version)?;
         if input.remaining() > 0 {
             return Err(StreamError(format!("the replication request has {} bytes left after its end", input.remaining())).into());
         }
+        Ok(request)
+    }
+
+    /// The request, from a stream it may not end
+    pub fn read_from(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<BasicReplicationRequest> {
+        let header = ReplicationHeader::read(input, version)?;
+        let split_shard_count_summary = read_split_summary(input, version)?;
         Ok(BasicReplicationRequest { header, split_shard_count_summary })
     }
 
     pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         self.header.write(out, version);
         write_split_summary(self.split_shard_count_summary, out, version);
+    }
+}
+
+/// GlobalCheckpointSyncAction.ACTION_NAME: the primary's global checkpoint
+/// sent to its copies (a ReplicationRequest without a split summary: its
+/// header alone)
+pub const GLOBAL_CHECKPOINT_SYNC_ACTION_NAME: &str = "indices:admin/seq_no/global_checkpoint_sync";
+/// RetentionLeaseBackgroundSyncAction.ACTION_NAME: the primary's retention
+/// leases sent to its copies
+pub const RETENTION_LEASE_BACKGROUND_SYNC_ACTION_NAME: &str = "indices:admin/seq_no/retention_lease_background_sync";
+
+/// TransportReplicationAction.transportReplicaAction: the action name
+/// with [r]
+pub fn replica_action(action: &str) -> String {
+    format!("{action}[r]")
+}
+
+/// RetentionLeaseBackgroundSyncAction.Request: the replication request and
+/// the retention leases (RetentionLeases.writeTo: the primary term, the
+/// version, then each lease's id, retaining sequence number, timestamp
+/// and source)
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetentionLeaseSyncRequest {
+    pub header: ReplicationHeader,
+    pub leases: es_codec::state_format::RetentionLeases,
+}
+
+impl RetentionLeaseSyncRequest {
+    pub fn read_from(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<RetentionLeaseSyncRequest> {
+        let header = ReplicationHeader::read(input, version)?;
+        let primary_term = input.read_vlong()?;
+        let lease_version = input.read_vlong()?;
+        let n = input.read_vint()?;
+        let mut leases = Vec::new();
+        for _ in 0..n.max(0) {
+            leases.push(es_codec::state_format::RetentionLease {
+                id: input.read_string()?,
+                retaining_sequence_number: input.read_zlong()?,
+                timestamp: input.read_vlong()?,
+                source: input.read_string()?,
+            });
+        }
+        let leases = es_codec::state_format::RetentionLeases { primary_term, version: lease_version, leases };
+        Ok(RetentionLeaseSyncRequest { header, leases })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.header.write(out, version);
+        out.write_vlong(self.leases.primary_term);
+        out.write_vlong(self.leases.version);
+        out.write_vint(self.leases.leases.len() as i32);
+        for lease in &self.leases.leases {
+            out.write_string(&lease.id);
+            out.write_zlong(lease.retaining_sequence_number);
+            out.write_vlong(lease.timestamp);
+            out.write_string(&lease.source);
+        }
+    }
+}
+
+/// TransportShardBulkAction's replica action: ACTION_NAME with [r]
+pub const BULK_REPLICA_ACTION_NAME: &str = "indices:data/write/bulk[s][r]";
+
+/// TransportReplicationAction.ConcreteReplicaRequest: the replica request,
+/// for the copy with the target allocation id, in the primary's term,
+/// with the primary's global checkpoint and its max sequence number of
+/// updates or deletes
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplicaTarget {
+    pub target_allocation_id: String,
+    pub primary_term: i64,
+    pub global_checkpoint: i64,
+    pub max_seq_no_of_updates_or_deletes: i64,
+}
+
+impl ReplicaTarget {
+    /// writeTo: ConcreteShardRequest's fields, the request, then its own
+    pub fn write(&self, out: &mut StreamOut, request: impl FnOnce(&mut StreamOut)) {
+        out.write_string(&self.target_allocation_id);
+        out.write_vlong(self.primary_term);
+        request(out);
+        out.write_zlong(self.global_checkpoint);
+        out.write_zlong(self.max_seq_no_of_updates_or_deletes);
+    }
+
+    /// The StreamInput constructor, the request read by `request`
+    pub fn read<R>(body: &[u8], request: impl FnOnce(&mut StreamIn<'_>) -> Result<R>) -> Result<(ReplicaTarget, R)> {
+        let mut input = StreamIn::new(body);
+        let target_allocation_id = input.read_string()?;
+        let primary_term = input.read_vlong()?;
+        let r = request(&mut input)?;
+        let global_checkpoint = input.read_zlong()?;
+        let max_seq_no_of_updates_or_deletes = input.read_zlong()?;
+        if input.remaining() > 0 {
+            return Err(StreamError(format!("the replica request has {} bytes left after its end", input.remaining())).into());
+        }
+        Ok((ReplicaTarget { target_allocation_id, primary_term, global_checkpoint, max_seq_no_of_updates_or_deletes }, r))
+    }
+}
+
+/// TransportReplicationAction.ReplicaResponse: the replica's local and
+/// global checkpoints
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplicaResponse {
+    pub local_checkpoint: i64,
+    pub global_checkpoint: i64,
+}
+
+impl ReplicaResponse {
+    pub fn read(body: &[u8]) -> Result<ReplicaResponse> {
+        let mut input = StreamIn::new(body);
+        let local_checkpoint = input.read_zlong()?;
+        let global_checkpoint = input.read_zlong()?;
+        if input.remaining() > 0 {
+            return Err(StreamError(format!("the replica response has {} bytes left after its end", input.remaining())).into());
+        }
+        Ok(ReplicaResponse { local_checkpoint, global_checkpoint })
+    }
+
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_zlong(self.local_checkpoint);
+        out.write_zlong(self.global_checkpoint);
     }
 }
 
@@ -282,5 +415,31 @@ mod tests {
         let bytes = out.into_bytes();
         assert_eq!(bytes, [2, 1, 0]);
         assert_eq!(ShardInfo::read(&mut StreamIn::new(&bytes)).unwrap(), ShardInfo { total: 2, successful: 1 });
+    }
+
+    // An Elasticsearch 9.6.0 primary syncing its global checkpoint (10) and
+    // its retention leases (two peer recovery leases, version 3) to a copy
+    // on another node, and the copy's answers.
+    #[test]
+    fn the_sync_requests_to_a_replica_read_and_write_back() {
+        let version = TransportVersion::current();
+        let body = include_bytes!("../testdata/global_checkpoint_sync_replica.bin");
+        let (target, request) = ReplicaTarget::read(body, |i| ReplicationHeader::read(i, version)).unwrap();
+        assert_eq!((target.target_allocation_id.as_str(), target.global_checkpoint), ("ErSJPhbMRradq8GknO8OkQ", 10));
+        assert_eq!(request.index, "zz-rc");
+        let mut out = StreamOut::new();
+        target.write(&mut out, |out| request.write(out, version));
+        assert_eq!(out.into_bytes(), body);
+
+        let body = include_bytes!("../testdata/retention_lease_sync_replica.bin");
+        let (target, request) = ReplicaTarget::read(body, |i| RetentionLeaseSyncRequest::read_from(i, version)).unwrap();
+        assert_eq!((target.global_checkpoint, request.leases.primary_term, request.leases.version), (9, 1, 3));
+        let ids: Vec<&str> = request.leases.leases.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["peer_recovery/9te8MqE7Qai1KV47-HnRyA", "peer_recovery/l2nXnyQPSkCyv80Lbj150A"]);
+        assert!(request.leases.leases.iter().all(|l| l.retaining_sequence_number == 10 && l.source == "peer recovery"));
+        let mut out = StreamOut::new();
+        target.write(&mut out, |out| request.write(out, version));
+        assert_eq!(out.into_bytes(), body);
+        assert_eq!(ReplicaResponse::read(&[0x12, 0x12]).unwrap(), ReplicaResponse { local_checkpoint: 9, global_checkpoint: 9 });
     }
 }
