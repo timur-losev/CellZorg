@@ -77,7 +77,7 @@ use es_data::json::parse_prefix;
 use es_index::byte_size::format_1_decimals;
 use es_index::cluster_settings::Allocation;
 use es_index::errors::EsException;
-use es_index::indices::{IndicesService, UnassignedPrimary, UnassignedReplica};
+use es_index::indices::{IndicesService, ReplicaCopy, UnassignedPrimary, UnassignedReplica};
 use es_index::stats::{CommonStatsFlags, Flag, XContentBuilder};
 
 use crate::action::Node;
@@ -392,9 +392,10 @@ pub(crate) struct IndexRouting {
     pub(crate) replicas: u32,
     /// each shard's primary allocation id
     pub(crate) primaries: Vec<String>,
-    /// the unassigned replica copies of every shard
     /// by shard, its unassigned replica copies
     pub(crate) unassigned: Vec<Vec<UnassignedReplica>>,
+    /// by shard, all its replica copies in the routing table's order
+    pub(crate) copies: Vec<Vec<ReplicaCopy>>,
     /// by shard: the primary's UnassignedInfo when it has not started
     pub(crate) unassigned_primaries: Vec<Option<UnassignedPrimary>>,
     /// index.routing.allocation.enable, if set
@@ -1017,6 +1018,22 @@ enum ShardDecision {
 
 // ------------------------------------------------------------ the action
 
+/// The allocation decisions here weigh this node alone: with data nodes
+/// that joined it, explaining, rerouting and the desired balance are
+/// refused.
+pub(crate) fn refuse_other_data_nodes(node: &crate::action::Node) -> Result<(), EsException> {
+    if let Some((data, _)) = crate::node_fanout::followers(node)
+        .into_iter()
+        .find(|(n, _)| n.roles.iter().any(|r| crate::cat_allocation::is_data_role(r)))
+    {
+        return Err(EsException::not_supported(format!(
+            "the allocation decisions of a cluster with data node [{}] besides this one are not supported yet",
+            data.name
+        )));
+    }
+    Ok(())
+}
+
 /// The routing table's indices, in RoutingTable's iteration order (a
 /// HashMap of the index names).
 pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>, EsException> {
@@ -1028,12 +1045,6 @@ pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>,
     let mut out = Vec::new();
     for index in svc.all() {
         let md = index.metadata();
-        if index.has_assigned_replicas() {
-            return Err(EsException::not_supported(format!(
-                "explaining the allocation of index [{}], which has copies on other nodes, is not supported yet",
-                index.name()
-            )));
-        }
         let primaries = index.primary_allocation_ids();
         out.push(IndexRouting {
             name: index.name().to_string(),
@@ -1041,6 +1052,7 @@ pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>,
             replicas: index.number_of_replicas(),
             primaries,
             unassigned: (0..index.number_of_shards()).map(|s| index.unassigned_replicas_of(s)).collect(),
+            copies: index.replica_copies(),
             unassigned_primaries: index.unassigned_primaries(),
             allocation_enable: index
                 .setting_text(es_index::settings::INDEX_ROUTING_ALLOCATION_ENABLE)
@@ -1306,6 +1318,7 @@ pub fn allocation_explain(node: &Node, req: &RestRequest) -> Result<Response, Es
         return Err(EsException::validation(&errors));
     }
     let svc = node.indices_service()?;
+    refuse_other_data_nodes(node)?;
     let local = &node.local;
     let a = Routing {
         local,
@@ -1442,8 +1455,8 @@ pub(crate) struct HealthIndex<'a> {
     pub name: &'a str,
     /// the number of shards
     pub shards: u32,
-    /// by shard, its unassigned replica copies
-    pub unassigned: &'a [Vec<UnassignedReplica>],
+    /// by shard, its replica copies in the routing table's order
+    pub copies: &'a [Vec<ReplicaCopy>],
     /// by shard: the primary's UnassignedInfo when it has not started
     pub unassigned_primaries: &'a [Option<UnassignedPrimary>],
 }
@@ -1467,7 +1480,7 @@ impl<'a> HealthRouting<'a> {
         self.0.indices.iter().map(|i| HealthIndex {
             name: &i.name,
             shards: i.primaries.len() as u32,
-            unassigned: &i.unassigned,
+            copies: &i.copies,
             unassigned_primaries: &i.unassigned_primaries,
         })
     }
@@ -1490,7 +1503,7 @@ impl<'a> HealthRouting<'a> {
     }
 
     /// An unassigned replica copy (of the `index`-th index's `shard`, its
-    /// `copy`-th) as explainAllocationsAndDiagnoseDeciders reads its
+    /// `copy`-th unassigned one) as explainAllocationsAndDiagnoseDeciders reads its
     /// allocate decision: when the decision is taken and NO, every node
     /// decision's deciders as (label, Decision.Type name); else None.
     pub(crate) fn replica_no_decisions(

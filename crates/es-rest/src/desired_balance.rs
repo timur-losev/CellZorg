@@ -241,6 +241,7 @@ pub fn get_desired_balance(node: &Node, req: &RestRequest) -> Result<Response, E
     req.finish_prepare()?;
     let svc = node.indices_service()?;
     let local = &node.local;
+    crate::allocation_explain::refuse_other_data_nodes(node)?;
     let indices = routing_indices(svc)?;
     let info = cluster_info(svc, &local.id)?;
     let stats = svc.desired_balance_computations();

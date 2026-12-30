@@ -740,6 +740,7 @@ pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let r = read_request(req)?;
     req.finish_prepare()?;
     let svc = node.indices_service()?;
+    crate::allocation_explain::refuse_other_data_nodes(node)?;
     let local = &node.local;
     let allocation = Allocation {
         routing: Routing {

@@ -58,7 +58,7 @@ use std::collections::BTreeSet;
 
 use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use es_index::errors::EsException;
-use es_index::indices::IndicesService;
+use es_index::indices::{IndicesService, ReplicaCopy, UnassignedReplica};
 use es_index::stats::XContentBuilder;
 use serde_json::Value;
 
@@ -527,7 +527,7 @@ fn node_disk_health(node: &Node, svc: &IndicesService) -> HealthStatus {
 }
 
 /// DiskHealthIndicatorService.calculate with this node's disk health info
-/// (DiskHealthAnalyzer: the node is a data node).
+/// (DiskHealthAnalyzer: the node is a data node), the only one known.
 fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> IndicatorResult {
     const NAME: &str = "disk";
     let node_health = node_disk_health(node, svc);
@@ -686,6 +686,10 @@ fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Indica
             resources,
         });
     }
+    // countNodesByHealthStatus over the cluster's nodes: no other node
+    // reports its disk health info here (there is no health node), so
+    // each counts as UNKNOWN
+    let others = crate::node_fanout::followers(node).len() as i64;
     let details = if verbose {
         details(|b| {
             b.field_i64("indices_with_readonly_block", blocked.len() as i64);
@@ -696,7 +700,8 @@ fn disk(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Indica
                     HealthStatus::Yellow => "nodes_over_high_watermark",
                     HealthStatus::Red => "nodes_over_flood_stage_watermark",
                 };
-                b.field_i64(key, i64::from(s == node_health));
+                let unknown = if s == HealthStatus::Unknown { others } else { 0 };
+                b.field_i64(key, i64::from(s == node_health) + unknown);
             }
         })
     } else {
@@ -720,12 +725,16 @@ struct LimitResult {
 }
 
 /// ShardLimitValidator.LimitGroup.checkShardLimit with `threshold` new
-/// shards of one replica, over this one data node (non-frozen and
-/// frozen). `group_shards` is the group's open shard count (every index
-/// here is in the normal group).
-fn check_shard_limit(max_per_node: i64, threshold: i64, current_open: i64, group_shards: i64) -> LimitResult {
+/// shards of one replica, over the group's `nodes` data nodes.
+/// `group_shards` is the group's open shard count (every index here is in
+/// the normal group).
+fn check_shard_limit(max_per_node: i64, nodes: i64, threshold: i64, current_open: i64, group_shards: i64) -> LimitResult {
     let new_shards = threshold * 2;
-    let max_shards_in_cluster = max_per_node;
+    let max_shards_in_cluster = max_per_node * nodes;
+    // no data node of the group: the limit is not enforced
+    if nodes == 0 {
+        return LimitResult { can_add_shards: true, current_used_shards: None, max_shards_in_cluster };
+    }
     if current_open + new_shards > max_shards_in_cluster && group_shards + new_shards > max_shards_in_cluster {
         return LimitResult { can_add_shards: false, current_used_shards: Some(group_shards), max_shards_in_cluster };
     }
@@ -733,12 +742,12 @@ fn check_shard_limit(max_per_node: i64, threshold: i64, current_open: i64, group
 }
 
 /// ShardsCapacityHealthIndicatorService.calculateFrom
-fn capacity_status(max_per_node: i64, current_open: i64, group_shards: i64) -> (HealthStatus, LimitResult) {
-    let red = check_shard_limit(max_per_node, SHARD_CAPACITY_THRESHOLD_RED, current_open, group_shards);
+fn capacity_status(max_per_node: i64, nodes: i64, current_open: i64, group_shards: i64) -> (HealthStatus, LimitResult) {
+    let red = check_shard_limit(max_per_node, nodes, SHARD_CAPACITY_THRESHOLD_RED, current_open, group_shards);
     if !red.can_add_shards {
         return (HealthStatus::Red, red);
     }
-    let yellow = check_shard_limit(max_per_node, SHARD_CAPACITY_THRESHOLD_YELLOW, current_open, group_shards);
+    let yellow = check_shard_limit(max_per_node, nodes, SHARD_CAPACITY_THRESHOLD_YELLOW, current_open, group_shards);
     if !yellow.can_add_shards {
         return (HealthStatus::Yellow, yellow);
     }
@@ -746,13 +755,27 @@ fn capacity_status(max_per_node: i64, current_open: i64, group_shards: i64) -> (
 }
 
 /// ShardsCapacityHealthIndicatorService.calculate and mergeIndicators
-fn shards_capacity(svc: &IndicesService, verbose: bool) -> IndicatorResult {
+fn shards_capacity(node: &Node, svc: &IndicesService, verbose: bool) -> IndicatorResult {
     const NAME: &str = "shards_capacity";
     let current_open = svc.total_open_shards();
+    // LimitGroup.FROZEN.numberOfNodes: the data nodes with data_frozen
+    let frozen_nodes = i64::from(node.local.roles.contains(&"data_frozen"))
+        + crate::node_fanout::followers(node)
+            .iter()
+            .filter(|(n, _)| n.roles.iter().any(|r| r == "data_frozen"))
+            .count() as i64;
     // LimitGroup.NORMAL and FROZEN, in applicableLimitGroups' order
     let groups = [
-        ("data", capacity_status(svc.cluster_settings().max_shards_per_node(), current_open, current_open)),
-        ("frozen", capacity_status(MAX_SHARDS_PER_NODE_FROZEN, current_open, 0)),
+        (
+            "data",
+            capacity_status(
+                svc.cluster_settings().max_shards_per_node(),
+                svc.normal_data_nodes(),
+                current_open,
+                current_open,
+            ),
+        ),
+        ("frozen", capacity_status(MAX_SHARDS_PER_NODE_FROZEN, frozen_nodes, current_open, 0)),
     ];
     let status = groups.iter().map(|(_, (s, _))| *s).max().unwrap_or(HealthStatus::Green);
     let mut symptom = String::new();
@@ -890,6 +913,31 @@ fn action_check_allocation_explain_api() -> Definition {
     )
 }
 
+/// DIAGNOSIS_WAIT_FOR_OR_FIX_DELAYED_SHARDS
+fn diagnosis_wait_for_or_fix_delayed_shards() -> Definition {
+    Definition::new(
+        SHARDS_AVAILABILITY,
+        "delayed_shard_allocations",
+        "Elasticsearch is not allocating some shards because they are marked for delayed allocation. Shards that have become \
+         unavailable are usually marked for delayed allocation because it is more efficient to wait and see if the shards return \
+         on their own than to recover the shard immediately.",
+        "Elasticsearch will reallocate the shards when the delay has elapsed. No action is required by the user.",
+        "https://ela.st/fix-delayed-shard-allocation",
+    )
+}
+
+/// DIAGNOSIS_WAIT_FOR_INITIALIZATION
+fn diagnosis_wait_for_initialization() -> Definition {
+    Definition::new(
+        SHARDS_AVAILABILITY,
+        "initializing_shards",
+        "Elasticsearch is currently initializing the unavailable shards. Please wait for the initialization to finish.",
+        "The shards will become available when the initialization completes. No action is required by the user, you can \
+         monitor the progress of the initializing shards at https://ela.st/wait-for-shard-initialization.",
+        "https://ela.st/wait-for-shard-initialization",
+    )
+}
+
 /// ACTION_ENABLE_CLUSTER_ROUTING_ALLOCATION
 fn action_enable_cluster_routing_allocation() -> Definition {
     Definition::new(
@@ -995,6 +1043,7 @@ fn is_expected_transient(reason: &str) -> bool {
 struct ShardAllocationCounts {
     unassigned: usize,
     unassigned_provisional: usize,
+    initializing: usize,
     started: usize,
     indices_with_unavailable_shards: BTreeSet<String>,
     indices_with_provisionally_unavailable_shards: BTreeSet<String>,
@@ -1134,15 +1183,45 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
                     }
                 }
             }
-            for (copy, u) in index.unassigned[shard as usize].iter().enumerate() {
+            // the replica copies in the routing table's order; `unassigned`
+            // counts the unassigned ones, the index of each among them
+            let mut unassigned = 0;
+            for copy in &index.copies[shard as usize] {
                 // isProvisionallyInactive: the primary is inactive but only
-                // yellow; or no allocation failed, and the last allocation
-                // status is NO_ATTEMPT
-                let provisional = primary_yellow
-                    || (is_expected_transient(u.reason)
-                        && REPLICA_INACTIVE_BUFFER_MILLIS > 0
-                        && now - u.at_millis <= REPLICA_INACTIVE_BUFFER_MILLIS);
-                if provisional {
+                // yellow; or the copy's unassigned info shows no failed
+                // allocation, a last status other than DECIDERS_NO and an
+                // expected transient reason, within the buffer time
+                let provisional = |u: &UnassignedReplica| {
+                    primary_yellow
+                        || (u.failed_allocations == 0
+                            && u.allocation_status != "deciders_no"
+                            && is_expected_transient(u.reason)
+                            && REPLICA_INACTIVE_BUFFER_MILLIS > 0
+                            && now - u.at_millis <= REPLICA_INACTIVE_BUFFER_MILLIS)
+                };
+                let u = match copy {
+                    ReplicaCopy::Assigned(a) if a.started => {
+                        replicas.started += 1;
+                        continue;
+                    }
+                    ReplicaCopy::Assigned(a) => {
+                        // INITIALIZING: inactive, it keeps its unassigned info
+                        if a.unassigned_info.as_ref().is_some_and(provisional) || primary_yellow {
+                            replicas.indices_with_provisionally_unavailable_shards.insert(index.name.to_string());
+                        } else {
+                            replicas.indices_with_unavailable_shards.insert(index.name.to_string());
+                        }
+                        replicas.initializing += 1;
+                        if verbose {
+                            replicas.add_definition(diagnosis_wait_for_initialization(), index.name);
+                        }
+                        continue;
+                    }
+                    ReplicaCopy::Unassigned(u) => u,
+                };
+                let at = unassigned;
+                unassigned += 1;
+                if provisional(u) {
                     replicas.indices_with_provisionally_unavailable_shards.insert(index.name.to_string());
                     replicas.unassigned_provisional += 1;
                 } else {
@@ -1150,11 +1229,20 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
                     replicas.unassigned += 1;
                 }
                 if verbose && replicas.unassigned + replicas.unassigned_provisional <= size {
-                    // diagnoseUnassignedShardRouting: NO_ATTEMPT, not
-                    // delayed: explainAllocationsAndDiagnoseDeciders
-                    let defs = match routing.replica_no_decisions(i, shard, copy)? {
-                        Some(nodes) => diagnose_allocation_results(svc, &node.local.roles, index.name, &nodes),
-                        None => Vec::new(),
+                    // diagnoseUnassignedShardRouting by the last allocation
+                    // status: a delayed copy waits; otherwise
+                    // explainAllocationsAndDiagnoseDeciders
+                    let defs = match u.allocation_status {
+                        "no_attempt" if u.delayed => vec![diagnosis_wait_for_or_fix_delayed_shards()],
+                        "delayed_allocation" => vec![diagnosis_wait_for_or_fix_delayed_shards()],
+                        "no_attempt" | "deciders_no" => {
+                            crate::allocation_explain::refuse_other_data_nodes(node)?;
+                            match routing.replica_no_decisions(i, shard, at)? {
+                                Some(nodes) => diagnose_allocation_results(svc, &node.local.roles, index.name, &nodes),
+                                None => Vec::new(),
+                            }
+                        }
+                        _ => Vec::new(),
                     };
                     let defs = if defs.is_empty() { vec![action_check_allocation_explain_api()] } else { defs };
                     for d in defs {
@@ -1206,7 +1294,7 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
             b.field_i64("restarting_primaries", 0);
             b.field_i64("started_primaries", primaries.started as i64);
             b.field_i64("unassigned_replicas", replicas.unassigned as i64);
-            b.field_i64("initializing_replicas", 0);
+            b.field_i64("initializing_replicas", replicas.initializing as i64);
             b.field_i64("creating_replicas", replicas.unassigned_provisional as i64);
             b.field_i64("restarting_replicas", 0);
             b.field_i64("started_replicas", replicas.started as i64);
@@ -1291,7 +1379,7 @@ fn calculate(node: &Node, svc: &IndicesService, name: &str, verbose: bool, size:
         "master_is_stable" => master_is_stable(node, verbose),
         "repository_integrity" => repository_integrity(node, svc, verbose, size)?,
         "disk" => disk(node, svc, verbose, size),
-        "shards_capacity" => shards_capacity(svc, verbose),
+        "shards_capacity" => shards_capacity(node, svc, verbose),
         "file_settings" => file_settings(),
         "data_stream_lifecycle" => data_stream_lifecycle(),
         _ => shards_availability(node, svc, verbose, size)?,
@@ -1356,13 +1444,21 @@ mod tests {
 
     #[test]
     fn shard_capacity_turns_yellow_then_red() {
-        assert_eq!(capacity_status(1000, 970, 970).0, HealthStatus::Green);
-        assert_eq!(capacity_status(1000, 981, 981).0, HealthStatus::Yellow);
-        let (status, result) = capacity_status(1000, 991, 991);
+        assert_eq!(capacity_status(1000, 1, 970, 970).0, HealthStatus::Green);
+        assert_eq!(capacity_status(1000, 1, 981, 981).0, HealthStatus::Yellow);
+        let (status, result) = capacity_status(1000, 1, 991, 991);
         assert_eq!(status, HealthStatus::Red);
         assert_eq!(result.current_used_shards, Some(991));
         // the frozen group holds no shard
-        assert_eq!(capacity_status(3000, 2995, 0).0, HealthStatus::Green);
+        assert_eq!(capacity_status(3000, 1, 2995, 0).0, HealthStatus::Green);
+        // two data nodes double the room
+        let (status, result) = capacity_status(1000, 2, 991, 991);
+        assert_eq!(status, HealthStatus::Green);
+        assert_eq!(result.max_shards_in_cluster, 2000);
+        // no data node of the group: the limit is not enforced
+        let (status, result) = capacity_status(1000, 0, 991, 991);
+        assert_eq!(status, HealthStatus::Green);
+        assert_eq!(result.max_shards_in_cluster, 0);
     }
 
     #[test]

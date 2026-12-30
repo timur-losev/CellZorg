@@ -27,6 +27,8 @@
 //     configuration a set of live master-eligible nodes would have)
 //   coordination/StatefulPreVoteCollector.java (handlePreVoteRequest: a
 //     leader refuses the pre-votes of other candidates)
+//   ../indices/ShardLimitValidator.java (LimitGroup.NORMAL.numberOfNodes,
+//     hasNonFrozen: the data nodes the shard limit counts)
 //
 // The node as the elected master of a cluster whose voting configuration
 // is this node alone: other nodes join it, master-eligible ones too while
@@ -147,6 +149,17 @@ impl Coordinator {
                 if let Some(c) = weak.upgrade() {
                     c.await_applied(version, PUBLISH_TIMEOUT);
                 }
+            }));
+            let weak = Arc::downgrade(&coordinator);
+            svc.set_data_node_counter(Arc::new(move || {
+                weak.upgrade().map_or(0, |c| {
+                    c.followers()
+                        .iter()
+                        .filter(|(n, _)| {
+                            n.roles.iter().any(|r| crate::cat_allocation::is_data_role(r) && r != "data_frozen")
+                        })
+                        .count() as i64
+                })
             }));
         }
         let weak = Arc::downgrade(&coordinator);

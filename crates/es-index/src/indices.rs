@@ -1963,6 +1963,8 @@ pub struct IndicesService {
     close_verify_hook: RwLock<Option<CloseVerifyHook>>,
     /// what waits for the other nodes to apply a published state version
     publication_waiter: RwLock<Option<PublicationWaiter>>,
+    /// what counts the other non-frozen data nodes of the cluster
+    data_node_counter: RwLock<Option<DataNodeCounter>>,
 }
 
 /// The periodic replication actions of a primary with copies on other
@@ -1979,16 +1981,21 @@ pub enum ReplicaSync {
 /// shard), outside any shard lock
 pub type ReplicaSyncHook = Arc<dyn Fn(&Arc<IndexService>, u32, ReplicaSync) + Send + Sync>;
 
-/// TransportVerifyShardBeforeCloseAction's replication: a phase (phase 1:
-/// the translog synced; phase 2: verified and flushed) run on the copies
-/// on other nodes of a primary held here (the index, the shard id, the
-/// primary, the closing block's UUID, whether phase 1, the close request's
-/// ack timeout in milliseconds)
 /// The wait of a cluster state update task's listener for its publication:
 /// until the other nodes of the cluster applied the state version (or
 /// failed to)
 pub type PublicationWaiter = Arc<dyn Fn(i64) + Send + Sync>;
 
+/// The number of nodes besides this one in the cluster state with a role
+/// that can contain data other than data_frozen (ShardLimitValidator's
+/// hasNonFrozen)
+pub type DataNodeCounter = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// TransportVerifyShardBeforeCloseAction's replication: a phase (phase 1:
+/// the translog synced; phase 2: verified and flushed) run on the copies
+/// on other nodes of a primary held here (the index, the shard id, the
+/// primary, the closing block's UUID, whether phase 1, the close request's
+/// ack timeout in milliseconds)
 pub type CloseVerifyHook =
     Arc<dyn Fn(&IndexService, u32, &mut IndexShard, &str, bool, Option<i64>) -> Result<(), EsException> + Send + Sync>;
 
@@ -2191,6 +2198,7 @@ impl IndicesService {
             replica_sync_hook: RwLock::new(None),
             close_verify_hook: RwLock::new(None),
             publication_waiter: RwLock::new(None),
+            data_node_counter: RwLock::new(None),
             local_node: RwLock::new(crate::allocation_filters::NodeView::default()),
         };
         svc.local_node.write().unwrap().id = svc.env.node_id.clone();
@@ -2241,6 +2249,17 @@ impl IndicesService {
 
     pub fn set_publication_waiter(&self, waiter: PublicationWaiter) {
         *self.publication_waiter.write().unwrap() = Some(waiter);
+    }
+
+    pub fn set_data_node_counter(&self, counter: DataNodeCounter) {
+        *self.data_node_counter.write().unwrap() = Some(counter);
+    }
+
+    /// ShardLimitValidator.LimitGroup.NORMAL.numberOfNodes: this node
+    /// (where every primary is) and the other non-frozen data nodes
+    pub fn normal_data_nodes(&self) -> i64 {
+        let counter = self.data_node_counter.read().unwrap().clone();
+        1 + counter.map_or(0, |c| c())
     }
 
     /// The current state version applied on the other nodes of the cluster
@@ -2624,8 +2643,8 @@ impl IndicesService {
     }
 
     /// ShardLimitValidator.validateShardLimit for a new index: the normal
-    /// group's cluster.max_shards_per_node times the one data node.
-    /// The frozen group has no frozen node here, so it never limits.
+    /// group's cluster.max_shards_per_node times its data nodes. A new
+    /// index is in the normal group, which alone limits it.
     fn validate_shard_limit(&self, shards: u32, replicas: u32) -> Result<(), EsException> {
         self.validate_new_shards(shards as i64 * (1 + replicas as i64))
     }
@@ -2636,7 +2655,7 @@ impl IndicesService {
         if new_shards <= 0 {
             return Ok(());
         }
-        let max_shards_in_cluster = self.cluster_settings().max_shards_per_node();
+        let max_shards_in_cluster = self.cluster_settings().max_shards_per_node() * self.normal_data_nodes();
         let current = self.total_open_shards();
         if current + new_shards > max_shards_in_cluster {
             return Err(EsException::validation_base(&[format!(

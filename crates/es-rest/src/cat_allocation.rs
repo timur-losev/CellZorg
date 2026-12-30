@@ -101,7 +101,7 @@ pub(crate) fn role_abbreviations(roles: &[&str]) -> String {
 
 /// DiscoveryNodeRole.canContainData
 pub(crate) fn is_data_role(role: &str) -> bool {
-    matches!(role, "data" | "data_content" | "data_hot" | "data_warm" | "data_cold" | "data_frozen")
+    matches!(role, "data" | "data_content" | "data_hot" | "data_warm" | "data_cold" | "data_frozen" | "index" | "search")
 }
 
 /// A data node's figures: the copies the routing table assigns to it
