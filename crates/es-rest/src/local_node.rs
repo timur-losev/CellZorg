@@ -254,6 +254,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         ]
         .into_iter()
         .chain(proxies)
+        .chain(crate::broadcast_node::handlers(&node))
         .collect(),
     }
 }

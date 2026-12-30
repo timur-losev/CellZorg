@@ -150,7 +150,8 @@ fn collect(node: &Node, names: &[String], mut options: IndicesOptions) -> Result
                 )));
             };
             total_shards += i64::from(svc.number_of_shards()) * (1 + i64::from(svc.number_of_replicas()));
-            for (store, max_timestamp) in svc.data_stream_shard_stats()? {
+            for (_, store, max_timestamp) in svc.data_stream_shard_stats()? {
+                let store = store.total_data_set_size_in_bytes;
                 successful += 1;
                 total_store += store;
                 let stats = aggregated.get_mut(name).expect("aggregated above");

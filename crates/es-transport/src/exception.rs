@@ -738,6 +738,18 @@ fn stream_error(e: crate::search::WireError) -> es_codec::stream::StreamError {
     }
 }
 
+/// ElasticsearchException.writeTo of an exception whose class writes no
+/// fields of its own, written without its class (as a collection of one
+/// class is): the message, the cause, no stack trace, no body headers, the
+/// metadata in the order given
+pub fn write_exception_body(out: &mut StreamOut, message: &str, cause: Option<&WireException>, metadata: &[(String, Vec<String>)]) {
+    out.write_optional_string(Some(message));
+    write_optional(cause, out);
+    write_stack_traces(out);
+    out.write_vint(0);
+    write_map_of_lists(out, metadata);
+}
+
 fn write_optional(e: Option<&WireException>, out: &mut StreamOut) {
     match e {
         Some(e) => e.write(out),

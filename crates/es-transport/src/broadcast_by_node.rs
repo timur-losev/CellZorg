@@ -31,7 +31,7 @@ use es_codec::stream::{StreamError, StreamIn, StreamOut};
 use es_index::rollover::TimeValue;
 use es_index::stats::{CommonStatsFlags, StoreStats};
 
-use crate::exception::{read_exception_body, FullException};
+use crate::exception::{read_exception_body, write_exception_body, FullException, WireException};
 use crate::routing_table::{Index, ShardRouting};
 use crate::search::{read_parent_task, write_parent_task, IndicesOptions, ParentTask, WireError};
 use crate::template_metadata::{read_time_value, write_time_value};
@@ -309,6 +309,51 @@ impl<T> NodeResponse<T> {
     }
 }
 
+/// A copy whose operation failed on this node: its shard and the failure
+#[derive(Debug, Clone)]
+pub struct ShardOperationFailure {
+    pub index: Index,
+    pub shard: i32,
+    pub cause: WireException,
+}
+
+/// NodeResponse.writeTo: the node, the number of copies it was asked
+/// about, each result (`results` holds each one's bytes; none is null),
+/// then the failures, each a BroadcastShardOperationFailedException
+/// ("operation [action] failed", its shard in the metadata as
+/// ElasticsearchException.setShard puts it)
+pub fn write_node_response(
+    out: &mut StreamOut,
+    node_id: &str,
+    total_shards: i32,
+    results: &[Vec<u8>],
+    action: &str,
+    failures: &[ShardOperationFailure],
+) {
+    out.write_string(node_id);
+    out.write_vint(total_shards);
+    out.write_vint(results.len() as i32);
+    for r in results {
+        // writeOptionalWriteable
+        out.write_bool(true);
+        out.write_bytes(r);
+    }
+    out.write_bool(true);
+    out.write_vint(failures.len() as i32);
+    for f in failures {
+        // the metadata HashMap: es.index, es.index_uuid and es.shard
+        let entries = [
+            ("es.index".to_string(), vec![f.index.name.clone()]),
+            ("es.index_uuid".to_string(), vec![f.index.uuid.clone()]),
+            ("es.shard".to_string(), vec![f.shard.to_string()]),
+        ];
+        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        let metadata: Vec<(String, Vec<String>)> =
+            core_codec_lucene::java_hash::hash_map_order(&keys).into_iter().map(|i| entries[i].clone()).collect();
+        write_exception_body(out, &format!("operation {action} failed"), Some(&f.cause), &metadata);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Method: original.
@@ -406,6 +451,27 @@ mod tests {
         let mut input = StreamIn::new(&bytes);
         assert_eq!(DataStreamShardStats::read(&mut input, version).unwrap(), stats);
         assert_eq!(input.remaining(), 0);
+    }
+
+    #[test]
+    fn a_written_node_response_reads_back() {
+        let mut result = StreamOut::new();
+        result.write_long(5);
+        let failure = ShardOperationFailure {
+            index: Index { name: "i".to_string(), uuid: "u".to_string() },
+            shard: 1,
+            cause: WireException::illegal_state("broken"),
+        };
+        let mut out = StreamOut::new();
+        write_node_response(&mut out, "n1", 2, &[result.into_bytes()], "indices:monitor/stats[n]", &[failure]);
+        let read = NodeResponse::read(&out.into_bytes(), |i| Ok(i.read_long()?)).unwrap();
+        assert_eq!((read.node_id.as_str(), read.total_shards, read.results), ("n1", 2, vec![5]));
+        assert_eq!(read.exceptions.len(), 1);
+        let e = &read.exceptions[0];
+        assert_eq!(e.message.as_deref(), Some("operation indices:monitor/stats[n] failed"));
+        let meta = |k: &str| e.metadata.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        assert_eq!((meta("es.index"), meta("es.shard")), (Some(vec!["i".to_string()]), Some(vec!["1".to_string()])));
+        assert_eq!(e.unwrap_cause().message.as_deref(), Some("broken"));
     }
 
     #[test]

@@ -565,6 +565,35 @@ fn broadcast_body(total: u32, successful: u32, failures: &[crate::broadcast_by_n
     format!(r#"{{"_shards":{}}}"#, crate::broadcast_by_node::shards_header(total, successful, failures))
 }
 
+/// IndicesService.clearIndexShardCache: the field data when asked for, or
+/// when no cache is named (of the named fields only, when fields are
+/// given); the request cache when asked for, or when nothing is named.
+/// This node keeps no query cache.
+pub(crate) fn clear_shard_caches(
+    node: &Node,
+    svc: &es_index::indices::IndexService,
+    shard: u32,
+    query: bool,
+    fielddata: bool,
+    request: bool,
+    fields: &[String],
+) -> Result<(), EsException> {
+    let metrics = svc.shard_metrics(shard)?;
+    if fielddata || (!query && !request) {
+        if fields.is_empty() {
+            metrics.field_data.clear();
+        } else {
+            for f in fields {
+                metrics.field_data.clear_field(f);
+            }
+        }
+    }
+    if request || (!query && !fielddata && fields.is_empty()) {
+        node.request_cache.clear(&metrics.request_cache);
+    }
+    Ok(())
+}
+
 /// The actions that reach this node's copies only: an index with a copy
 /// assigned to another node is refused until they reach those too.
 pub(crate) fn refuse_copies_elsewhere(svc: &es_index::indices::IndexService, action: &str) -> Result<(), EsException> {
@@ -605,32 +634,14 @@ pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
             .collect();
         Project::from_node(node)?.check_blocks(BlockLevel::MetadataWrite, &names)?;
     }
-    let clear_field_data = fielddata || (!query && !request);
-    // IndicesService.clearIndexShardCache: the request cache when asked
-    // for, or when no cache was named (and no field)
-    let clear_request = request || (!query && !fielddata && fields.is_empty());
     let (mut total, mut successful) = (0u32, 0u32);
     let mut names = Vec::new();
     for t in targets {
         match t {
             Resolved::Managed(svc) => {
                 names.push(svc.name().to_string());
-                if clear_field_data {
-                    for shard in 0..svc.number_of_shards() {
-                        let cache = &svc.shard_metrics(shard)?.field_data;
-                        if fields.is_empty() {
-                            cache.clear();
-                        } else {
-                            for f in &fields {
-                                cache.clear_field(f);
-                            }
-                        }
-                    }
-                }
-                if clear_request {
-                    for shard in 0..svc.number_of_shards() {
-                        node.request_cache.clear(&svc.shard_metrics(shard)?.request_cache);
-                    }
+                for shard in 0..svc.number_of_shards() {
+                    clear_shard_caches(node, &svc, shard, query, fielddata, request, &fields)?;
                 }
                 total += svc.number_of_shards() * (1 + svc.number_of_replicas());
                 successful += svc.number_of_shards();

@@ -144,7 +144,7 @@ use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::recovery_state::SnapshotSource;
 use crate::shard_metrics::ShardMetrics;
 use crate::node_stats::{IndexShards, NodeIndicesStats, OldShardsStats};
-use crate::stats::{CommonStats, CommonStatsFlags, Flag, NodeMappingStats, ShardStats};
+use crate::stats::{CommonStats, CommonStatsFlags, Flag, NodeMappingStats, ShardStats, StoreStats};
 use crate::uuids::random_base64_uuid;
 
 /// MetadataCreateIndexService.MAX_INDEX_NAME_BYTES
@@ -1486,16 +1486,15 @@ impl IndexService {
     }
 
     /// TransportDataStreamsStatsAction.shardOperation on each copy this
-    /// node holds: the copy's store size (StoreStats.totalDataSetSizeInBytes)
-    /// and the largest @timestamp of its searcher (getMaxTimestamp: the
+    /// node holds, by shard id: the copy's store statistics and the largest @timestamp of its searcher (getMaxTimestamp: the
     /// points' maximum, else the doc values skippers' global maximum, not
     /// below 0). A closed index's NoOpEngine copies search no segment.
-    pub fn data_stream_shard_stats(&self) -> Result<Vec<(i64, i64)>, EsException> {
+    pub fn data_stream_shard_stats(&self) -> Result<Vec<(u32, StoreStats, i64)>, EsException> {
         let flags = CommonStatsFlags::from_flags(&[Flag::Store]);
         let stats = self.shard_stats(&flags)?;
-        let store = |s: &ShardStats| s.common_stats.store.as_ref().map_or(0, |st| st.total_data_set_size_in_bytes);
+        let store = |s: &ShardStats| s.common_stats.store.clone().unwrap_or_default();
         if self.is_closed() {
-            return Ok(stats.iter().map(|(_, s)| (store(s), 0)).collect());
+            return Ok(stats.iter().map(|(id, s)| (*id, store(s), 0)).collect());
         }
         let mut out = Vec::with_capacity(stats.len());
         for (id, s) in &stats {
@@ -1507,7 +1506,7 @@ impl IndexService {
                 }
                 None => 0,
             };
-            out.push((store(s), max));
+            out.push((*id, store(s), max));
         }
         Ok(out)
     }
@@ -1664,13 +1663,25 @@ impl IndexService {
         force_merge_uuid: &str,
     ) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
-            let mut shard = self.shard(id)?;
-            shard
-                .engine
-                .force_merge(flush, max_num_segments, only_expunge_deletes, force_merge_uuid)
-                .map_err(|e| self.engine_error(id, e))?;
+            self.force_merge_shard(id, flush, max_num_segments, only_expunge_deletes, force_merge_uuid)?;
         }
         Ok(())
+    }
+
+    /// IndexShard.forceMerge on one shard
+    pub fn force_merge_shard(
+        &self,
+        id: u32,
+        flush: bool,
+        max_num_segments: i32,
+        only_expunge_deletes: bool,
+        force_merge_uuid: &str,
+    ) -> Result<(), EsException> {
+        let mut shard = self.shard(id)?;
+        shard
+            .engine
+            .force_merge(flush, max_num_segments, only_expunge_deletes, force_merge_uuid)
+            .map_err(|e| self.engine_error(id, e))
     }
 
     /// refresh=wait_for (RefreshListeners.addOrNotify) on one shard: block

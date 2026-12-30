@@ -539,7 +539,7 @@ fn wire_by_shard(
     node: &Node,
     by_shard: &[es_index::node_stats::IndexShards],
 ) -> Result<Vec<(es_transport::routing_table::Index, Vec<es_transport::node_stats_answer::IndexShardStats>)>, EsException> {
-    use es_transport::node_stats_answer::{IndexShardStats, WireCommitStats, WireShardStats};
+    use es_transport::node_stats_answer::IndexShardStats;
     let tables = crate::cluster_state::wire_routing_tables(node)?;
     let mut out = Vec::new();
     for index_shards in by_shard {
@@ -558,25 +558,7 @@ fn wire_by_shard(
                 .ok_or_else(|| {
                     EsException::java("illegal_state_exception", format!("no routing for the copy of [{}][{id}] on this node", index_shards.name))
                 })?;
-            let copy = WireShardStats {
-                routing_shard: (index.clone(), *id as i32),
-                routing,
-                stats: s.common_stats.clone(),
-                commit: s.commit_stats.as_ref().map(|c| WireCommitStats {
-                    user_data: c.user_data.clone(),
-                    generation: c.generation,
-                    id: Some(c.id.clone()),
-                    num_docs: c.num_docs,
-                    num_leaves: c.num_leaves,
-                }),
-                state_path: s.state_path.clone(),
-                data_path: (s.data_path != s.state_path).then(|| s.data_path.clone()),
-                custom_data_path: s.is_custom_data_path,
-                seq_no: s.seq_no_stats.clone(),
-                retention_leases: s.retention_lease_stats.as_ref().map(|r| r.retention_leases.clone()),
-                search_idle: s.is_search_idle,
-                search_idle_time: s.search_idle_time,
-            };
+            let copy = wire_shard_stats(index.clone(), *id as i32, routing, s);
             match shards.last_mut() {
                 Some(last) if last.shard == *id as i32 => last.copies.push(copy),
                 _ => shards.push(IndexShardStats { index: index.clone(), shard: *id as i32, copies: vec![copy] }),
@@ -585,6 +567,36 @@ fn wire_by_shard(
         out.push((index, shards));
     }
     Ok(out)
+}
+
+/// A copy's ShardStats in its wire form, with its routing as the
+/// published routing table holds it
+pub(crate) fn wire_shard_stats(
+    index: es_transport::routing_table::Index,
+    id: i32,
+    routing: es_transport::routing_table::ShardRouting,
+    s: &es_index::stats::ShardStats,
+) -> es_transport::node_stats_answer::WireShardStats {
+    use es_transport::node_stats_answer::{WireCommitStats, WireShardStats};
+    WireShardStats {
+        routing_shard: (index, id),
+        routing,
+        stats: s.common_stats.clone(),
+        commit: s.commit_stats.as_ref().map(|c| WireCommitStats {
+            user_data: c.user_data.clone(),
+            generation: c.generation,
+            id: Some(c.id.clone()),
+            num_docs: c.num_docs,
+            num_leaves: c.num_leaves,
+        }),
+        state_path: s.state_path.clone(),
+        data_path: (s.data_path != s.state_path).then(|| s.data_path.clone()),
+        custom_data_path: s.is_custom_data_path,
+        seq_no: s.seq_no_stats.clone(),
+        retention_leases: s.retention_lease_stats.as_ref().map(|r| r.retention_leases.clone()),
+        search_idle: s.is_search_idle,
+        search_idle_time: s.search_idle_time,
+    }
 }
 
 /// A ShardStats a joined node sent, with the routing fields it prints
