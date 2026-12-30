@@ -103,7 +103,7 @@
 // results this node answers with (InternalAggregation's named writeables),
 // some of which (terms, the numeric metrics, the single bucket ones,
 // filters, histograms, ranges, cardinality, weighted_avg, the t-digest
-// and hdr percentiles and ranks, median_absolute_deviation) it also reads, as a
+// and hdr percentiles and ranks, median_absolute_deviation, composite) it also reads, as a
 // coordinator.
 // Any other aggregation, a pipeline aggregation and a script are refused
 // by name.
@@ -535,6 +535,43 @@ impl CompositeBucket {
 }
 
 impl InternalComposite {
+    /// InternalComposite(StreamInput): the formats of the buckets that do
+    /// not use the composite's own read by index
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<InternalComposite> {
+        let size = input.read_vint()?;
+        let n = input.read_vint()?;
+        let source_names = (0..n.max(0)).map(|_| input.read_string()).collect::<std::result::Result<Vec<_>, _>>()?;
+        let formats = source_names.iter().map(|_| DocValueFormat::read(input)).collect::<Result<Vec<_>>>()?;
+        let n = input.read_vint()?;
+        let reverse_muls = (0..n.max(0)).map(|_| input.read_int()).collect::<std::result::Result<Vec<_>, _>>()?;
+        let n = input.read_vint()?;
+        let missing_orders = (0..n.max(0)).map(|_| input.read_enum(MISSING_ORDERS.len())).collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut bucket_formats = std::collections::HashMap::new();
+        if version.supports(TransportVersion::from_name("composite_per_bucket_formats")) {
+            for _ in 0..input.read_vint()?.max(0) {
+                let index = input.read_vint()?;
+                let own = source_names.iter().map(|_| DocValueFormat::read(input)).collect::<Result<Vec<_>>>()?;
+                bucket_formats.insert(index, own);
+            }
+        }
+        let read_key = |input: &mut StreamIn<'_>| -> Result<Vec<Generic>> {
+            let n = input.read_vint()?;
+            Ok((0..n.max(0)).map(|_| input.read_generic()).collect::<std::result::Result<Vec<_>, _>>()?)
+        };
+        let n = input.read_vint()?;
+        let mut buckets = Vec::new();
+        for i in 0..n.max(0) {
+            let key = read_key(input)?;
+            let doc_count = input.read_vlong()?;
+            let aggs = read_aggregations(input, version)?;
+            let formats = bucket_formats.remove(&i).unwrap_or_else(|| formats.clone());
+            buckets.push(CompositeBucket { key, formats, doc_count, aggs });
+        }
+        let after_key = if input.read_bool()? { Some(read_key(input)?) } else { None };
+        let early_terminated = input.read_bool()?;
+        Ok(InternalComposite { size, source_names, formats, reverse_muls, missing_orders, buckets, after_key, early_terminated })
+    }
+
     fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         out.write_vint(self.size);
         out.write_string_collection(&self.source_names);
@@ -3531,6 +3568,7 @@ impl InternalAggregation {
                 };
                 InternalBody::Cardinality { format, counts }
             }
+            "composite" => InternalBody::Composite(Box::new(InternalComposite::read(input, version)?)),
             // AbstractInternalTDigestPercentiles(StreamInput): the keys, the
             // state as a HistogramUnionState (an exponential histogram's
             // part, which only fields of that type give, not read here),
@@ -4188,10 +4226,14 @@ mod tests {
         };
         let day = |d: i64| (vec![Generic::Long(1_577_836_800_000 + d * 86_400_000)], 12);
         let dates = composite(&["t"], vec![day(0), day(1), day(2), day(3)], true);
-        assert_eq!(written(&[dates]), include_bytes!("../testdata/aggregations_composite_dates.bin").to_vec());
+        assert_eq!(written(&[dates.clone()]), include_bytes!("../testdata/aggregations_composite_dates.bin").to_vec());
         let k = |term: &str, doc_count: i64| (vec![Generic::Null, Generic::BytesRef(term.as_bytes().to_vec())], doc_count);
         let missing = composite(&["x", "k"], vec![k("k0", 7), k("k1", 13), k("k2", 14), k("k4", 14)], false);
-        assert_eq!(written(&[missing]), include_bytes!("../testdata/aggregations_composite_missing.bin").to_vec());
+        assert_eq!(written(&[missing.clone()]), include_bytes!("../testdata/aggregations_composite_missing.bin").to_vec());
+        // and read back as a coordinator reads them
+        let read = |bytes: &[u8]| read_aggregations(&mut StreamIn::new(bytes), TransportVersion::current()).unwrap();
+        assert_eq!(read(include_bytes!("../testdata/aggregations_composite_dates.bin")), [dates]);
+        assert_eq!(read(include_bytes!("../testdata/aggregations_composite_missing.bin")), [missing]);
     }
 
     #[test]
