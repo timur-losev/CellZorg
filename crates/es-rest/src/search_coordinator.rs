@@ -118,6 +118,9 @@ pub(crate) struct CoordinatedShard {
     /// aliases (TransportSearchAction.buildIndexAliasFilters)
     pub alias_filter: Option<AliasFilter>,
     pub on: Option<(DiscoveryNode, Arc<Connection>)>,
+    /// a search over a point in time: the shard's context, which every
+    /// phase reads and none releases
+    pub pit_context: Option<ContextId>,
 }
 
 /// SearchContext.TRACK_TOTAL_HITS_ACCURATE / DISABLED, and the default
@@ -208,14 +211,26 @@ impl Plan<'_> {
             // iterator would allow it)
             can_return_null_response_if_match_no_docs: false,
             enable_shard_results_skip_request: true,
-            reader_id: None,
-            keep_alive: None,
+            // a point in time's context, with the keep alive the search
+            // gives it (SearchShardIterator.getSearchContextKeepAlive)
+            reader_id: s.pit_context.clone(),
+            keep_alive: s.pit_context.as_ref().and_then(|_| self.search.source.as_ref()?.pit.as_ref()?.1),
             channel_version: version.id(),
             wait_for_checkpoint: UNASSIGNED_SEQ_NO,
             wait_for_checkpoints_timeout: self.search.wait_for_checkpoints_timeout,
             force_synthetic_source: self.search.force_synthetic_source,
             split_shard_count_summary: Some(self.split_summary(shard_index)),
-            original_indices: self.original.clone(),
+            original_indices: self.original_of(shard_index),
+        }
+    }
+
+    /// The indices a shard's requests name: the search's, but a point in
+    /// time's shard its own index (getLocalShardsIteratorFromPointInTime)
+    fn original_of(&self, shard_index: usize) -> OriginalIndices {
+        let (s, _) = &self.shards[shard_index];
+        match &s.pit_context {
+            Some(_) => OriginalIndices { indices: vec![s.index.clone()], options: self.original.options },
+            None => self.original.clone(),
         }
     }
 
@@ -288,7 +303,7 @@ impl Plan<'_> {
             parent_task: self.parent_task.clone(),
             context_id: context_id.clone(),
             dfs: self.dfs.clone().expect("the DFS phase ran"),
-            original_indices: self.original.clone(),
+            original_indices: self.original_of(shard_index),
             shard_request: Some(shard_request),
         };
         let body = match copy {
@@ -324,10 +339,10 @@ impl Plan<'_> {
                     let (s, _) = &self.shards[i];
                     ShardToQuery {
                         boost: s.boost,
-                        original_indices: self.original.indices.clone(),
+                        original_indices: self.original_of(i).indices,
                         shard_index: i as i32,
                         shard_id: ShardId { index: s.index.clone(), index_uuid: s.uuid.clone(), shard: s.shard as i32 },
-                        context_id: None,
+                        context_id: s.pit_context.clone(),
                         split_shard_count_summary: Some(self.split_summary(i)),
                     }
                 })
@@ -395,7 +410,7 @@ impl Plan<'_> {
             rescore_doc_ids: rescore,
             chunked: false,
             dfs: self.dfs.clone(),
-            original_indices: self.original.clone(),
+            original_indices: self.original_of(shard_index),
             coordinating_task: self.parent_task.as_ref().map_or(-1, |(_, id)| *id),
         };
         let reply = match copy {
@@ -410,6 +425,10 @@ impl Plan<'_> {
 
     /// releaseIrrelevantSearchContext: a context the fetch does not read
     fn release(&self, shard_index: usize, context_id: &ContextId) {
+        // a point in time's context stays (isPartOfPointInTime)
+        if self.shards[shard_index].0.pit_context.is_some() {
+            return;
+        }
         // whether the context was there is not read; a failure to release
         // it is logged in Elasticsearch, and dropped here
         match &self.shards[shard_index].1 {
@@ -640,6 +659,7 @@ pub(crate) fn search(
     count: bool,
     dfs: bool,
     scroll: Option<i64>,
+    pit_id: Option<String>,
     original_indices: Vec<String>,
     shards: Vec<CoordinatedShard>,
     allow_partial: bool,
@@ -885,6 +905,7 @@ pub(crate) fn search(
         query_phase,
         scroll_id,
         scroll: scroll.is_some(),
+        pit_id,
     };
     respond(&reduction, &plan, outcomes, batched, expand)
 }
@@ -1130,6 +1151,7 @@ pub(crate) fn scroll_round(
         query_phase: "query",
         scroll_id: response_id.map(str::to_string),
         scroll: true,
+        pit_id: None,
     };
     // a scroll does not collapse
     let mut expand = |_: &mut Vec<String>, _: bool| Ok(());
@@ -1156,6 +1178,9 @@ struct Reduction<'a> {
     /// a scroll's contexts stay, each shard's fetch naming the last
     /// document the page takes from it
     scroll: bool,
+    /// a point in time's id, which the response carries
+    /// (buildSearchContextId: the request's, its contexts where they were)
+    pit_id: Option<String>,
 }
 
 /// The shards the phases of a coordinated search reach
@@ -1242,6 +1267,7 @@ fn respond(
         query_phase,
         ref scroll_id,
         scroll,
+        ref pit_id,
     } = *reduction;
     let num_shards = shards.count();
     // executeNextPhase: the failures, all of the shards' or not allowed
@@ -1495,6 +1521,9 @@ fn respond(
     let mut out = String::from("{");
     if let Some(id) = scroll_id {
         out.push_str(&format!(r#""_scroll_id":{},"#, crate::json::string(id)));
+    }
+    if let Some(id) = pit_id {
+        out.push_str(&format!(r#""pit_id":{},"#, crate::json::string(id)));
     }
     out.push_str(&format!(r#""took":{took},"timed_out":{}"#, stats.timed_out));
     if let Some(t) = stats.terminated_early {

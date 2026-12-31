@@ -545,6 +545,7 @@ pub(crate) struct OpenRequest {
     pub indices: Vec<String>,
     pub options: IndicesOptions,
     pub routing: Option<String>,
+    pub preference: Option<String>,
     pub keep_alive_ms: i64,
     /// the body's index_filter, as a search body's query
     pub index_filter: Option<serde_json::Value>,
@@ -633,13 +634,11 @@ impl Node {
         if !errors.is_empty() {
             return Err(EsException::validation(&errors));
         }
-        if preference.is_some() {
-            return Err(EsException::not_supported("parameter [preference] of [open_point_in_time] is not supported yet"));
-        }
         let request = OpenRequest {
             indices,
             options,
             routing,
+            preference,
             keep_alive_ms: keep_alive_ms.expect("validated"),
             index_filter,
         };
@@ -660,14 +659,34 @@ impl Node {
     /// freed (ClearScrollController); how many were.
     pub(crate) fn free_pit_contexts(&self, shards: &[PitShard]) -> usize {
         let mut freed = 0;
+        let mut followers = None;
+        let parent_task = crate::tasks::current().map(|t| (self.local.id.clone(), t.id));
         for s in shards {
             let Some(node) = &s.node else { continue };
             let Some(c) = &s.context else { continue };
-            // DiscoveryNodes.get: a context on another node is not reached
-            if *node != self.local.id || s.cluster_alias.as_deref().is_some_and(|a| !a.is_empty()) {
+            // a remote cluster's context is not reached
+            if s.cluster_alias.as_deref().is_some_and(|a| !a.is_empty()) {
                 continue;
             }
-            if c.session_id == self.scrolls.session_id() && self.pits.free(c.id) {
+            if *node == self.local.id {
+                if c.session_id == self.scrolls.session_id() && self.pits.free(c.id) {
+                    freed += 1;
+                }
+                continue;
+            }
+            // DiscoveryNodes.get: a joined node's context freed there
+            // (search[free_context/scroll]); one of a node not in the
+            // cluster is not reached
+            let followers = followers.get_or_insert_with(|| crate::node_fanout::followers(self));
+            let Some((_, connection)) = followers.iter().find(|(n, _)| n.id == *node) else { continue };
+            let id = es_transport::search_phases::ContextId { id: c.id, session_id: c.session_id.clone(), searcher_id: c.searcher_id.clone() };
+            let body = es_transport::search_coordination::write_free_context_request(&parent_task, &id);
+            let released = connection
+                .request(es_transport::search_phases::FREE_CONTEXT_SCROLL_ACTION_NAME, &body, std::time::Duration::MAX)
+                .ok()
+                .and_then(|reply| es_transport::search_coordination::read_free_context_response(&reply).ok())
+                .unwrap_or(false);
+            if released {
                 freed += 1;
             }
         }

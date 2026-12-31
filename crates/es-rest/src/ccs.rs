@@ -634,6 +634,7 @@ pub(crate) fn source_of(req: &RestRequest, params: &SearchParams) -> Result<Sear
 /// reduces the aggregations)
 pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: bool) -> Result<SearchSource, EsException> {
     let mut s = SearchSource::default();
+    let mut sort_specs: Vec<crate::sort::SortSpec> = Vec::new();
     let body: Value = if params.body.is_empty() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -705,12 +706,27 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
                 };
                 s.rescorers = Some(items.into_iter().map(rescorer_of).collect::<Result<_, _>>()?);
             }
+            // PointInTimeBuilder: the id's bytes and the keep alive (in
+            // milliseconds) the search gives its contexts
+            "pit" if sorts => {
+                let Value::Object(_) = v else { return Err(parse_failure(k, v)) };
+                let spec = crate::pit::parse_pit(&json_node(v)?)?;
+                if spec.slice.is_some() {
+                    return Err(not_supported("the [_slice] of a point in time"));
+                }
+                s.pit = Some((spec.id, spec.keep_alive_ms.map(|ms| es_transport::search::TimeValue { duration: ms, unit: 2 })));
+            }
             "sort" if sorts => {
                 let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
                 let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
-                for spec in crate::sort::parse_body(&node)? {
-                    s.sorts.push(crate::sort::to_wire(&spec)?);
-                }
+                sort_specs.extend(crate::sort::parse_body(&node)?);
+            }
+            // SearchAfterBuilder.fromXContent: each value as the parser
+            // reads it (an int, a long, a double, the text of a bigger
+            // integer, a string, a boolean, a null)
+            "search_after" if sorts => {
+                let Value::Array(items) = v else { return Err(parse_failure(k, v)) };
+                s.search_after = Some(items.iter().map(|item| search_after_value(item).ok_or_else(|| parse_failure(k, v))).collect::<Result<_, _>>()?);
             }
             other => return Err(not_supported(&format!("the [{other}] of a search source"))),
         }
@@ -723,9 +739,20 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
         if !sorts {
             return Err(not_supported("the [sort] parameter"));
         }
-        for spec in crate::sort::parse_url(sort) {
-            s.sorts.push(crate::sort::to_wire(&spec)?);
-        }
+        sort_specs.extend(crate::sort::parse_url(sort));
+    }
+    // SearchRequest.rewrite: a sorted search over a point in time breaks
+    // ties on _shard_doc (unmapped_type long), unless its last sort is that
+    // field already or its search_after values leave the tiebreaker out
+    if s.pit.is_some()
+        && !sort_specs.is_empty()
+        && s.search_after.as_ref().is_none_or(|a| a.len() == sort_specs.len() + 1)
+        && !matches!(sort_specs.last(), Some(crate::sort::SortSpec::Field(f)) if f.field == crate::sort::SHARD_DOC)
+    {
+        sort_specs.push(crate::sort::SortSpec::Field(crate::sort::FieldSort::pit_tiebreaker()));
+    }
+    for spec in &sort_specs {
+        s.sorts.push(crate::sort::to_wire(spec)?);
     }
     // RestSearchAction: -1 leaves them unset
     if let Some(from) = params.from.filter(|f| *f != -1) {
@@ -776,6 +803,26 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
 /// SearchSourceBuilder.ScriptField as the transport writes it
 pub(crate) fn script_field_wire(f: &crate::search::ScriptFieldSpec) -> search::ScriptField {
     search::ScriptField { name: f.name.clone(), script: crate::agg_builders::script_wire(&f.script), ignore_failure: f.ignore_failure }
+}
+
+/// A search_after value as XContentParser reads it
+fn search_after_value(v: &Value) -> Option<es_codec::stream::Generic> {
+    use es_codec::stream::Generic;
+    Some(match v {
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => match i32::try_from(i) {
+                Ok(i) => Generic::Int(i),
+                Err(_) => Generic::Long(i),
+            },
+            // BIG_INTEGER: its text
+            (None, Some(u)) => Generic::String(u.to_string()),
+            (None, None) => Generic::Double(n.as_f64()?),
+        },
+        Value::String(text) => Generic::String(text.clone()),
+        Value::Bool(b) => Generic::Bool(*b),
+        Value::Null => Generic::Null,
+        _ => return None,
+    })
 }
 
 /// The parser's node of a JSON value
@@ -2089,6 +2136,30 @@ fn coordinate(
 mod tests {
     // Method: original.
     use super::*;
+
+    #[test]
+    fn search_after_values_read_as_the_parser_types_them() {
+        use es_codec::stream::Generic;
+        let values: Vec<Option<Generic>> =
+            serde_json::from_str::<Vec<Value>>(r#"[1, 4294967296, 18446744073709551615, 1.5, "a", true, null, [1]]"#)
+                .unwrap()
+                .iter()
+                .map(search_after_value)
+                .collect();
+        assert_eq!(
+            values,
+            vec![
+                Some(Generic::Int(1)),
+                Some(Generic::Long(4294967296)),
+                Some(Generic::String("18446744073709551615".into())),
+                Some(Generic::Double(1.5)),
+                Some(Generic::String("a".into())),
+                Some(Generic::Bool(true)),
+                Some(Generic::Null),
+                None,
+            ]
+        );
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

@@ -584,6 +584,9 @@ pub(crate) fn shard_dfs(node: &Node, r: &ShardSearchRequest, version: TransportV
     // (knn searches and profiling, which the DFS phase also answers, are
     // refused as the source is read)
     check_shard_request(r)?;
+    if r.reader_id.is_some() {
+        return Err(not_supported("the DFS phase of a point in time's context"));
+    }
     crate::shard_get::index_service_safe(node, &r.shard_id)?;
     let mut search = shard_search_of(r);
     search.indices = vec![r.shard_id.index.clone()];

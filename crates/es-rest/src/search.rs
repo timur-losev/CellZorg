@@ -2234,9 +2234,23 @@ impl Node {
                 t.name
             )));
         }
+        // OperationRouting.searchShards: the routed shards, each through the
+        // preference (a copy on a joined node the preference picks is
+        // opened there)
+        let elsewhere = self.preferred_elsewhere(r.preference.as_deref())?;
         let mut shards: Vec<(u32, usize)> = Vec::new();
+        let mut joined: Vec<((u32, usize), crate::node_fanout::Follower)> = Vec::new();
         for (t, target) in targets.iter().enumerate() {
-            shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
+            for s in target.shards()? {
+                match self.copy_choice(&elsewhere, r.preference.as_deref(), target, s)? {
+                    Some(Some(holder)) => {
+                        joined.push(((s, t), holder));
+                        shards.push((s, t));
+                    }
+                    Some(None) => shards.push((s, t)),
+                    None => {}
+                }
+            }
         }
         shards.sort_by(|a, b| {
             a.0.cmp(&b.0)
@@ -2266,12 +2280,14 @@ impl Node {
             let settings = self.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default();
             crate::scroll::check_keep_alive_limit(r.keep_alive_ms, settings.max_keep_alive_ms())?;
         }
-        let mut opened = Vec::with_capacity(shards.len());
-        for &(shard, t) in &shards {
+        let (local, remote): (Vec<(u32, usize)>, Vec<(u32, usize)>) =
+            shards.iter().partition(|k| !joined.iter().any(|(j, _)| j == *k));
+        let mut opened = Vec::with_capacity(local.len());
+        for &(shard, t) in &local {
             opened.push(targets[t].open_reader(shard)?);
         }
         let mut ids = Vec::with_capacity(shards.len());
-        for (reader, &(shard, t)) in opened.into_iter().zip(&shards) {
+        for (reader, &(shard, t)) in opened.into_iter().zip(&local) {
             let target = &targets[t];
             let context = self.register_pit(target, shard, reader, r.keep_alive_ms);
             ids.push(crate::pit::PitShard {
@@ -2282,6 +2298,65 @@ impl Node {
                 cluster_alias: None,
                 context: Some(context),
             });
+        }
+        // the copies on joined nodes: each shard's reader context opened
+        // there (indices:data/read/open_reader_context), at once
+        if !remote.is_empty() {
+            let parent_task = crate::tasks::current().map(|t| (self.local.id.clone(), t.id));
+            let options = r.options.to_wire();
+            let answers: Vec<Result<crate::pit::ContextId, EsException>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = remote
+                    .iter()
+                    .map(|key| {
+                        let (_, (_, connection)) = joined.iter().find(|(j, _)| j == key).expect("a joined copy");
+                        let target = &targets[key.1];
+                        let request = es_transport::search_phases::OpenReaderRequest {
+                            parent_task: parent_task.clone(),
+                            shard_id: es_transport::get::ShardId { index: target.name.clone(), index_uuid: target.uuid(), shard: key.0 as i32 },
+                            original_indices: es_transport::search_phases::OriginalIndices { indices: r.indices.clone(), options },
+                            keep_alive: es_transport::search::TimeValue { duration: r.keep_alive_ms, unit: 2 },
+                            // SplitShardCountSummary.forSearch: the index's shard count
+                            split_shard_count_summary: Some(target.number_of_shards() as i32),
+                        };
+                        let connection = connection.clone();
+                        scope.spawn(move || -> Result<crate::pit::ContextId, EsException> {
+                            let body = request.write_request(connection.version());
+                            let reply = connection
+                                .request(es_transport::search_phases::OPEN_READER_CONTEXT_ACTION_NAME, &body, std::time::Duration::MAX)
+                                .map_err(crate::node_fanout::request_cause)?;
+                            let c = es_transport::search_phases::read_open_reader_response(&reply)
+                                .map_err(|e| EsException::internal(format!("the open reader response could not be read: {e}")))?;
+                            Ok(crate::pit::ContextId { id: c.id, session_id: c.session_id, searcher_id: c.searcher_id })
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(EsException::internal("a shard's reader context did not open")))).collect()
+            });
+            let mut failures: Vec<ShardFailureOn> = Vec::new();
+            for (key, answer) in remote.iter().zip(answers) {
+                let target = &targets[key.1];
+                let (_, (holder, _)) = joined.iter().find(|(j, _)| j == key).expect("a joined copy");
+                match answer {
+                    Ok(context) => ids.push(crate::pit::PitShard {
+                        index: target.name.clone(),
+                        uuid: target.uuid(),
+                        shard: key.0,
+                        node: Some(holder.id.clone()),
+                        cluster_alias: None,
+                        context: Some(context),
+                    }),
+                    Err(e) => failures.push((key.0, target.name.clone(), holder.id.clone(), e)),
+                }
+            }
+            if !failures.is_empty() {
+                // a point in time allows no partial results: the contexts
+                // opened are freed, the phase fails
+                self.free_pit_contexts(&ids);
+                if ids.is_empty() {
+                    return Err(crate::search::phase_failure_on("open_pit", "all shards failed", failures));
+                }
+                return Err(crate::search::partial_shards_failure_on("open_pit", failures));
+            }
         }
         let uuids = targets.iter().map(Target::uuid).collect();
         Ok((ids, uuids, total, skipped))
@@ -2504,6 +2579,14 @@ impl Node {
                 return self.run_compound(req, index, outer_params, plan, started);
             }
         }
+        // a point in time with contexts on nodes that joined this one:
+        // coordinated over them (each context read where it is)
+        if request.pit && !continuing {
+            let spec = crate::pit::body_pit(&request.body).expect("validated");
+            if let Some(response) = self.pit_on_copies(req, is_search, &outer_params, &request.body, spec, allow_partial_search_results, started, dfs_requested)? {
+                return Ok(response);
+            }
+        }
         // TransportSearchAction: a search over a point in time reads the
         // shards of its id, each through the context it names
         let mut pit_run = match request.pit {
@@ -2593,34 +2676,17 @@ impl Node {
                 // preference drops the others; the copy chosen is this
                 // node's, unless the preference picks one on a node that
                 // joined: see below)
-                let selects = |ids: &[String]| crate::nodes_info::resolve_nodes(&self.local, ids);
                 let elsewhere = self.preferred_elsewhere(preference.as_deref())?;
                 let mut chosen: Vec<((u32, usize), crate::node_fanout::Follower)> = Vec::new();
                 for (t, target) in targets.iter().enumerate() {
                     for s in target.shards()? {
-                        let kept = crate::search_shards::preferred(preference.as_deref(), &target.name, s, &selects);
-                        // a copy on a joined node the preference picks over
-                        // this node's: `_only_nodes:` selecting no copy here,
-                        // `_prefer_nodes:` not naming this node (the active
-                        // copies first, then the initializing ones)
-                        let picks = match (&elsewhere, &kept) {
-                            (Elsewhere::Only(_), Err(_)) => true,
-                            (Elsewhere::Prefer(_), Ok(true)) => true,
-                            _ => false,
-                        };
-                        if let (true, Resolved::Managed(svc)) = (picks, &target.source) {
-                            let copies = svc.replica_copies();
-                            let mut held: Vec<&es_index::indices::AssignedReplica> =
-                                copies.get(s as usize).into_iter().flatten().filter_map(es_index::indices::ReplicaCopy::assigned).collect();
-                            held.sort_by_key(|a| !a.started);
-                            if let Some(holder) = held.iter().find_map(|a| elsewhere.nodes().iter().find(|(n, _)| n.id == a.node_id)) {
-                                chosen.push(((s, t), holder.clone()));
+                        match self.copy_choice(&elsewhere, preference.as_deref(), target, s)? {
+                            Some(Some(holder)) => {
+                                chosen.push(((s, t), holder));
                                 shards.push((s, t));
-                                continue;
                             }
-                        }
-                        if kept? {
-                            shards.push((s, t));
+                            Some(None) => shards.push((s, t)),
+                            None => {}
                         }
                     }
                 }
@@ -2634,7 +2700,7 @@ impl Node {
                     } else {
                         HashMap::new()
                     };
-                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, project.as_ref(), &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll.then_some(outer_params.scroll).flatten(), pit_run.is_some(), dfs_requested && shards.len() > 1);
+                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, project.as_ref(), &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll.then_some(outer_params.scroll).flatten(), None, dfs_requested && shards.len() > 1);
                 }
                 slots.extend(0..shards.len());
             }
@@ -4302,6 +4368,138 @@ impl Node {
         Ok(Elsewhere::None)
     }
 
+    /// The copy of a shard a search goes to (OperationRouting's
+    /// preferenceActiveShardIterator, then the first copy): none when the
+    /// preference drops the shard (`_shards:`), this node's, or one on a
+    /// joined node the preference picks over this node's (`_only_nodes:`
+    /// selecting no copy here, `_prefer_nodes:` not naming this node; the
+    /// active copies first, then the initializing ones)
+    fn copy_choice(
+        &self,
+        elsewhere: &Elsewhere,
+        preference: Option<&str>,
+        target: &Target<'_>,
+        s: u32,
+    ) -> Result<Option<Option<crate::node_fanout::Follower>>, EsException> {
+        let selects = |ids: &[String]| crate::nodes_info::resolve_nodes(&self.local, ids);
+        let kept = crate::search_shards::preferred(preference, &target.name, s, &selects);
+        let picks = match (elsewhere, &kept) {
+            (Elsewhere::Only(_), Err(_)) => true,
+            (Elsewhere::Prefer(_), Ok(true)) => true,
+            _ => false,
+        };
+        if let (true, Resolved::Managed(svc)) = (picks, &target.source) {
+            let copies = svc.replica_copies();
+            let mut held: Vec<&es_index::indices::AssignedReplica> =
+                copies.get(s as usize).into_iter().flatten().filter_map(es_index::indices::ReplicaCopy::assigned).collect();
+            held.sort_by_key(|a| !a.started);
+            if let Some(holder) = held.iter().find_map(|a| elsewhere.nodes().iter().find(|(n, _)| n.id == a.node_id)) {
+                return Ok(Some(Some(holder.clone())));
+            }
+        }
+        Ok(kept?.then_some(None))
+    }
+
+    /// A search over a point in time whose contexts include some on nodes
+    /// that joined this one (getLocalShardsIteratorFromPointInTime: each
+    /// shard searched on the node its context is on), coordinated over
+    /// them; none when every context is this node's, or one cannot be
+    /// reached (the search over this node's contexts fails it)
+    #[allow(clippy::too_many_arguments)]
+    fn pit_on_copies(
+        &self,
+        req: &RestRequest,
+        is_search: bool,
+        params: &SearchParams,
+        body: &[u8],
+        spec: crate::pit::PitSpec,
+        allow_partial: Option<bool>,
+        started: Instant,
+        dfs_requested: bool,
+    ) -> Result<Option<Response>, EsException> {
+        let entries = crate::pit::decode_id(&spec.id)?;
+        let followers = crate::node_fanout::followers(self);
+        let mut joined = false;
+        for e in &entries {
+            let Some(node) = &e.node else { return Ok(None) };
+            if e.context.is_none() || e.cluster_alias.as_deref().is_some_and(|a| !a.is_empty()) {
+                return Ok(None);
+            }
+            if *node == self.local.id {
+                continue;
+            }
+            if !followers.iter().any(|(n, _)| n.id == *node) {
+                return Ok(None);
+            }
+            joined = true;
+        }
+        if !joined || spec.slice.is_some() {
+            return Ok(None);
+        }
+        let project = match &self.indices {
+            Some(_) => {
+                let mut project = Project::from_node(self)?;
+                project.system_access = req.origin.is_some();
+                Some(project)
+            }
+            None => None,
+        };
+        // each index of the id, present as it was when the point in time
+        // opened
+        let mut targets: Vec<Target> = Vec::new();
+        for e in &entries {
+            if targets.iter().any(|t| t.name == e.index) {
+                continue;
+            }
+            let Some(source) = self.resolve(&e.index) else { return Ok(None) };
+            let target = Target { name: e.index.clone(), source, filtering: None, routing: None, client: self.this.client(), force_synthetic: params.force_synthetic_source };
+            if target.uuid() != e.uuid {
+                return Ok(None);
+            }
+            targets.push(target);
+        }
+        // the shards in ShardId order: shard number, index name, uuid
+        let mut order: Vec<&crate::pit::PitShard> = entries.iter().collect();
+        order.sort_by(|a, b| a.shard.cmp(&b.shard).then_with(|| a.index.cmp(&b.index)).then_with(|| a.uuid.cmp(&b.uuid)));
+        let mut shards: Vec<(u32, usize)> = Vec::with_capacity(order.len());
+        let mut chosen: Vec<((u32, usize), crate::node_fanout::Follower)> = Vec::new();
+        let mut contexts = Vec::with_capacity(order.len());
+        for e in order {
+            let t = targets.iter().position(|t| t.name == e.index).expect("each index resolved");
+            shards.push((e.shard, t));
+            if let Some(f) = followers.iter().find(|(n, _)| Some(&n.id) == e.node.as_ref()) {
+                chosen.push(((e.shard, t), f.clone()));
+            }
+            let c = e.context.as_ref().expect("checked");
+            contexts.push(Some(es_transport::search_phases::ContextId { id: c.id, session_id: c.session_id.clone(), searcher_id: c.searcher_id.clone() }));
+        }
+        let boosts = if is_search {
+            let options = params.indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
+            self.resolve_index_boosts(body, project.as_ref(), options)?
+        } else {
+            HashMap::new()
+        };
+        // SearchContextId.getActualIndices: the indices, sorted
+        let mut actual: Vec<String> = targets.iter().map(|t| t.name.clone()).collect();
+        actual.sort();
+        let id = crate::pit::PitSpec { id: spec.id.clone(), keep_alive_ms: None, slice: None }.encoded();
+        // a compound retriever's searches (its rank documents, its inner
+        // hits left out, its point in time's id hidden)
+        if params.rank_docs.is_some() || params.skip_inner_hits || params.hide_pit_id {
+            return Err(EsException::not_supported(
+                "a compound retriever over a point in time with contexts on other nodes is not supported yet",
+            ));
+        }
+        let dfs = dfs_requested && shards.len() > 1;
+        if dfs {
+            return Err(EsException::not_supported(
+                "a dfs_query_then_fetch search over a point in time with contexts on other nodes is not supported yet",
+            ));
+        }
+        self.coordinate_on_copies(req, is_search, None, params, project.as_ref(), &targets, &shards, chosen, &boosts, actual, allow_partial, started, None, Some((id, contexts)), dfs)
+            .map(Some)
+    }
+
     /// A search with a shard whose chosen copy is on a node that joined
     /// this one: coordinated over the shards' copies (search_coordinator.rs)
     #[allow(clippy::too_many_arguments)]
@@ -4320,19 +4518,9 @@ impl Node {
         allow_partial: Option<bool>,
         started: Instant,
         scroll: Option<i64>,
-        pit: bool,
+        pit: Option<(String, Vec<Option<es_transport::search_phases::ContextId>>)>,
         dfs: bool,
     ) -> Result<Response, EsException> {
-        let ((s, t), (holder, _)) = &chosen[0];
-        let refused = |what: &str| {
-            EsException::not_supported(format!(
-                "searching the copy of [{}][{s}] on node [{}] {what} is not supported yet",
-                targets[*t].name, holder.name
-            ))
-        };
-        if pit {
-            return Err(refused("with a point in time"));
-        }
         // IndicesService.buildAliasFilter: the filters of the aliases each
         // index was reached through, one as it is, more as a bool query's
         // should clauses
@@ -4361,8 +4549,16 @@ impl Node {
                 boost: boosts.get(&targets[t].name).copied().unwrap_or(1.0),
                 alias_filter: alias_filters[t].clone(),
                 on: chosen.iter().find(|(k, _)| *k == (s, t)).map(|(_, f)| f.clone()),
+                pit_context: None,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let (pit_id, list) = match pit {
+            Some((id, contexts)) => {
+                let list = list.into_iter().zip(contexts).map(|(s, c)| crate::search_coordinator::CoordinatedShard { pit_context: c, ..s }).collect();
+                (Some(id), list)
+            }
+            None => (None, list),
+        };
         // ExpandSearchPhase: each hit's group searched once per inner hits
         // definition (the request copied: its indices and preference), the
         // hits set as the hit's inner hits
@@ -4372,6 +4568,9 @@ impl Node {
         };
         let mut expand = |hits: &mut Vec<String>, seq_no_render: bool| -> Result<(), EsException> {
             let Some(spec) = collapse.as_ref().filter(|c| !c.inner_hits.is_empty()) else { return Ok(()) };
+            if pit_id.is_some() {
+                return Err(EsException::not_supported("the [inner_hits] of a [collapse] over a point in time are not supported yet"));
+            }
             let field = spec.field.as_deref().unwrap_or_default();
             let query = body_member_of(&params.body, "query")?;
             let post_filter = body_member_of(&params.body, "post_filter")?;
@@ -4394,7 +4593,7 @@ impl Node {
             }
             Ok(())
         };
-        crate::search_coordinator::search(self, req, params, !is_search, dfs, scroll, original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
+        crate::search_coordinator::search(self, req, params, !is_search, dfs, scroll, pit_id.clone(), original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
     }
 
     fn resolve_index_boosts(
