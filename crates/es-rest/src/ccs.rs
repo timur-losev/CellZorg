@@ -688,6 +688,11 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
             "aggs" | "aggregations" if sorts => s.aggregations = Some(crate::agg_builders::tree_of(v)?),
             "highlight" if sorts => s.highlight = Some(highlight_of(v)?),
             "collapse" if sorts => s.collapse = Some(collapse_of(v)?),
+            "script_fields" if sorts => {
+                let Value::Object(_) = v else { return Err(parse_failure(k, v)) };
+                let parsed = crate::search::parse_script_fields(&json_node(v)?)?;
+                s.script_fields = Some(parsed.iter().map(script_field_wire).collect());
+            }
             "suggest" if sorts => {
                 let section = crate::suggest::parse(&json_node(v)?)?;
                 s.suggest = Some(section.wire().map_err(|what| not_supported(&what))?);
@@ -766,6 +771,11 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
         s.fetch_fields = Some(f.iter().map(field_and_format).collect());
     }
     Ok(s)
+}
+
+/// SearchSourceBuilder.ScriptField as the transport writes it
+pub(crate) fn script_field_wire(f: &crate::search::ScriptFieldSpec) -> search::ScriptField {
+    search::ScriptField { name: f.name.clone(), script: crate::agg_builders::script_wire(&f.script), ignore_failure: f.ignore_failure }
 }
 
 /// The parser's node of a JSON value

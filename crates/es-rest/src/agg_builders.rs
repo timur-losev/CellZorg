@@ -495,9 +495,6 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
         // TopHitsAggregationBuilder: what its parser read, the sorts as
         // FieldSortBuilders and ScoreSortBuilders write them
         AggKind::TopHits(t) => {
-            if t.script_fields.is_some() {
-                return Err(not_supported("a [top_hits] aggregation's script_fields"));
-            }
             let fields = |f: &Option<Vec<crate::fetch_fields::FieldAndFormat>>| f.as_ref().map(|f| f.iter().map(crate::ccs::field_and_format).collect());
             BuilderKind::TopHits(Box::new(TopHitsBuilder {
                 explain: t.explain,
@@ -507,7 +504,7 @@ fn parsed(name: &str, ty: &str, body: &serde_json::Map<String, Value>) -> Result
                 from: t.from,
                 size: t.size,
                 highlight: body.get("highlight").map(crate::ccs::highlight_of).transpose()?,
-                script_fields: None,
+                script_fields: t.script_fields.as_ref().map(|f| f.iter().map(crate::ccs::script_field_wire).collect()),
                 sorts: t.sort.as_ref().map(|s| s.iter().map(crate::sort::to_wire).collect::<Result<Vec<_>, _>>()).transpose()?,
                 track_scores: t.track_scores,
                 version: t.version,
@@ -713,12 +710,16 @@ fn paths_map(v: Option<&Value>) -> (Vec<(String, String)>, Vec<String>) {
 /// A script as Script.writeTo writes it: its type, language, source or
 /// id, then the options and params in key order
 pub(crate) fn wire_script(v: &Value) -> Result<es_transport::update::Script, EsException> {
-    let s = crate::script::parse_script_json(v)?;
+    Ok(script_wire(&crate::script::parse_script_json(v)?))
+}
+
+/// A parsed script as Script.writeTo writes it
+pub(crate) fn script_wire(s: &crate::script::Script) -> es_transport::update::Script {
     let sorted = |mut entries: Vec<(String, Generic)>| {
         entries.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
         Generic::Map { linked: false, entries: entries.into_iter().map(|(k, v)| (Generic::String(k), v)).collect() }
     };
-    Ok(es_transport::update::Script {
+    es_transport::update::Script {
         script_type: if s.script_type == crate::script::ScriptType::Stored { 1 } else { 0 },
         lang: s.lang.clone(),
         id_or_code: s.id_or_code.clone(),
@@ -727,7 +728,7 @@ pub(crate) fn wire_script(v: &Value) -> Result<es_transport::update::Script, EsE
             None => Generic::Null,
         },
         params: sorted(s.params.iter().map(|(k, v)| (k.clone(), generic(v))).collect()),
-    })
+    }
 }
 
 /// The pipeline aggregation builders (none for another type): the bucket
@@ -1130,7 +1131,6 @@ mod tests {
         assert_eq!(f.filters.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(f.keyed && f.other_bucket && f.keyed_bucket);
         assert_eq!(f.other_bucket_key, "o");
-        assert!(tree_of(&serde_json::json!({"h": {"top_hits": {"script_fields": {"s": {"script": "1"}}}}})).is_err());
     }
 
     #[test]
@@ -1274,13 +1274,21 @@ mod tests {
         assert_eq!((s.from, s.size, s.sorts.as_ref().map(Vec::len), s.version), (1, 2, Some(1), true));
         assert_eq!(s.fetch_source.as_ref().map(|f| f.includes.clone()), Some(vec!["a".to_string()]));
         assert_eq!(s.fetch_fields.as_ref().map(|f| f[0].field.clone()), Some("k".to_string()));
-        // explain and highlight are sent; script fields are refused
-        let tree = tree_of(&serde_json::json!({"h": {"top_hits": {"explain": true, "highlight": {"fields": {"k": {}}}}}})).unwrap();
+        // explain, highlight and script fields are sent
+        let tree = tree_of(&serde_json::json!({"h": {"top_hits": {
+            "explain": true,
+            "highlight": {"fields": {"k": {}}},
+            "script_fields": {"x": {"script": {"source": "1", "params": {"b": 2, "a": 1}}, "ignore_failure": true}}
+        }}}))
+        .unwrap();
         let BuilderKind::TopHits(h) = &tree.aggs[0].kind else { panic!("top_hits") };
         assert!(h.explain);
         assert_eq!(h.highlight.as_ref().map(|h| h.fields[0].name.clone()), Some("k".to_string()));
-        let refused = serde_json::json!({"h": {"top_hits": {"script_fields": {"x": {"script": "1"}}}}});
-        assert_eq!(tree_of(&refused).unwrap_err().error_type, "feature_not_supported");
+        let f = &h.script_fields.as_ref().unwrap()[0];
+        assert_eq!((f.name.as_str(), f.script.id_or_code.as_str(), f.ignore_failure), ("x", "1", true));
+        // the params in key order
+        let Generic::Map { entries, .. } = &f.script.params else { panic!("{:?}", f.script.params) };
+        assert_eq!(entries.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [Generic::String("a".into()), Generic::String("b".into())]);
     }
 
     #[test]
