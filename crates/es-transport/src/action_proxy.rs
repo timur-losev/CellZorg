@@ -32,6 +32,9 @@ pub const QUERY_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data
 pub const DFS_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/dfs]";
 pub const QUERY_ID_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/query/id]";
 pub const FETCH_ID_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/fetch/id]";
+pub const QUERY_SCROLL_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/query/scroll]";
+pub const QUERY_FETCH_SCROLL_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/query+fetch/scroll]";
+pub const FETCH_ID_SCROLL_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[phase/fetch/id/scroll]";
 pub const FREE_CONTEXT_SCROLL_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[free_context/scroll]";
 pub const FREE_CONTEXT_PROXY_ACTION_NAME: &str = "internal:transport/proxy/indices:data/read/search[free_context]";
 
@@ -75,6 +78,9 @@ mod tests {
             (DFS_PROXY_ACTION_NAME, crate::dfs::DFS_ACTION_NAME),
             (QUERY_ID_PROXY_ACTION_NAME, crate::dfs::QUERY_ID_ACTION_NAME),
             (FETCH_ID_PROXY_ACTION_NAME, FETCH_ID_ACTION_NAME),
+            (QUERY_SCROLL_PROXY_ACTION_NAME, QUERY_SCROLL_ACTION_NAME),
+            (QUERY_FETCH_SCROLL_PROXY_ACTION_NAME, QUERY_FETCH_SCROLL_ACTION_NAME),
+            (FETCH_ID_SCROLL_PROXY_ACTION_NAME, FETCH_ID_SCROLL_ACTION_NAME),
             (FREE_CONTEXT_SCROLL_PROXY_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME),
             (FREE_CONTEXT_PROXY_ACTION_NAME, FREE_CONTEXT_ACTION_NAME),
         ] {

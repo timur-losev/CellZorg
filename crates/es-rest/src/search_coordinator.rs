@@ -191,6 +191,7 @@ impl Plan<'_> {
             search_type: self.search.search_type,
             shard_request_index: shard_index as i32,
             number_of_shards: self.shards.len() as i32,
+            scroll: self.search.scroll,
             source: self.search.source.clone(),
             alias_filter: s.alias_filter.clone().unwrap_or(AliasFilter { aliases: Vec::new(), filter: None }),
             index_boost: s.boost,
@@ -377,6 +378,7 @@ impl Plan<'_> {
         let request = FetchRequest {
             context_id: context_id.clone(),
             doc_ids,
+            last_emitted: None,
             shard_request: Some(self.shard_request(shard_index, version)),
             rescore_doc_ids: rescore,
             chunked: false,
@@ -385,7 +387,7 @@ impl Plan<'_> {
             coordinating_task: self.parent_task.as_ref().map_or(-1, |(_, id)| *id),
         };
         let reply = match copy {
-            Copy::Local => crate::search_phases::fetch(&request, version)?,
+            Copy::Local => crate::search_phases::fetch(self.node, &request, version)?,
             Copy::Remote(_, connection) => {
                 let body = request.write_request(&self.parent_task, version).map_err(|e| unreadable("fetch request", e))?;
                 connection.request(FETCH_ID_ACTION_NAME, &body, Duration::MAX).map_err(crate::node_fanout::request_cause)?
@@ -400,7 +402,7 @@ impl Plan<'_> {
         // it is logged in Elasticsearch, and dropped here
         match &self.shards[shard_index].1 {
             Copy::Local => {
-                crate::search_phases::free(context_id);
+                crate::search_phases::free(self.node, context_id);
             }
             Copy::Remote(_, connection) => {
                 let body = write_free_context_request(&self.parent_task, context_id);

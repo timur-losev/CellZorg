@@ -4097,6 +4097,7 @@ impl Node {
                         last_access: now,
                         started: now,
                         last_emitted: emitted[s].take(),
+                        coordinated: None,
                     })
                     .collect();
                 let ids = match reservation.take() {

@@ -135,8 +135,10 @@ impl ShardSearchRequest {
         out.write_byte(self.search_type);
         out.write_vint(self.shard_request_index);
         out.write_vint(self.number_of_shards);
-        // scroll
-        out.write_bool(false);
+        out.write_bool(self.scroll.is_some());
+        if let Some(t) = &self.scroll {
+            t.write(out);
+        }
         out.write_bool(self.source.is_some());
         if let Some(source) = &self.source {
             source.write(out, version);
@@ -190,8 +192,7 @@ impl FetchRequest {
         self.context_id.write(&mut out);
         out.write_vint(self.doc_ids.len() as i32);
         self.doc_ids.iter().for_each(|d| out.write_vint(*d));
-        // lastEmittedDoc
-        out.write_byte(0);
+        crate::search_phases::LastEmittedDoc::write_optional(self.last_emitted.as_ref(), &mut out);
         self.original_indices.write(&mut out, version);
         out.write_bool(self.shard_request.is_some());
         if let Some(r) = &self.shard_request {

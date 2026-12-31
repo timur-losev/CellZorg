@@ -26,6 +26,11 @@
 //     search/dfs/DfsPhase.java (collectStatistics),
 //     search/internal/LegacyReaderContext.java (getShardSearchRequest)
 //   search/SearchService.java (canMatch(CanMatchNodeRequest), canMatch)
+//   search/SearchService.java (executeQueryPhase and executeFetchPhase of
+//     an InternalScrollSearchRequest, executeFetchPhase of a
+//     ShardFetchRequest: the scroll's last emitted document),
+//     search/query/QueryPhaseCollectorManager.java (a search of one shard
+//     knows its last emitted document), search/internal/ScrollContext.java
 //   common/lucene/Lucene.java (TopDocs.merge of field documents:
 //     mergeTopDocs over TopFieldDocs)
 //   lucene/grouping/TopFieldGroups.java (merge: a collapse's groups),
@@ -71,7 +76,7 @@ use es_transport::search::{SearchHit, WireError};
 use es_transport::search_phases::{
     read_free_context_request, write_can_match_response, write_fetch_result, write_free_context_response,
     write_node_query_reduction_failure, write_node_query_response, CanMatchNodeRequest, CanMatchShard, CanMatchShardResponse,
-    ContextId, FetchRequest, NodeQueryRequest, ScoreDoc, ShardQueryResult, ShardSearchRequest, ShardTopDocs, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
+    ContextId, FetchRequest, LastEmittedDoc, NodeQueryRequest, ScoreDoc, ScrollFetchRequest, ScrollQueryRequest, ShardQueryResult, ShardSearchRequest, ShardTopDocs, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
 };
 use es_transport::server::RequestHandler;
 use es_transport::version::TransportVersion;
@@ -130,10 +135,30 @@ fn reap(map: &mut HashMap<(String, i64), PhaseContext>) {
     map.retain(|_, c| (c.last_access.elapsed().as_millis() as i64) < c.keep_alive_ms);
 }
 
-pub(crate) fn free(id: &ContextId) -> bool {
+pub(crate) fn free(node: &Node, id: &ContextId) -> bool {
     let key = (id.session_id.clone(), id.id);
     let freed = contexts().lock().unwrap().remove(&key).is_some();
-    dfs_contexts().lock().unwrap().remove(&key).is_some() || freed
+    let freed = dfs_contexts().lock().unwrap().remove(&key).is_some() || freed;
+    // a scroll's shard context
+    node.scrolls.free(&id.session_id, id.id) || freed
+}
+
+/// A scroll's step in a shard's query phase: none, the opening search
+/// (which keeps the shard's scroll context), or a later round of a context
+pub(crate) enum ScrollStep {
+    None,
+    Open,
+    Round { context: ContextId, keep_alive_ms: Option<i64> },
+}
+
+/// How a shard's query phase answers: as a search's query (with its fetch
+/// when the search has one shard), or as a scroll round's query, or query
+/// and fetch, the shard named before the result
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Search,
+    ScrollQuery,
+    ScrollQueryFetch,
 }
 
 /// A shard's context between its DFS and query phases: the search it
@@ -198,6 +223,8 @@ struct ShardOutcome {
     suggest: Option<Vec<es_transport::search::SuggestionResult>>,
     /// the hits of its completion options, each with its document
     suggest_hits: Vec<(i32, SearchHit)>,
+    /// a scroll's shard context
+    scroll: Option<ContextId>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo
@@ -212,9 +239,7 @@ fn track_total_hits_up_to(r: &NodeQueryRequest) -> i32 {
 }
 
 fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
-    if r.search.scroll.is_some() {
-        return Err(not_supported("a scroll search"));
-    }
+    let scroll = r.search.scroll.is_some();
     let source = r.search.source.as_ref();
     let (from, size) = match source {
         Some(s) => (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size }),
@@ -230,10 +255,11 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     // QueryPhaseResultConsumer.hasTopDocs: a search that wants hits
     let has_top_docs = source.is_none() || size != 0;
     let indices = node.indices.as_ref().ok_or_else(|| EsException::internal("a managed index without the indices service"))?;
-    let keep_alive_ms = indices.cluster_settings().default_keep_alive_ms();
+    // a scroll's contexts live as long as its keep alive
+    let keep_alive_ms = r.search.scroll.map(|t| t.millis()).unwrap_or_else(|| indices.cluster_settings().default_keep_alive_ms());
     let mut outcomes: Vec<Result<ShardOutcome, EsException>> = Vec::with_capacity(r.shards.len());
     for shard in &r.shards {
-        outcomes.push(query_shard(node, r, shard, top_n, None));
+        outcomes.push(query_shard(node, r, shard, top_n, None, if scroll { &ScrollStep::Open } else { &ScrollStep::None }));
     }
     // the reduction: the shards' top documents merged (by score or sort
     // values, then the data node's index of the shard, then the document),
@@ -382,9 +408,23 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
         match outcome {
             Err(e) => results.push(Err(from_es_exception(&e))),
             Ok(o) => {
-                let id = node.scrolls.next_context_id();
                 let suggest_hits = !o.suggest_hits.is_empty();
-                let cleared = !o.hits.is_empty() && !relevant[local] && !suggest_hits;
+                // a scroll's contexts all stay (maybeFreeContext), each its
+                // shard's scroll context, which keeps its shard's query for
+                // the later rounds
+                let id = match &o.scroll {
+                    Some(c) => {
+                        let mut one = r.clone();
+                        one.shards = vec![r.shards[local].clone()];
+                        if !node.scrolls.set_coordinated(&c.session_id, c.id, one) {
+                            results.push(Err(from_es_exception(&context_missing(c))));
+                            continue;
+                        }
+                        c.id
+                    }
+                    None => node.scrolls.next_context_id(),
+                };
+                let cleared = !o.hits.is_empty() && !relevant[local] && !suggest_hits && !scroll;
                 let kept_top_docs = (!has_top_docs).then(|| ShardTopDocs::empty(o.total, o.lower_bound, o.max_score));
                 // a collapse's formats: Sort.RELEVANCE's (RAW) when the
                 // request does not sort
@@ -393,7 +433,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                     (None, Some(w)) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
                     (None, None) => None,
                 };
-                if (relevant[local] || suggest_hits) && reduced_aggs.is_ok() {
+                if (relevant[local] || suggest_hits || (scroll && !o.hits.is_empty())) && reduced_aggs.is_ok() {
                     // FetchContext.fetchScores: a sorted search with
                     // track_scores scores its hits in the fetch phase
                     let fetch_scores = match &o.groups {
@@ -472,6 +512,34 @@ pub fn query_id_handler(node: Arc<Node>) -> RequestHandler {
         let request = QuerySearchRequest::read_request(body, version).map_err(unreadable)?;
         shard_query_id(&node, &request, version).map_err(|e| from_es_exception(&e))
     })
+}
+
+/// The handler of a scroll round's query (search[phase/query/scroll]) or
+/// query and fetch (search[phase/query+fetch/scroll])
+pub fn query_scroll_handler(node: Arc<Node>, action: &'static str) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let r = ScrollQueryRequest::read_request(body, action).map_err(unreadable)?;
+        let answer = if action == es_transport::search_phases::QUERY_FETCH_SCROLL_ACTION_NAME {
+            Answer::ScrollQueryFetch
+        } else {
+            Answer::ScrollQuery
+        };
+        scroll_round(&node, &r, version, answer).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// SearchService.executeQueryPhase (or executeFetchPhase) of an
+/// InternalScrollSearchRequest: the next round of a shard's scroll
+/// context, the query its opening search had, the context's keep alive
+/// renewed
+fn scroll_round(node: &Node, r: &ScrollQueryRequest, version: TransportVersion, answer: Answer) -> Result<Vec<u8>, EsException> {
+    let Some(request) = node.scrolls.coordinated(&r.context_id.session_id, r.context_id.id) else {
+        return Err(context_missing(&r.context_id));
+    };
+    let keep_alive_ms = r.scroll.map(|t| t.millis());
+    let kept = keep_alive_ms.unwrap_or_else(|| node.indices.as_ref().map_or(300_000, |i| i.cluster_settings().default_keep_alive_ms()));
+    let step = ScrollStep::Round { context: r.context_id.clone(), keep_alive_ms };
+    shard_phase(node, &request, version, None, step, answer, kept)
 }
 
 /// What this node refuses of a shard request
@@ -645,20 +713,8 @@ pub(crate) fn shard_query(
             return Ok(out.into_bytes());
         }
     }
-    let source = r.source.as_ref();
-    let (from, size) = match source {
-        Some(s) => (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size }),
-        None => (DEFAULT_FROM, DEFAULT_SIZE),
-    };
-    // the shard's top documents: from + size, or each rescorer's window
-    // when wider (QueryPhaseCollectorManager widens numDocs to the
-    // windows), all of them in the result
-    let top_n = source
-        .and_then(|s| s.rescorers.as_ref())
-        .and_then(|rs| rs.iter().map(|x| x.window_size.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE)).max())
-        .map_or(from + size, |w| w.max(from + size));
-    let suggest_only = source.is_some_and(|s| s.suggest.is_some() && s.aggregations.is_none() && s.query.is_none());
-    let has_top_docs = source.is_none() || size != 0;
+    let mut search = search;
+    search.scroll = r.scroll;
     let request = NodeQueryRequest {
         parent_task: r.parent_task.clone(),
         shards: vec![es_transport::search_phases::ShardToQuery {
@@ -676,7 +732,36 @@ pub(crate) fn shard_query(
         local_cluster_alias: r.cluster_alias.clone(),
         skip_shard_request: r.enable_shard_results_skip_request,
     };
-    let o = query_shard(node, &request, &request.shards[0], top_n, dfs.as_ref().map(|(_, s)| s.clone()))?;
+    let step = if r.scroll.is_some() { ScrollStep::Open } else { ScrollStep::None };
+    shard_phase(node, &request, version, dfs, step, Answer::Search, keep_alive_ms(node, r))
+}
+
+/// The query phase of the one shard of `request`, answered as `answer`
+/// says; a shard's kept context lives `keep_alive_ms`
+fn shard_phase(
+    node: &Node,
+    request: &NodeQueryRequest,
+    version: TransportVersion,
+    dfs: Option<(ContextId, Arc<SearcherStatistics>)>,
+    step: ScrollStep,
+    answer: Answer,
+    keep_alive_ms: i64,
+) -> Result<Vec<u8>, EsException> {
+    let source = request.search.source.as_ref();
+    let (from, size) = match source {
+        Some(s) => (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size }),
+        None => (DEFAULT_FROM, DEFAULT_SIZE),
+    };
+    // the shard's top documents: from + size, or each rescorer's window
+    // when wider (QueryPhaseCollectorManager widens numDocs to the
+    // windows), all of them in the result
+    let top_n = source
+        .and_then(|s| s.rescorers.as_ref())
+        .and_then(|rs| rs.iter().map(|x| x.window_size.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE)).max())
+        .map_or(from + size, |w| w.max(from + size));
+    let suggest_only = source.is_some_and(|s| s.suggest.is_some() && s.aggregations.is_none() && s.query.is_none());
+    let has_top_docs = source.is_none() || size != 0;
+    let o = query_shard(node, request, &request.shards[0], top_n, dfs.as_ref().map(|(_, s)| s.clone()), &step)?;
     let track_scores = source.is_some_and(|s| s.track_scores);
     // a collapse's groups (a search that wants no hits does not collapse)
     let groups = o.groups.as_ref().filter(|_| has_top_docs);
@@ -717,9 +802,17 @@ pub(crate) fn shard_query(
         Some(g) => g.by_request_sort && track_scores,
         None => o.sorted.is_some() && track_scores,
     };
-    let context_id = match &dfs {
-        Some((id, _)) => id.clone(),
-        None => ContextId { id: node.scrolls.next_context_id(), session_id: node.scrolls.session_id().to_string(), searcher_id: None },
+    let context_id = match (&dfs, &o.scroll) {
+        (Some((id, _)), _) => id.clone(),
+        // a scroll's: its shard's scroll context, the request that opened
+        // it kept for its later rounds
+        (None, Some(id)) => {
+            if matches!(step, ScrollStep::Open) && !node.scrolls.set_coordinated(&id.session_id, id.id, request.clone()) {
+                return Err(context_missing(id));
+            }
+            id.clone()
+        }
+        (None, None) => ContextId { id: node.scrolls.next_context_id(), session_id: node.scrolls.session_id().to_string(), searcher_id: None },
     };
     let result = ShardQueryResult {
         context_id: Some(context_id.clone()),
@@ -740,12 +833,29 @@ pub(crate) fn shard_query(
         reduced: false,
     };
     let mut out = StreamOut::new();
+    if answer != Answer::Search {
+        // SearchShardTarget, before the scroll round's result
+        let shard = &request.shards[0].shard_id;
+        es_transport::search::ShardTarget {
+            node_id: Some(node.local.id.clone()),
+            index: shard.index.clone(),
+            index_uuid: shard.index_uuid.clone(),
+            shard: shard.shard,
+            cluster_alias: request.local_cluster_alias.clone(),
+        }
+        .write(&mut out);
+    }
     // (a rank builder, which would keep the phases apart, is refused as the
     // source is read)
-    if r.number_of_shards == 1 && dfs.is_none() {
+    let query_and_fetch = match answer {
+        Answer::Search => request.total_shards == 1 && dfs.is_none(),
+        Answer::ScrollQuery => false,
+        Answer::ScrollQueryFetch => true,
+    };
+    if query_and_fetch {
         // the fetch of the hits from `from` to `from` + `size`, in their
         // order, then of the completion options' (shortcutDocIdsToLoad),
-        // the context then freed
+        // the context then freed (a scroll's kept)
         let page = o.hits.into_iter().zip(o.docs).skip(from.max(0) as usize).take(size.max(0) as usize);
         let hits: Vec<(i32, SearchHit)> = page
             .chain(o.suggest_hits.into_iter().map(|(doc, hit)| (hit, doc)))
@@ -761,7 +871,6 @@ pub(crate) fn shard_query(
     } else {
         // hasSearchContext: the shard's hits or its completion options'
         if !o.hits.is_empty() || !o.suggest_hits.is_empty() {
-            let keep_alive_ms = keep_alive_ms(node, r);
             let mut map = contexts().lock().unwrap();
             reap(&mut map);
             let (mut hits, mut docs) = (o.hits, o.docs);
@@ -796,6 +905,7 @@ fn query_shard(
     shard: &es_transport::search_phases::ShardToQuery,
     top_n: i32,
     statistics: Option<Arc<SearcherStatistics>>,
+    step: &ScrollStep,
 ) -> Result<ShardOutcome, EsException> {
     if shard.context_id.is_some() {
         return Err(not_supported("a point in time search"));
@@ -819,8 +929,36 @@ fn query_shard(
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits } =
-        crate::remote_search::run_shard(node, &search, statistics, filtering).map_err(one_shard_failure)?;
+    let suggests = search.source.as_ref().is_some_and(|s| s.suggest.is_some());
+    let run = match step {
+        ScrollStep::Round { context, keep_alive_ms } => {
+            let previous = node.scrolls.last_emitted(&context.session_id, context.id);
+            let alias = r.local_cluster_alias.as_deref();
+            let run = crate::remote_search::run_shard_round(node, context, *keep_alive_ms, alias, suggests).map_err(one_shard_failure)?;
+            // QueryPhaseCollectorManager: the shard of a search of one
+            // shard knows its last emitted document; any other's is the
+            // one the coordinating node fetches last
+            if r.total_shards != 1 {
+                if let Some(previous) = previous {
+                    node.scrolls.set_last_emitted(&context.session_id, context.id, previous);
+                }
+            }
+            crate::remote_search::ShardRun { scroll: Some(context.clone()), ..run }
+        }
+        ScrollStep::Open | ScrollStep::None => {
+            let run = crate::remote_search::run_shard(node, &search, statistics, filtering).map_err(one_shard_failure)?;
+            if matches!(step, ScrollStep::Open) {
+                let Some(c) = &run.scroll else {
+                    return Err(EsException::internal("a scroll's shard search kept no context"));
+                };
+                if r.total_shards != 1 {
+                    node.scrolls.set_last_emitted(&c.session_id, c.id, None);
+                }
+            }
+            run
+        }
+    };
+    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits, scroll } = run;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
             // SearchShardTarget of the shard's top hits
@@ -855,6 +993,7 @@ fn query_shard(
         rescored,
         suggest,
         suggest_hits,
+        scroll,
     })
 }
 
@@ -929,20 +1068,66 @@ fn can_match_shard(node: &Node, r: &CanMatchNodeRequest, shard: &CanMatchShard) 
 }
 
 /// The handler of the fetch phase
-pub fn fetch_handler() -> RequestHandler {
+pub fn fetch_handler(node: Arc<Node>) -> RequestHandler {
     Arc::new(move |body: &[u8], version| {
         let request = FetchRequest::read_request(body, version).map_err(unreadable)?;
-        fetch(&request, version).map_err(|e| from_es_exception(&e))
+        fetch(&node, &request, version).map_err(|e| from_es_exception(&e))
     })
 }
 
+/// The handler of a scroll round's fetch (search[phase/fetch/id/scroll])
+pub fn fetch_scroll_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let r = ScrollFetchRequest::read_request(body).map_err(unreadable)?;
+        let request = Fetch { context_id: &r.context_id, doc_ids: &r.doc_ids, last_emitted: r.last_emitted.as_ref(), rescore_doc_ids: &[], dfs: None, chunked: false };
+        fetch_context(&node, request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// What a fetch names: the context, its documents, a scroll's last emitted
+/// document, the rescored documents, a DFS search's statistics, and
+/// whether the hits go in chunks
+struct Fetch<'a> {
+    context_id: &'a ContextId,
+    doc_ids: &'a [i32],
+    last_emitted: Option<&'a LastEmittedDoc>,
+    rescore_doc_ids: &'a [(i32, Vec<i32>)],
+    dfs: Option<&'a es_transport::dfs::AggregatedDfs>,
+    chunked: bool,
+}
+
 /// SearchService.executeFetchPhase: the context's documents the request
-/// names, in its order; the context is freed after the fetch
-pub(crate) fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+/// names, in its order; the context is freed after the fetch, but for a
+/// scroll's, whose shard continues after the request's last emitted document
+pub(crate) fn fetch(node: &Node, r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    let request = Fetch {
+        context_id: &r.context_id,
+        doc_ids: &r.doc_ids,
+        last_emitted: r.last_emitted.as_ref(),
+        rescore_doc_ids: &r.rescore_doc_ids,
+        dfs: r.dfs.as_ref(),
+        chunked: r.chunked,
+    };
+    fetch_context(node, request, version)
+}
+
+fn fetch_context(node: &Node, r: Fetch<'_>, version: TransportVersion) -> Result<Vec<u8>, EsException> {
     let context = contexts().lock().unwrap().remove(&(r.context_id.session_id.clone(), r.context_id.id));
     let Some(context) = context else {
-        return Err(context_missing(&r.context_id));
+        return Err(context_missing(r.context_id));
     };
+    if let Some(last) = r.last_emitted {
+        let last = match last {
+            LastEmittedDoc::Score { doc, score } => crate::scroll::LastEmitted::Score { doc: *doc, score: *score },
+            LastEmittedDoc::Field { doc, fields, .. } => crate::scroll::LastEmitted::Fields {
+                doc: *doc,
+                values: fields.iter().map(crate::sort::SortValue::from_wire).collect::<Result<Vec<_>, _>>()?,
+            },
+        };
+        if !node.scrolls.set_last_emitted(&r.context_id.session_id, r.context_id.id, Some(last)) {
+            return Err(context_missing(r.context_id));
+        }
+    }
     // the fetch's RescoreDocIds tell the shard which documents each rescorer
     // rescored (ExplainPhase explains the rescore of those only); the
     // context's hits already carry the explanations the query phase made
@@ -960,13 +1145,13 @@ pub(crate) fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u
         sets.sort_unstable();
         sets
     };
-    if as_sets(&r.rescore_doc_ids) != as_sets(&context.rescored) {
+    if as_sets(r.rescore_doc_ids) != as_sets(&context.rescored) {
         return Err(not_supported("the fetch of documents rescored other than as the shard's query phase rescored them"));
     }
     // a DFS search's fetch scores with the summed statistics
     // (SearchService.executeFetchPhase: setAggregatedDfs); the hits were
     // scored and explained with the query phase's, so they must be those
-    let same_statistics = match (&r.dfs, &context.statistics) {
+    let same_statistics = match (r.dfs, &context.statistics) {
         (None, None) => true,
         (Some(dfs), Some(given)) => {
             let fetch = statistics_of(dfs);
@@ -978,7 +1163,7 @@ pub(crate) fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u
         return Err(not_supported("the fetch of a shard with other term statistics than its query phase scored with"));
     }
     let mut hits = Vec::with_capacity(r.doc_ids.len());
-    for &doc in &r.doc_ids {
+    for &doc in r.doc_ids {
         // the context keeps the shard's top hits only, where Elasticsearch's
         // keeps the reader and fetches any of its documents
         let Some(hit) = context.docs.iter().position(|&d| d == doc).map(|place| &context.hits[place]) else {
@@ -995,17 +1180,17 @@ pub(crate) fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u
         hits.push((doc, hit));
     }
     let mut out = StreamOut::new();
-    write_fetch_result(&r.context_id, hits, r.chunked, &mut out, version);
+    write_fetch_result(r.context_id, hits, r.chunked, &mut out, version);
     Ok(out.into_bytes())
 }
 
 /// The handlers of the free context actions (the second with the original
 /// indices)
-pub fn free_context_handler(action: &'static str) -> RequestHandler {
+pub fn free_context_handler(node: Arc<Node>, action: &'static str) -> RequestHandler {
     Arc::new(move |body: &[u8], version| {
         let id = read_free_context_request(body, version, action == FREE_CONTEXT_ACTION_NAME).map_err(unreadable)?;
         let mut out = StreamOut::new();
-        write_free_context_response(free(&id), &mut out);
+        write_free_context_response(free(&node, &id), &mut out);
         Ok(out.into_bytes())
     })
 }

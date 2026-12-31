@@ -208,71 +208,136 @@ pub(crate) struct ShardRun {
     /// the hits of its completion options, each with its document, in the
     /// order of the options
     pub suggest_hits: Vec<(i32, search::SearchHit)>,
+    /// the shard's scroll context, when the search keeps one
+    pub scroll: Option<es_transport::search_phases::ContextId>,
+}
+
+/// What a shard's search for a joined node's query phase leaves for it
+#[derive(Default)]
+struct ShardSlots {
+    sort: Arc<std::sync::Mutex<Option<crate::sort::WireSorted>>>,
+    aggs: Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>,
+    docs: Arc<std::sync::Mutex<Option<Vec<i32>>>>,
+    explanations: Arc<std::sync::Mutex<Vec<(usize, core_codec_lucene::explain::Explanation)>>>,
+    groups: Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>,
+    rescored: Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>,
+    suggest: Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>,
+}
+
+impl ShardSlots {
+    fn slots(&self, statistics: Option<Arc<SearcherStatistics>>, filtering: Option<Vec<String>>) -> Slots {
+        Slots {
+            sort: Some(self.sort.clone()),
+            can_match: None,
+            aggs: Some(self.aggs.clone()),
+            docs: Some(self.docs.clone()),
+            explanations: Some(self.explanations.clone()),
+            groups: Some(self.groups.clone()),
+            rescored: Some(self.rescored.clone()),
+            suggest: Some(self.suggest.clone()),
+            failures: None,
+            shards: None,
+            dfs: None,
+            given: statistics,
+            filtering,
+            scroll: false,
+        }
+    }
+
+    /// The shard's run, from its printed response and what the search
+    /// left in the slots; `suggests`: the search asked for suggestions
+    fn run(self, node: &Node, printed: &crate::http::Response, alias: Option<&str>, suggests: bool) -> Result<ShardRun, EsException> {
+        let mut response = response_of(node, &printed.body, alias, true)?;
+        // ExplainPhase: each explained hit's explanation, as the search made it
+        for (place, e) in std::mem::take(&mut *self.explanations.lock().unwrap()) {
+            let Some(hit) = response.hits.hits.get_mut(place) else {
+                return Err(EsException::internal(format!("an explanation for hit {place} of {}", response.hits.hits.len())));
+            };
+            hit.explanation = Some(wire_explanation(&e));
+        }
+        let sorted = self.sort.lock().unwrap().take();
+        let aggs = self.aggs.lock().unwrap().take();
+        let docs = self.docs.lock().unwrap().take().unwrap_or_default();
+        if docs.len() != response.hits.hits.len() {
+            return Err(EsException::internal(format!("{} doc ids for {} hits", docs.len(), response.hits.hits.len())));
+        }
+        let groups = self.groups.lock().unwrap().take();
+        if let Some(g) = &groups {
+            if g.keys.len() != response.hits.hits.len() || g.sorted.hits.len() != g.keys.len() {
+                return Err(EsException::internal(format!("{} groups for {} hits", g.keys.len(), response.hits.hits.len())));
+            }
+        }
+        let rescored = self.rescored.lock().unwrap().take().unwrap_or_default();
+        let suggest = match self.suggest.lock().unwrap().take() {
+            Some(list) if suggests => Some(crate::suggest::wire_suggestions(list)),
+            _ => None,
+        };
+        let suggest_hits = match &suggest {
+            Some(list) => completion_hits(&printed.body, list)?,
+            None => Vec::new(),
+        };
+        let scroll = scroll_context_of(&printed.body)?;
+        Ok(ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits, scroll })
+    }
+}
+
+/// The scroll context a search of one shard opened or continued, as its
+/// response's scroll id names it
+fn scroll_context_of(body: &str) -> Result<Option<es_transport::search_phases::ContextId>, EsException> {
+    if !body.contains("\"_scroll_id\"") {
+        return Ok(None);
+    }
+    let top: RawMap = serde_json::from_str(body).map_err(internal)?;
+    let Some(raw) = top.get("_scroll_id") else { return Ok(None) };
+    let id: String = serde_json::from_str(raw.get()).map_err(internal)?;
+    let parsed = crate::scroll::parse_scroll_id(&id)?;
+    match parsed.contexts.as_slice() {
+        [c] => Ok(Some(es_transport::search_phases::ContextId { id: c.id, session_id: c.session_id.clone(), searcher_id: None })),
+        list => Err(internal(format!("a search of one shard kept {} scroll contexts", list.len()))),
+    }
 }
 
 /// A shard's search for a joined node's query phase; `filtering`: the
-/// aliases its index was reached through, when their filters apply
+/// aliases its index was reached through, when their filters apply. A
+/// search with a scroll keeps the shard's scroll context, which the
+/// response's scroll id names
 pub(crate) fn run_shard(
     node: &Node,
     request: &SearchRequest,
     statistics: Option<Arc<SearcherStatistics>>,
     filtering: Option<Vec<String>>,
 ) -> Result<ShardRun, EsException> {
-    let sort = Arc::new(std::sync::Mutex::new(None));
-    let aggs = Arc::new(std::sync::Mutex::new(None));
-    let docs = Arc::new(std::sync::Mutex::new(None));
-    let explanations = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let groups = Arc::new(std::sync::Mutex::new(None));
-    let rescored = Arc::new(std::sync::Mutex::new(None));
-    let suggest = Arc::new(std::sync::Mutex::new(None));
-    let slots = Slots {
-        sort: Some(sort.clone()),
-        can_match: None,
-        aggs: Some(aggs.clone()),
-        docs: Some(docs.clone()),
-        explanations: Some(explanations.clone()),
-        groups: Some(groups.clone()),
-        rescored: Some(rescored.clone()),
-        suggest: Some(suggest.clone()),
-        failures: None,
-        shards: None,
-        dfs: None,
-        given: statistics,
-        filtering,
-    };
+    let holders = ShardSlots::default();
+    let mut slots = holders.slots(statistics, filtering);
+    slots.scroll = request.scroll.is_some();
     let printed = execute(node, request, slots)?;
-    let mut response = response_of(node, &printed.body, request.local_cluster_alias.as_deref(), true)?;
-    // ExplainPhase: each explained hit's explanation, as the search made it
-    for (place, e) in std::mem::take(&mut *explanations.lock().unwrap()) {
-        let Some(hit) = response.hits.hits.get_mut(place) else {
-            return Err(EsException::internal(format!("an explanation for hit {place} of {}", response.hits.hits.len())));
-        };
-        hit.explanation = Some(wire_explanation(&e));
-    }
-    let sorted = sort.lock().unwrap().take();
-    let aggs = aggs.lock().unwrap().take();
-    let docs = docs.lock().unwrap().take().unwrap_or_default();
-    if docs.len() != response.hits.hits.len() {
-        return Err(EsException::internal(format!("{} doc ids for {} hits", docs.len(), response.hits.hits.len())));
-    }
-    let groups = groups.lock().unwrap().take();
-    if let Some(g) = &groups {
-        if g.keys.len() != response.hits.hits.len() || g.sorted.hits.len() != g.keys.len() {
-            return Err(EsException::internal(format!("{} groups for {} hits", g.keys.len(), response.hits.hits.len())));
-        }
-    }
-    let rescored = rescored.lock().unwrap().take().unwrap_or_default();
-    let suggest = match suggest.lock().unwrap().take() {
-        Some(list) if request.source.as_ref().is_some_and(|s| s.suggest.is_some()) => {
-            Some(crate::suggest::wire_suggestions(list))
-        }
-        _ => None,
-    };
-    let suggest_hits = match &suggest {
-        Some(list) => completion_hits(&printed.body, list)?,
-        None => Vec::new(),
-    };
-    Ok(ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits })
+    let suggests = request.source.as_ref().is_some_and(|s| s.suggest.is_some());
+    holders.run(node, &printed, request.local_cluster_alias.as_deref(), suggests)
+}
+
+/// The next round of a shard's scroll context for a joined node's query
+/// phase (SearchService.executeQueryPhase of an InternalScrollSearchRequest),
+/// its keep alive renewed
+pub(crate) fn run_shard_round(
+    node: &Node,
+    context: &es_transport::search_phases::ContextId,
+    keep_alive_ms: Option<i64>,
+    alias: Option<&str>,
+    suggests: bool,
+) -> Result<ShardRun, EsException> {
+    let holders = ShardSlots::default();
+    let slots = holders.slots(None, None);
+    let printed = node
+        .shard_scroll_round(&context.session_id, context.id, keep_alive_ms, |params| {
+            // the statistics and filtering the opening search had stay
+            let (given, filtering) = (params.given_statistics.take(), params.wire_filtering.take());
+            apply_slots(params, Slots { given, filtering, ..slots });
+        })
+        .map_err(|mut e| {
+            qualify(&mut e, alias);
+            e
+        })?;
+    holders.run(node, &printed, alias, suggests)
 }
 
 /// The hits of a shard's completion options as its search printed them in
@@ -367,6 +432,25 @@ struct Slots {
     dfs: Option<Arc<std::sync::Mutex<Option<(SearcherStatistics, i32)>>>>,
     given: Option<Arc<SearcherStatistics>>,
     filtering: Option<Vec<String>>,
+    /// the search may open a scroll (a joined node's query phase)
+    scroll: bool,
+}
+
+/// The slots of a search, in its parameters
+fn apply_slots(params: &mut crate::search_params::SearchParams, slots: Slots) {
+    params.wire_sort = slots.sort;
+    params.wire_can_match = slots.can_match;
+    params.wire_aggs = slots.aggs;
+    params.wire_docs = slots.docs;
+    params.wire_explanations = slots.explanations;
+    params.wire_groups = slots.groups;
+    params.wire_rescored = slots.rescored;
+    params.wire_suggest = slots.suggest;
+    params.wire_failures = slots.failures;
+    params.wire_shards = slots.shards;
+    params.wire_dfs = slots.dfs;
+    params.given_statistics = slots.given;
+    params.wire_filtering = slots.filtering;
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -389,7 +473,7 @@ fn wire_explanation(e: &core_codec_lucene::explain::Explanation) -> search::Expl
 
 /// The search of a request, run as this node runs a REST search
 fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::http::Response, EsException> {
-    if request.scroll.is_some() {
+    if request.scroll.is_some() && !slots.scroll {
         return Err(not_supported("a scroll search"));
     }
     if !request.wait_for_checkpoints.is_empty() {
@@ -420,19 +504,8 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     // the scores of the named queries go back with each hit; the
     // coordinator prints them if its request asks
     params.named_queries_score = true;
-    params.wire_sort = slots.sort;
-    params.wire_can_match = slots.can_match;
-    params.wire_aggs = slots.aggs;
-    params.wire_docs = slots.docs;
-    params.wire_explanations = slots.explanations;
-    params.wire_groups = slots.groups;
-    params.wire_rescored = slots.rescored;
-    params.wire_suggest = slots.suggest;
-    params.wire_failures = slots.failures;
-    params.wire_shards = slots.shards;
-    params.wire_dfs = slots.dfs;
-    params.given_statistics = slots.given;
-    params.wire_filtering = slots.filtering;
+    params.scroll = request.scroll.map(|t| t.millis());
+    apply_slots(&mut params, slots);
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();

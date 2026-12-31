@@ -23,6 +23,11 @@
 //   search/SearchPhaseResult.java (writeShardSearchRequest, writeDirectoryMetrics)
 //   search/RescoreDocIds.java
 //   search/fetch/ShardFetchRequest.java, search/fetch/ShardFetchSearchRequest.java
+//   search/internal/InternalScrollSearchRequest.java,
+//     search/query/ScrollQuerySearchResult.java,
+//     search/fetch/ScrollQueryFetchSearchResult.java (a scroll's later rounds;
+//     QUERY_SCROLL_ACTION_NAME, QUERY_FETCH_SCROLL_ACTION_NAME,
+//     FETCH_ID_SCROLL_ACTION_NAME of SearchTransportService.java)
 //   search/fetch/FetchSearchResult.java (writeTo)
 //   search/fetch/StreamingFetchPhaseDocsIterator.java, search/fetch/FetchPhaseDocsIterator.java
 //     (the last chunk's doc id order, DocIdToIndex)
@@ -50,7 +55,7 @@ use es_codec::stream::{StreamError, StreamIn, StreamOut};
 use crate::discovery::DiscoveryNode;
 use crate::exception::WireException;
 use crate::get::ShardId;
-use crate::search::{read_parent_task, read_strings, IndicesOptions, ParentTask, Query, SearchHit, SearchHits, SearchRequest, SearchSource, TimeValue, WireError};
+use crate::search::{read_parent_task, read_strings, IndicesOptions, ParentTask, Query, SearchHit, SearchHits, SearchRequest, SearchSource, ShardTarget, TimeValue, WireError};
 use crate::version::TransportVersion;
 
 type Result<T> = std::result::Result<T, WireError>;
@@ -900,6 +905,8 @@ pub struct ShardSearchRequest {
     /// the shard's index among the search's shards, and their number
     pub shard_request_index: i32,
     pub number_of_shards: i32,
+    /// a scroll's keep alive
+    pub scroll: Option<TimeValue>,
     pub source: Option<SearchSource>,
     pub alias_filter: AliasFilter,
     pub index_boost: f32,
@@ -928,6 +935,94 @@ const MAX_SEARCH_TYPE: u8 = 1;
 
 /// SearchTransportService.QUERY_ACTION_NAME
 pub const QUERY_ACTION_NAME: &str = "indices:data/read/search[phase/query]";
+/// SearchTransportService.QUERY_SCROLL_ACTION_NAME, QUERY_FETCH_SCROLL_ACTION_NAME
+/// and FETCH_ID_SCROLL_ACTION_NAME: a scroll's later rounds
+pub const QUERY_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/query/scroll]";
+pub const QUERY_FETCH_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/query+fetch/scroll]";
+pub const FETCH_ID_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/fetch/id/scroll]";
+
+/// ShardFetchRequest's last emitted document: what a scroll's shard
+/// continues after (a ScoreDoc, or a FieldDoc in a sorted search)
+#[derive(Debug, Clone, PartialEq)]
+pub enum LastEmittedDoc {
+    Score { doc: i32, score: f32 },
+    Field { doc: i32, score: f32, fields: Vec<SortFieldValue> },
+}
+
+impl LastEmittedDoc {
+    /// ShardFetchRequest's flag (0: none, 1: a FieldDoc, 2: a ScoreDoc),
+    /// then Lucene.readFieldDoc or readScoreDoc
+    fn read_optional(input: &mut StreamIn<'_>) -> Result<Option<LastEmittedDoc>> {
+        Ok(match input.read_byte()? {
+            0 => None,
+            1 => {
+                let n = input.read_vint()?;
+                let fields = (0..n.max(0)).map(|_| SortFieldValue::read(input)).collect::<Result<Vec<_>>>()?;
+                Some(LastEmittedDoc::Field { doc: input.read_vint()?, score: input.read_float()?, fields })
+            }
+            2 => Some(LastEmittedDoc::Score { doc: input.read_vint()?, score: input.read_float()? }),
+            flag => return Err(StreamError(format!("Unknown flag: {flag}")).into()),
+        })
+    }
+
+    /// ShardFetchRequest.writeTo's flag and document
+    pub(crate) fn write_optional(doc: Option<&LastEmittedDoc>, out: &mut StreamOut) {
+        match doc {
+            None => out.write_byte(0),
+            Some(LastEmittedDoc::Field { doc, score, fields }) => {
+                out.write_byte(1);
+                out.write_vint(fields.len() as i32);
+                fields.iter().for_each(|f| f.write(out));
+                out.write_vint(*doc);
+                out.write_float(*score);
+            }
+            Some(LastEmittedDoc::Score { doc, score }) => {
+                out.write_byte(2);
+                out.write_vint(*doc);
+                out.write_float(*score);
+            }
+        }
+    }
+}
+
+/// InternalScrollSearchRequest: the context of a scroll's shard and the
+/// keep alive the round renews it with
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollQueryRequest {
+    pub parent_task: ParentTask,
+    pub context_id: ContextId,
+    pub scroll: Option<TimeValue>,
+}
+
+impl ScrollQueryRequest {
+    /// InternalScrollSearchRequest(StreamInput), for `action`
+    pub fn read_request(body: &[u8], action: &str) -> Result<ScrollQueryRequest> {
+        let mut input = StreamIn::new(body);
+        let parent_task = read_parent_task(&mut input)?;
+        let context_id = ContextId::read(&mut input)?;
+        let scroll = TimeValue::read_optional(&mut input)?;
+        expect_end(&input, action)?;
+        Ok(ScrollQueryRequest { parent_task, context_id, scroll })
+    }
+
+    /// InternalScrollSearchRequest.writeTo
+    pub fn write_request(&self) -> Vec<u8> {
+        let mut out = StreamOut::new();
+        crate::search::write_parent_task(&self.parent_task, &mut out);
+        self.context_id.write(&mut out);
+        out.write_bool(self.scroll.is_some());
+        if let Some(t) = &self.scroll {
+            t.write(&mut out);
+        }
+        out.into_bytes()
+    }
+}
+
+/// ScrollQuerySearchResult: the shard, then its query result
+pub fn write_scroll_query_result(target: &ShardTarget, result: &ShardQueryResult, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
+    target.write(out);
+    result.write(out, version)
+}
 
 impl ShardSearchRequest {
     pub(crate) fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ShardSearchRequest> {
@@ -939,9 +1034,7 @@ impl ShardSearchRequest {
         }
         let shard_request_index = input.read_vint()?;
         let number_of_shards = input.read_vint()?;
-        if TimeValue::read_optional(input)?.is_some() {
-            return not_supported("a scroll search");
-        }
+        let scroll = TimeValue::read_optional(input)?;
         let source = if input.read_bool()? { Some(SearchSource::read(input, version)?) } else { None };
         let alias_filter = AliasFilter::read(input, version)?;
         let index_boost = input.read_float()?;
@@ -977,6 +1070,7 @@ impl ShardSearchRequest {
             search_type,
             shard_request_index,
             number_of_shards,
+            scroll,
             source,
             alias_filter,
             index_boost,
@@ -1033,12 +1127,14 @@ pub fn write_query_fetch_result(
 
 /// ShardFetchSearchRequest: the context, the documents to fetch (in the
 /// coordinator's order), the shard request, the rescored documents and a
-/// DFS search's summed statistics; a request holding rank documents or the
-/// last document a scroll emitted fails as not supported
+/// DFS search's summed statistics and a scroll's last emitted document; a
+/// request holding rank documents fails as not supported
 #[derive(Debug, Clone, PartialEq)]
 pub struct FetchRequest {
     pub context_id: ContextId,
     pub doc_ids: Vec<i32>,
+    /// a scroll's: the last of the shard's documents the page holds
+    pub last_emitted: Option<LastEmittedDoc>,
     pub shard_request: Option<ShardSearchRequest>,
     /// RescoreDocIds: each rescorer's index with the documents the shard's
     /// query result named for it (a set: the order is the sender's)
@@ -1060,11 +1156,7 @@ impl FetchRequest {
         let context_id = ContextId::read(&mut input)?;
         let n = input.read_vint()?;
         let doc_ids = (0..n.max(0)).map(|_| input.read_vint()).collect::<std::result::Result<Vec<_>, _>>()?;
-        match input.read_byte()? {
-            0 => {}
-            1 | 2 => return not_supported("the last emitted document of a fetch"),
-            flag => return Err(StreamError(format!("Unknown flag: {flag}")).into()),
-        }
+        let last_emitted = LastEmittedDoc::read_optional(&mut input)?;
         let original_indices = OriginalIndices::read(&mut input, version)?;
         let shard_request = if input.read_bool()? { Some(ShardSearchRequest::read(&mut input, version)?) } else { None };
         // RescoreDocIds: readMap(readVInt, readCollectionAsSet(readVInt))
@@ -1090,7 +1182,42 @@ impl FetchRequest {
             coordinating_task = input.read_long()?;
         }
         expect_end(&input, FETCH_ID_ACTION_NAME)?;
-        Ok(FetchRequest { context_id, doc_ids, shard_request, rescore_doc_ids, chunked, dfs, original_indices, coordinating_task })
+        Ok(FetchRequest { context_id, doc_ids, last_emitted, shard_request, rescore_doc_ids, chunked, dfs, original_indices, coordinating_task })
+    }
+}
+
+/// ShardFetchRequest: a scroll round's fetch (search[phase/fetch/id/scroll])
+/// of the documents of a context, and the last one the shard emits
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollFetchRequest {
+    pub parent_task: ParentTask,
+    pub context_id: ContextId,
+    pub doc_ids: Vec<i32>,
+    pub last_emitted: Option<LastEmittedDoc>,
+}
+
+impl ScrollFetchRequest {
+    /// ShardFetchRequest(StreamInput)
+    pub fn read_request(body: &[u8]) -> Result<ScrollFetchRequest> {
+        let mut input = StreamIn::new(body);
+        let parent_task = read_parent_task(&mut input)?;
+        let context_id = ContextId::read(&mut input)?;
+        let n = input.read_vint()?;
+        let doc_ids = (0..n.max(0)).map(|_| input.read_vint()).collect::<std::result::Result<Vec<_>, _>>()?;
+        let last_emitted = LastEmittedDoc::read_optional(&mut input)?;
+        expect_end(&input, FETCH_ID_SCROLL_ACTION_NAME)?;
+        Ok(ScrollFetchRequest { parent_task, context_id, doc_ids, last_emitted })
+    }
+
+    /// ShardFetchRequest.writeTo
+    pub fn write_request(&self) -> Vec<u8> {
+        let mut out = StreamOut::new();
+        crate::search::write_parent_task(&self.parent_task, &mut out);
+        self.context_id.write(&mut out);
+        out.write_vint(self.doc_ids.len() as i32);
+        self.doc_ids.iter().for_each(|d| out.write_vint(*d));
+        LastEmittedDoc::write_optional(self.last_emitted.as_ref(), &mut out);
+        out.into_bytes()
     }
 }
 
@@ -2102,5 +2229,48 @@ mod tests {
         let mut out = StreamOut::new();
         write_query_fetch_result(&result, &context_id, Vec::new(), &mut out, es()).unwrap();
         assert_eq!(out.into_bytes(), frame_message(include_bytes!("../testdata/query_fetch_response_empty.bin")));
+    }
+
+    #[test]
+    fn scroll_rounds_read_back_as_written() {
+        let r = ScrollQueryRequest {
+            parent_task: Some(("n1".into(), 7)),
+            context_id: context(12).unwrap(),
+            scroll: Some(TimeValue { duration: 1, unit: 5 }),
+        };
+        let body = r.write_request();
+        // the parent task (its node and id), the context, the keep alive
+        assert_eq!(&body[..3], &[2, b'n', b'1']);
+        assert_eq!(ScrollQueryRequest::read_request(&body, QUERY_SCROLL_ACTION_NAME).unwrap(), r);
+        let none = ScrollQueryRequest { scroll: None, ..r };
+        assert_eq!(ScrollQueryRequest::read_request(&none.write_request(), QUERY_FETCH_SCROLL_ACTION_NAME).unwrap(), none);
+        for last in [
+            None,
+            Some(LastEmittedDoc::Score { doc: 4, score: 1.5 }),
+            Some(LastEmittedDoc::Field { doc: 9, score: f32::NAN, fields: vec![SortFieldValue::Long(3), SortFieldValue::String("x".into())] }),
+        ] {
+            let f = ScrollFetchRequest { parent_task: None, context_id: context(3).unwrap(), doc_ids: vec![1, 5, 9], last_emitted: last.clone() };
+            let read = ScrollFetchRequest::read_request(&f.write_request()).unwrap();
+            assert_eq!((read.context_id, read.doc_ids), (f.context_id.clone(), f.doc_ids.clone()));
+            match (read.last_emitted, last) {
+                (Some(LastEmittedDoc::Field { doc, score, fields }), Some(LastEmittedDoc::Field { doc: d, fields: v, .. })) => {
+                    assert!(score.is_nan());
+                    assert_eq!((doc, fields), (d, v));
+                }
+                (a, b) => assert_eq!(a, b),
+            }
+        }
+    }
+
+    #[test]
+    fn a_fetch_reads_the_flag_of_its_last_emitted_document() {
+        // ShardFetchRequest: 1 a FieldDoc (its values, then the document and
+        // score), 2 a ScoreDoc
+        let mut out = StreamOut::new();
+        LastEmittedDoc::write_optional(Some(&LastEmittedDoc::Field { doc: 2, score: 0.5, fields: vec![SortFieldValue::Int(7)] }), &mut out);
+        assert_eq!(out.into_bytes(), vec![1, 1, 2, 0, 0, 0, 7, 2, 0x3f, 0, 0, 0]);
+        let mut out = StreamOut::new();
+        LastEmittedDoc::write_optional(Some(&LastEmittedDoc::Score { doc: 2, score: 0.5 }), &mut out);
+        assert_eq!(out.into_bytes(), vec![2, 2, 0x3f, 0, 0, 0]);
     }
 }

@@ -3,7 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
-//   search/SearchService.java (createAndPutReaderContext for a scroll: max_open_scroll_context;
+//   search/SearchService.java (executeQueryPhase of an InternalScrollSearchRequest: one shard's round;
+//     createAndPutReaderContext for a scroll: max_open_scroll_context;
 //     findReaderContext, getScrollKeepAlive, checkKeepAliveLimit, processFailure,
 //     freeReaderContext, freeAllScrollContexts, the Reaper, search.keep_alive_interval)
 //   search/internal/{LegacyReaderContext,ReaderContext,ScrollContext,ShardSearchContextId}.java
@@ -108,6 +109,9 @@ pub(crate) struct ShardScroll {
     /// ReaderContext.getStartTimeInNano
     pub started: Instant,
     pub last_emitted: Option<LastEmitted>,
+    /// a coordinating node's: the shard's query as the opening search's
+    /// shard request had it, which its later rounds answer with
+    pub coordinated: Option<Arc<es_transport::search_phases::NodeQueryRequest>>,
 }
 
 /// The node's scroll contexts (SearchService.activeReaders, the scroll
@@ -281,8 +285,57 @@ impl ScrollRegistry {
         self.open.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// A context's last emitted document (None: no such context), the
+    /// context left in place.
+    pub(crate) fn last_emitted(&self, session_id: &str, id: i64) -> Option<Option<LastEmitted>> {
+        if session_id != self.session_id {
+            return None;
+        }
+        self.contexts.lock().unwrap().get(&id).map(|c| c.last_emitted.clone())
+    }
+
+    /// SearchService.executeFetchPhase of a ShardFetchRequest: the last
+    /// document the coordinating node took from the context's shard;
+    /// whether the context exists.
+    pub(crate) fn set_last_emitted(&self, session_id: &str, id: i64, last: Option<LastEmitted>) -> bool {
+        if session_id != self.session_id {
+            return false;
+        }
+        match self.contexts.lock().unwrap().get_mut(&id) {
+            Some(c) => {
+                c.last_emitted = last;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The shard query of a coordinating node's context (None: no such
+    /// context, or not a coordinating node's).
+    pub(crate) fn coordinated(&self, session_id: &str, id: i64) -> Option<Arc<es_transport::search_phases::NodeQueryRequest>> {
+        if session_id != self.session_id {
+            return None;
+        }
+        self.contexts.lock().unwrap().get(&id).and_then(|c| c.coordinated.clone())
+    }
+
+    /// Makes a context a coordinating node's, which its shard query
+    /// answers; whether the context exists.
+    pub(crate) fn set_coordinated(&self, session_id: &str, id: i64, request: es_transport::search_phases::NodeQueryRequest) -> bool {
+        if session_id != self.session_id {
+            return false;
+        }
+        match self.contexts.lock().unwrap().get_mut(&id) {
+            Some(c) => {
+                c.coordinated = Some(Arc::new(request));
+                true
+            }
+            None => false,
+        }
+    }
+
     /// SearchService.freeReaderContext: whether the context existed.
-    fn free(&self, session_id: &str, id: i64) -> bool {
+    pub(crate) fn free(&self, session_id: &str, id: i64) -> bool {
         match self.take(session_id, id) {
             Some(ctx) => {
                 self.free_taken(ctx);
@@ -817,6 +870,63 @@ impl Node {
             Err(e) => {
                 // SearchService.processFailure: a failed scroll round frees
                 // its contexts
+                for (_, ctx) in round.contexts {
+                    registry.free_taken(ctx);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// SearchService.executeQueryPhase of an InternalScrollSearchRequest: a
+    /// round of one shard's scroll context for a coordinating node, which
+    /// gives the context its keep alive (the default when the request has
+    /// none); `set` puts the round's slots in the opening search's
+    /// parameters. A failed round frees the context (processFailure).
+    pub(crate) fn shard_scroll_round(
+        &self,
+        session_id: &str,
+        id: i64,
+        keep_alive_ms: Option<i64>,
+        set: impl FnOnce(&mut SearchParams),
+    ) -> Result<Response, EsException> {
+        let c = ContextIdForNode { session_id: session_id.to_string(), id, node: self.local.id.clone() };
+        let Some(indices) = self.indices.as_ref() else {
+            return Err(EsException::not_supported("scrolling indices given by their directory is not supported yet"));
+        };
+        let settings = indices.cluster_settings();
+        let registry = &self.scrolls;
+        let Some(mut ctx) = registry.take(session_id, id) else {
+            return Err(context_missing(&c));
+        };
+        if !self.context_index_alive(&ctx) {
+            registry.free_taken(ctx);
+            return Err(context_missing(&c));
+        }
+        ctx.keep_alive_ms = match keep_alive_ms {
+            Some(ms) => {
+                if let Err(e) = check_keep_alive_limit(ms, settings.max_keep_alive_ms()) {
+                    registry.free_taken(ctx);
+                    return Err(e);
+                }
+                ms
+            }
+            None => settings.default_keep_alive_ms(),
+        };
+        let search = ctx.search.clone();
+        let mut params = search.params.clone();
+        set(&mut params);
+        let scroll_id = build_scroll_id(false, std::slice::from_ref(&c));
+        let mut round = Round { search, contexts: vec![(id, ctx)], query_and_fetch: true, scroll_id: Some(scroll_id) };
+        let req = RestRequest::internal("POST", "/_search/scroll", &[], None, "transport");
+        match self.run_scroll_round(&req, params, Instant::now(), &mut round) {
+            Ok(response) => {
+                for (id, ctx) in round.contexts {
+                    registry.put_back(id, ctx);
+                }
+                Ok(response)
+            }
+            Err(e) => {
                 for (_, ctx) in round.contexts {
                     registry.free_taken(ctx);
                 }
