@@ -40,6 +40,7 @@ pub mod close_open;
 pub(crate) mod collapse;
 pub(crate) mod compound_retriever;
 pub mod cluster_reroute;
+pub mod cluster_setting_defaults;
 pub mod cluster_settings;
 pub mod cluster_state;
 pub mod coordinator;

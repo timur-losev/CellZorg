@@ -11,6 +11,8 @@
 //   server/src/main/java/org/elasticsearch/action/admin/cluster/settings/TransportClusterGetSettingsAction.java
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (toXContent, loadFromMap)
 //   server/src/main/java/org/elasticsearch/common/settings/SettingsFilter.java (filterSettings)
+//   server/src/main/java/org/elasticsearch/rest/action/admin/cluster/RestClusterGetSettingsAction.java
+//     (response: the defaults, crate::cluster_setting_defaults)
 //
 // GET and PUT /_cluster/settings: the metadata's persistent and transient
 // settings (es_index::cluster_settings holds the update logic and the
@@ -160,15 +162,32 @@ pub fn get_cluster_settings(node: &Node, req: &RestRequest) -> Result<Response, 
     let flat_settings = req.param("flat_settings");
     let settings_filter = req.param("settings_filter");
     req.finish_prepare()?;
-    if include_defaults {
-        return Err(EsException::not_supported(
-            "[include_defaults=true] is not supported yet (the cluster setting registry with defaults is not ported)",
-        ));
-    }
     let settings = node.indices_service()?.cluster_settings();
     let f = format(flat_settings, settings_filter)?;
+    // clusterSettings.diff(the metadata's settings, the node's settings),
+    // rendered when not empty
+    let defaults = if include_defaults {
+        let figures = crate::cluster_setting_defaults::NodeFigures {
+            available_processors: crate::thread_pool::available_processors(),
+            allocated_processors: crate::thread_pool::allocated_processors(),
+            heap: es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total),
+        };
+        let d = crate::cluster_setting_defaults::cluster_defaults(&settings.merged(), &node.settings.given, figures);
+        let d = remove_filtered(&d, &f.filter);
+        if d.is_empty() {
+            String::new()
+        } else {
+            format!(r#","defaults":{{{}}}"#, to_xcontent(&d, f.flat))
+        }
+    } else {
+        String::new()
+    };
     Ok(Response::json(
         200,
-        format!(r#"{{"persistent":{},"transient":{}}}"#, render(&settings.persistent, &f), render(&settings.transient, &f)),
+        format!(
+            r#"{{"persistent":{},"transient":{}{defaults}}}"#,
+            render(&settings.persistent, &f),
+            render(&settings.transient, &f)
+        ),
     ))
 }

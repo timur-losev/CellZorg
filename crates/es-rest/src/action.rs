@@ -416,9 +416,12 @@ impl Node {
         let indices = IndicesService::open(data)?;
         indices.start_scheduler();
         let mut settings = settings;
+        // Environment: the final settings hold the data path absolute and
+        // normalized
+        let data_dir = es_data::environment::absolute_normalized(data);
         settings
             .given
-            .insert("path.data".into(), es_codec::index_metadata::SettingValue::Str(data.display().to_string()));
+            .insert("path.data".into(), es_codec::index_metadata::SettingValue::Str(data_dir.display().to_string()));
         let local = crate::local_node::LocalNode::new(indices.node_id().to_string(), &settings);
         // the allocation filters match the node as it publishes itself
         indices.set_local_node(es_index::allocation_filters::NodeView {
