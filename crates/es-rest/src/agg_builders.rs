@@ -816,13 +816,15 @@ fn pipeline(name: &str, ty: &str, value: &Value, metadata: &Generic) -> Result<O
                 }
                 None => Vec::new(),
             };
+            // BucketSortPipelineAggregationBuilder: FieldSortBuilders only
             let fields: Vec<String> = sorts
                 .iter()
                 .map(|s| match s {
-                    es_transport::search::SortBuilder::Field { field, .. } => field.clone(),
-                    es_transport::search::SortBuilder::Score { .. } => "_score".to_string(),
+                    es_transport::search::SortBuilder::Field { field, .. } => Ok(field.clone()),
+                    es_transport::search::SortBuilder::Score { .. } => Ok("_score".to_string()),
+                    _ => Err(not_supported("a [bucket_sort] aggregation sorting by a script or a geo distance")),
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             let from = body.get("from").map(|v| int(v, "from")).transpose()?.unwrap_or(0) as i32;
             let size = body.get("size").map(|v| int(v, "size")).transpose()?.map(|s| s as i32);
             PipelineBuilder::new(ty, name, fields, metadata, |out| {

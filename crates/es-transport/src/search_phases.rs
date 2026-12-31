@@ -587,11 +587,14 @@ pub enum LuceneSortType {
 /// The missing value of a merged sort field (writeMissingValue): a generic
 /// value (null here: the numeric comparator sources give none), or
 /// SortField.STRING_FIRST or STRING_LAST
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SortMissing {
     Null,
     StringFirst,
     StringLast,
+    /// a value of its own (a single point's geo distance sort:
+    /// LatLonPointSortField's Double.POSITIVE_INFINITY)
+    Value(es_codec::stream::Generic),
 }
 
 /// A shard's SortField as Lucene.rewriteMergeSortField turns it into the
@@ -610,7 +613,7 @@ impl MergeSortField {
     pub(crate) fn write(&self, out: &mut StreamOut) {
         out.write_optional_string(self.field.as_deref());
         out.write_vint(self.ty as i32);
-        match self.missing {
+        match &self.missing {
             SortMissing::Null => {
                 out.write_byte(0);
                 // writeGenericValue(null)
@@ -618,6 +621,10 @@ impl MergeSortField {
             }
             SortMissing::StringFirst => out.write_byte(1),
             SortMissing::StringLast => out.write_byte(2),
+            SortMissing::Value(v) => {
+                out.write_byte(0);
+                out.write_generic(v);
+            }
         }
         out.write_bool(self.reverse);
     }

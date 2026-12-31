@@ -572,6 +572,11 @@ impl DistanceUnit {
     /// DistanceUnit.DEFAULT
     pub const METERS: DistanceUnit = DistanceUnit(1.0);
 
+    /// The unit's ordinal (DistanceUnit.writeTo's byte)
+    pub fn ordinal(self) -> Option<u8> {
+        DISTANCE_UNITS.iter().position(|(meters, _)| *meters == self.0).map(|i| i as u8)
+    }
+
     /// DistanceUnit.fromString: the unit with that exact name.
     pub fn from_string(unit: &str) -> Result<DistanceUnit, DocError> {
         DISTANCE_UNITS

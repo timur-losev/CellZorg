@@ -2497,6 +2497,29 @@ impl SortField {
     /// the doc unnamed.
     fn merge_sort_field(&self) -> Result<es_transport::search_phases::MergeSortField, EsException> {
         use es_transport::search_phases::{LuceneSortType as T, MergeSortField, SortMissing};
+        match &self.source {
+            // a single point's LatLonPointSortField: a DOUBLE, never
+            // reversed, missing as Double.POSITIVE_INFINITY; else the
+            // comparator source's reduced type (DOUBLE) and no missing value
+            Source::GeoDistance { .. } => {
+                let single = self.ty == SortType::Custom;
+                return Ok(MergeSortField {
+                    field: self.name.clone(),
+                    ty: T::Double,
+                    missing: if single { SortMissing::Value(es_codec::stream::Generic::Double(f64::INFINITY)) } else { SortMissing::Null },
+                    reverse: !single && self.reverse,
+                });
+            }
+            // ScriptSortBuilder: a DoubleValuesComparatorSource (DOUBLE, no
+            // missing value), or a BytesRefFieldComparatorSource without a
+            // missing value (STRING, missing last unless reversed)
+            Source::Script { .. } if self.ty == SortType::String => {
+                let missing = if self.reverse { SortMissing::StringFirst } else { SortMissing::StringLast };
+                return Ok(MergeSortField { field: self.name.clone(), ty: T::String, missing, reverse: self.reverse });
+            }
+            Source::Script { .. } => return Ok(MergeSortField { field: self.name.clone(), ty: T::Double, missing: SortMissing::Null, reverse: self.reverse }),
+            _ => {}
+        }
         let ty = match self.ty {
             SortType::Score => T::Score,
             SortType::Doc => T::Doc,
@@ -2512,9 +2535,7 @@ impl SortField {
             Source::Terms { missing: Some(_), .. } => SortMissing::Null,
             Source::Terms { missing: None, .. } if self.missing_last => SortMissing::StringLast,
             Source::Terms { missing: None, .. } => SortMissing::StringFirst,
-            Source::Script { .. } | Source::GeoDistance { .. } => {
-                return Err(EsException::not_supported("a script or geo distance sort over the transport protocol is not supported yet"))
-            }
+            Source::Script { .. } | Source::GeoDistance { .. } => unreachable!("merged above"),
         };
         Ok(MergeSortField { field: self.name.clone(), ty, missing, reverse: self.reverse })
     }
@@ -3211,8 +3232,36 @@ pub fn to_wire(spec: &SortSpec) -> Result<es_transport::search::SortBuilder, EsE
             numeric_type: f.numeric_type.clone(),
             format: f.format.clone(),
         },
-        SortSpec::GeoDistance(_) => return Err(EsException::not_supported("a geo distance sort over the transport protocol")),
-        SortSpec::Script(_) => return Err(EsException::not_supported("a script sort over the transport protocol")),
+        SortSpec::GeoDistance(g) => SortBuilder::GeoDistance {
+            field: g.field.clone(),
+            points: g.points.iter().map(|p| (p.lat, p.lon)).collect(),
+            // GeoDistance: PLANE, ARC
+            distance_type: if g.plane { 0 } else { 1 },
+            unit: es_data::geo::DistanceUnit(g.unit)
+                .ordinal()
+                .ok_or_else(|| EsException::internal(format!("a distance unit of [{}] meters", g.unit)))?,
+            order: order(g.order),
+            mode: g.mode.map(Mode::name),
+            // GeoValidationMethod: COERCE, IGNORE_MALFORMED, STRICT (the
+            // default)
+            validation: match g.validation {
+                Some(GeoValidation::Coerce) => 0,
+                Some(GeoValidation::IgnoreMalformed) => 1,
+                Some(GeoValidation::Strict) | None => 2,
+            },
+            ignore_unmapped: g.ignore_unmapped,
+        },
+        SortSpec::Script(s) => SortBuilder::Script {
+            script: crate::agg_builders::script_wire(&s.script),
+            // ScriptSortType: STRING, NUMBER, VERSION
+            ty: match s.ty {
+                ScriptSortType::String => 0,
+                ScriptSortType::Number => 1,
+                ScriptSortType::Version => 2,
+            },
+            order: order(s.order),
+            mode: s.mode.map(Mode::name),
+        },
     })
 }
 
@@ -3442,7 +3491,7 @@ mod tests {
                 ..longs.fields[0].clone()
             }],
         };
-        let missing_of = |s: ShardSort| s.merge_sort_fields().unwrap()[0].missing;
+        let missing_of = |s: ShardSort| s.merge_sort_fields().unwrap()[0].missing.clone();
         assert_eq!(missing_of(terms(true, None)), SortMissing::StringLast);
         assert_eq!(missing_of(terms(false, None)), SortMissing::StringFirst);
         assert_eq!(missing_of(terms(true, Some(b"m".to_vec()))), SortMissing::Null);
@@ -3452,6 +3501,37 @@ mod tests {
             score.merge_sort_fields().unwrap(),
             [MergeSortField { field: None, ty: LuceneSortType::Score, missing: SortMissing::Null, reverse: true }]
         );
+        // a single point's geo distance sort is LatLonPointSortField's
+        // (never reversed, missing as +Infinity); more points, a mode or a
+        // unit make it the comparator source's (no missing value)
+        let geo = |ty, reverse| ShardSort {
+            fields: vec![SortField {
+                name: Some("p".into()),
+                ty,
+                reverse,
+                source: Source::GeoDistance {
+                    field: Some("p".into()),
+                    points: vec![es_data::geo::GeoPoint { lat: 40.0, lon: -70.0 }],
+                    plane: false,
+                    unit: 1.0,
+                    mode: Mode::Min,
+                    runtime: None,
+                },
+                ..longs.fields[0].clone()
+            }],
+        };
+        assert_eq!(geo(SortType::Custom, false).merge_sort_fields().unwrap(), [MergeSortField {
+            field: Some("p".into()),
+            ty: LuceneSortType::Double,
+            missing: SortMissing::Value(es_codec::stream::Generic::Double(f64::INFINITY)),
+            reverse: false
+        }]);
+        assert_eq!(geo(SortType::Double, true).merge_sort_fields().unwrap(), [MergeSortField {
+            field: Some("p".into()),
+            ty: LuceneSortType::Double,
+            missing: SortMissing::Null,
+            reverse: true
+        }]);
         // a FieldDoc's values as Lucene.writeSortValue takes them
         use es_transport::search_phases::SortFieldValue as W;
         assert_eq!(SortValue::Bytes(None).wire(), W::Null);

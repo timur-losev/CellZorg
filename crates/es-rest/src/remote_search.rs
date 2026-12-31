@@ -1747,6 +1747,32 @@ fn sort_json(sort: &search::SortBuilder) -> Result<Value, EsException> {
             }
             wrap(field, Value::Object(o))
         }
+        // ScriptSortBuilder.toXContent
+        search::SortBuilder::Script { script, ty, order, mode } => {
+            let mut o = Map::new();
+            o.insert("script".into(), script_json(script)?);
+            o.insert("type".into(), Value::String(search::SCRIPT_SORT_TYPES[*ty].into()));
+            o.insert("order".into(), Value::String(order.name().into()));
+            if let Some(mode) = mode {
+                o.insert("mode".into(), Value::String(mode.to_string()));
+            }
+            wrap("_script", Value::Object(o))
+        }
+        // GeoDistanceSortBuilder.toXContent
+        search::SortBuilder::GeoDistance { field, points, distance_type, unit, order, mode, validation, ignore_unmapped } => {
+            let mut o = Map::new();
+            let points = points.iter().map(|&(lat, lon)| serde_json::json!({"lat": lat, "lon": lon})).collect();
+            o.insert(field.clone(), Value::Array(points));
+            o.insert("unit".into(), Value::String(search::DISTANCE_UNITS[usize::from(*unit)].into()));
+            o.insert("distance_type".into(), Value::String(["plane", "arc"][*distance_type].into()));
+            o.insert("order".into(), Value::String(order.name().into()));
+            if let Some(mode) = mode {
+                o.insert("mode".into(), Value::String(mode.to_string()));
+            }
+            o.insert("validation_method".into(), Value::String(["COERCE", "IGNORE_MALFORMED", "STRICT"][*validation].into()));
+            o.insert("ignore_unmapped".into(), Value::Bool(*ignore_unmapped));
+            wrap("_geo_distance", Value::Object(o))
+        }
     })
 }
 

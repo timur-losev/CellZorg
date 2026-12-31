@@ -35,7 +35,7 @@
 // this node's coordinator does not send searches that ask for them (it
 // queries the shards of a search with aggregations one by one).
 
-use es_codec::stream::{StreamError, StreamIn, StreamOut};
+use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
 use crate::exception::{read_full_exception, FullException};
 use crate::search::{write_parent_task, ParentTask, SearchHit, SearchHits, WireError};
@@ -261,10 +261,10 @@ impl MergeSortField {
         let field = input.read_optional_string()?;
         let ty = LuceneSortType::of(input.read_vint()?)?;
         let missing = match input.read_byte()? {
-            // readGenericValue: a null (-1) is all a merged field's comparator gives here
-            0 => match input.read_byte()? {
-                0xff => SortMissing::Null,
-                other => return not_supported(&format!("a sort field's missing value of generic type [{other}]")),
+            // readGenericValue
+            0 => match input.read_generic()? {
+                Generic::Null => SortMissing::Null,
+                v => SortMissing::Value(v),
             },
             1 => SortMissing::StringFirst,
             2 => SortMissing::StringLast,
@@ -622,6 +622,30 @@ mod tests {
     fn frame_message(frame: &[u8]) -> &[u8] {
         let header = i32::from_be_bytes(frame[19..23].try_into().unwrap()) as usize;
         &frame[23 + header..]
+    }
+
+    #[test]
+    fn merged_sort_fields_keep_their_missing_values() {
+        use crate::search_phases::{write_sort_fields, LuceneSortType, SortMissing};
+        let fields = vec![
+            // a single point's geo distance sort: Double.POSITIVE_INFINITY
+            MergeSortField {
+                field: Some("p".into()),
+                ty: LuceneSortType::Double,
+                missing: SortMissing::Value(Generic::Double(f64::INFINITY)),
+                reverse: false,
+            },
+            MergeSortField { field: Some("k".into()), ty: LuceneSortType::String, missing: SortMissing::StringFirst, reverse: true },
+            MergeSortField { field: None, ty: LuceneSortType::Score, missing: SortMissing::Null, reverse: true },
+        ];
+        let mut out = StreamOut::new();
+        write_sort_fields(&fields, &mut out);
+        let bytes = out.into_bytes();
+        // the generic value: type 0, then a Double (type 4) of +Infinity
+        assert_eq!(&bytes[5..15], &[0, 4, 0x7f, 0xf0, 0, 0, 0, 0, 0, 0]);
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(read_sort_fields(&mut input).unwrap(), fields);
+        assert_eq!(input.remaining(), 0);
     }
 
     #[test]

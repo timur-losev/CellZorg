@@ -1416,7 +1416,29 @@ pub enum SortBuilder {
     },
     /// ScoreSortBuilder
     Score { order: SortOrder },
+    /// ScriptSortBuilder: the script, its ScriptSortType (an ordinal of
+    /// SCRIPT_SORT_TYPES), the order and the SortMode's name
+    Script { script: crate::update::Script, ty: usize, order: SortOrder, mode: Option<&'static str> },
+    /// GeoDistanceSortBuilder: the field, the points (lat, lon), the
+    /// GeoDistance (PLANE 0, ARC 1), the DistanceUnit's ordinal, the
+    /// order, the SortMode's name, the GeoValidationMethod (COERCE 0,
+    /// IGNORE_MALFORMED 1, STRICT 2) and ignore_unmapped
+    GeoDistance {
+        field: String,
+        points: Vec<(f64, f64)>,
+        distance_type: usize,
+        unit: u8,
+        order: SortOrder,
+        mode: Option<&'static str>,
+        validation: usize,
+        ignore_unmapped: bool,
+    },
 }
+
+/// ScriptSortBuilder.ScriptSortType's names, by ordinal
+pub const SCRIPT_SORT_TYPES: [&str; 3] = ["string", "number", "version"];
+/// DistanceUnit's first names, by ordinal
+pub const DISTANCE_UNITS: [&str; 9] = ["in", "yd", "ft", "km", "NM", "mm", "cm", "mi", "m"];
 
 impl SortBuilder {
     /// StreamInput.readNamedWriteable(SortBuilder.class)
@@ -1425,6 +1447,57 @@ impl SortBuilder {
         match name.as_str() {
             "field_sort" => SortBuilder::read_field_sort(input),
             "_score" => Ok(SortBuilder::Score { order: SortOrder::read(input)? }),
+            "_script" => {
+                let script = crate::update::Script::read(input)?;
+                let ty = input.read_enum(SCRIPT_SORT_TYPES.len())?;
+                let order = SortOrder::read(input)?;
+                let mode = read_sort_mode(input)?;
+                if input.read_bool()? {
+                    return not_supported("the nested sort of a script sort");
+                }
+                Ok(SortBuilder::Script { script, ty, order, mode })
+            }
+            "_geo_distance" => {
+                let field = input.read_string()?;
+                let points = match input.read_generic()? {
+                    Generic::List(items) => items
+                        .into_iter()
+                        .map(|p| match p {
+                            Generic::GeoPoint(lat, lon) => Ok((lat, lon)),
+                            other => not_supported(format!("the point {other:?} of a geo distance sort")),
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                    other => return not_supported(format!("the points {other:?} of a geo distance sort")),
+                };
+                let distance_type = input.read_vint()?;
+                if !(0..2).contains(&distance_type) {
+                    return Err(StreamError(format!("Unknown GeoDistance ordinal [{distance_type}]")).into());
+                }
+                let unit = input.read_byte()?;
+                if usize::from(unit) >= DISTANCE_UNITS.len() {
+                    return Err(StreamError(format!("No type for distance unit matching [{unit}]")).into());
+                }
+                let order = SortOrder::read(input)?;
+                let mode = read_sort_mode(input)?;
+                if input.read_bool()? {
+                    return not_supported("the nested sort of a geo distance sort");
+                }
+                let validation = input.read_vint()?;
+                if !(0..3).contains(&validation) {
+                    return Err(StreamError(format!("Unknown GeoValidationMethod ordinal [{validation}]")).into());
+                }
+                let ignore_unmapped = input.read_bool()?;
+                Ok(SortBuilder::GeoDistance {
+                    field,
+                    points,
+                    distance_type: distance_type as usize,
+                    unit,
+                    order,
+                    mode,
+                    validation: validation as usize,
+                    ignore_unmapped,
+                })
+            }
             other => not_supported(format!("the [{other}] sort of a search source")),
         }
     }
@@ -1434,7 +1507,7 @@ impl SortBuilder {
         let field = input.read_string()?;
         let missing = input.read_generic()?;
         let order = if input.read_bool()? { Some(SortOrder::read(input)?) } else { None };
-        let mode = if input.read_bool()? { Some(SORT_MODES[input.read_enum(SORT_MODES.len())?]) } else { None };
+        let mode = read_sort_mode(input)?;
         let unmapped_type = input.read_optional_string()?;
         if input.read_bool()? {
             return not_supported("the nested sort of a field sort");
@@ -1455,6 +1528,14 @@ impl SortBuilder {
                 out.write_string("_score");
                 order.write(out);
             }
+            SortBuilder::Script { .. } => {
+                out.write_string("_script");
+                self.write_unnamed(out);
+            }
+            SortBuilder::GeoDistance { .. } => {
+                out.write_string("_geo_distance");
+                self.write_unnamed(out);
+            }
         }
     }
 
@@ -1469,10 +1550,7 @@ impl SortBuilder {
                 if let Some(o) = order {
                     o.write(out);
                 }
-                out.write_bool(mode.is_some());
-                if let Some(m) = mode {
-                    out.write_enum(SORT_MODES.iter().position(|x| x == m).expect("a sort mode"));
-                }
+                write_sort_mode(*mode, out);
                 out.write_optional_string(unmapped_type.as_deref());
                 // no nested sort
                 out.write_bool(false);
@@ -1480,7 +1558,40 @@ impl SortBuilder {
                 out.write_optional_string(format.as_deref());
             }
             SortBuilder::Score { order } => order.write(out),
+            SortBuilder::Script { script, ty, order, mode } => {
+                script.write(out);
+                out.write_enum(*ty);
+                order.write(out);
+                write_sort_mode(*mode, out);
+                // no nested sort
+                out.write_bool(false);
+            }
+            SortBuilder::GeoDistance { field, points, distance_type, unit, order, mode, validation, ignore_unmapped } => {
+                out.write_string(field);
+                out.write_generic(&Generic::List(points.iter().map(|&(lat, lon)| Generic::GeoPoint(lat, lon)).collect()));
+                out.write_vint(*distance_type as i32);
+                out.write_byte(*unit);
+                order.write(out);
+                write_sort_mode(*mode, out);
+                // no nested sort
+                out.write_bool(false);
+                out.write_vint(*validation as i32);
+                out.write_bool(*ignore_unmapped);
+            }
         }
+    }
+}
+
+/// readOptionalWriteable(SortMode::readFromStream)
+fn read_sort_mode(input: &mut StreamIn<'_>) -> Result<Option<&'static str>> {
+    Ok(if input.read_bool()? { Some(SORT_MODES[input.read_enum(SORT_MODES.len())?]) } else { None })
+}
+
+/// writeOptionalWriteable of a SortMode
+fn write_sort_mode(mode: Option<&'static str>, out: &mut StreamOut) {
+    out.write_bool(mode.is_some());
+    if let Some(m) = mode {
+        out.write_enum(SORT_MODES.iter().position(|x| *x == m).expect("a sort mode"));
     }
 }
 
@@ -2615,6 +2726,37 @@ mod tests {
         let err = Rescorer::read_list(&mut StreamIn::new(&bytes), v9610006()).unwrap_err();
         assert!(format!("{err:?}").contains("the [learning_to_rank] rescorer"), "{err:?}");
         assert_eq!(out.into_bytes(), vec![0]);
+    }
+
+    #[test]
+    fn script_and_geo_distance_sorts_read_and_write_back() {
+        let script = crate::update::Script {
+            script_type: crate::update::SCRIPT_INLINE,
+            lang: Some("painless".into()),
+            id_or_code: "doc['n'].value".into(),
+            options: Generic::Map { linked: false, entries: Vec::new() },
+            params: Generic::Map { linked: false, entries: Vec::new() },
+        };
+        let sorts = vec![
+            SortBuilder::Script { script, ty: 1, order: SortOrder::Desc, mode: Some("max") },
+            SortBuilder::GeoDistance {
+                field: "p".into(),
+                points: vec![(40.0, -70.0), (41.5, -72.25)],
+                distance_type: 0,
+                unit: 3,
+                order: SortOrder::Asc,
+                mode: None,
+                validation: 2,
+                ignore_unmapped: true,
+            },
+        ];
+        let source = SearchSource { sorts, ..Default::default() };
+        let mut out = StreamOut::new();
+        source.write(&mut out, v9610006());
+        let bytes = out.into_bytes();
+        let back = SearchSource::read(&mut StreamIn::new(&bytes), v9610006()).unwrap();
+        assert_eq!(back, source);
+        assert_eq!((SCRIPT_SORT_TYPES[1], DISTANCE_UNITS[3]), ("number", "km"));
     }
 
     // the body of a search request an Elasticsearch 9.6.0 node sent to a
