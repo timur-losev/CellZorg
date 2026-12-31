@@ -20,6 +20,8 @@
 //   SearchTransportService.java (sendExecuteQuery: a one-shard search's
 //     query fetches its hits at once; sendExecuteFetch, sendFreeContext)
 //   TransportSearchAction.java (buildIndexAliasFilters)
+// server/src/main/java/org/elasticsearch/rest/action/search/RestCountAction.java
+//   (the count's source and response)
 // server/src/main/java/org/elasticsearch/indices/IndicesService.java
 //   (buildAliasFilter: the aliases' filters, more than one as should clauses)
 // server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -65,7 +67,8 @@
 // (a single point's distance missing as +Infinity); a source asking for more
 // (composite sources' scripts) is refused as not supported. An index
 // reached through filtering aliases sends their AliasFilter with each of
-// its shard requests (IndicesService.buildAliasFilter).
+// its shard requests (IndicesService.buildAliasFilter). A count is such a
+// search of no hits that tracks them all (RestCountAction).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -517,6 +520,24 @@ fn merge_field_docs(lists: Vec<FieldDocs>, num_shards: usize, from: i32, size: i
 /// its documents with their shard indices, and a collapse's group values
 type FieldDocs = (Option<Vec<MergeSortField>>, Vec<ScoreDoc>, Option<Vec<SortFieldValue>>);
 
+/// RestCountAction's response: terminated_early when the count has a
+/// terminate_after (null when no shard said), the count, then the
+/// broadcast shards header
+fn count_json(terminated: Option<Option<bool>>, total: i64, num_shards: usize, failed: usize, failures: Option<String>) -> String {
+    let mut out = String::from("{");
+    match terminated {
+        Some(Some(t)) => out.push_str(&format!(r#""terminated_early":{t},"#)),
+        Some(None) => out.push_str(r#""terminated_early":null,"#),
+        None => {}
+    }
+    out.push_str(&format!(r#""count":{total},"_shards":{{"total":{num_shards},"successful":{},"skipped":0,"failed":{failed}"#, num_shards - failed));
+    if let Some(f) = failures {
+        out.push_str(&format!(r#","failures":[{f}]"#));
+    }
+    out.push_str("}}");
+    out
+}
+
 fn now_millis() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -541,6 +562,7 @@ pub(crate) fn search(
     node: &Node,
     req: &RestRequest,
     params: &SearchParams,
+    count: bool,
     original_indices: Vec<String>,
     shards: Vec<CoordinatedShard>,
     allow_partial: bool,
@@ -549,12 +571,19 @@ pub(crate) fn search(
 ) -> Result<Response, EsException> {
     // the source as the cross-cluster search writes it, its refusals
     // naming this search
-    let source: SearchSource = crate::ccs::source_of_sorted(req, params, true).map_err(|mut e| {
+    let mut source: SearchSource = crate::ccs::source_of_sorted(req, params, true).map_err(|mut e| {
         if let Some(what) = e.reason.strip_suffix(" in a cross-cluster search is not supported yet") {
             e = not_supported(what);
         }
         e
     })?;
+    // RestCountAction: a count is a search of no hits that tracks them all,
+    // with the URL's min_score
+    if count {
+        source.size = 0;
+        source.track_total_hits_up_to = Some(TRACK_ACCURATE);
+        source.min_score = params.min_score;
+    }
     let seq_no_asked = source.seq_no_primary_term == Some(true);
     // the aggregations, as this node reduces them
     let mut agg_request = crate::search::body_aggs(&params.body).map_err(crate::action::dsl_exception)?.unwrap_or_default();
@@ -901,8 +930,14 @@ pub(crate) fn search(
         }
         None => None,
     };
-    let took = started.elapsed().as_millis() as i64;
     let failed = failures.len();
+    if count {
+        let total = stats.total().map(|(v, _)| v).unwrap_or(0);
+        let terminated = (params.terminate_after.unwrap_or(0) != 0).then_some(stats.terminated_early);
+        let failures_json = (failed > 0).then(|| crate::search::shard_failures_on_json(failures));
+        return Ok(Response::json(200, count_json(terminated, total, num_shards, failed, failures_json)));
+    }
+    let took = started.elapsed().as_millis() as i64;
     let mut out = format!(r#"{{"took":{took},"timed_out":{}"#, stats.timed_out);
     if let Some(t) = stats.terminated_early {
         out.push_str(&format!(r#","terminated_early":{t}"#));
@@ -1042,6 +1077,16 @@ mod tests {
         let formats = vec![date(true), date(false), DocValueFormat::Ip, DocValueFormat::Raw, DocValueFormat::Raw, DocValueFormat::Raw];
         let out = crate::sort::formatted_wire(&values, &formats).unwrap();
         assert_eq!(out, [r#""1970-01-02T00:00:00.000Z""#, "86400000", r#""10.0.0.1""#, r#""fox""#, "null", "1.5"]);
+    }
+
+    #[test]
+    fn counts_render_as_rest_count_action_does() {
+        assert_eq!(count_json(None, 7, 2, 0, None), r#"{"count":7,"_shards":{"total":2,"successful":2,"skipped":0,"failed":0}}"#);
+        assert_eq!(
+            count_json(Some(None), 0, 1, 1, Some("{}".into())),
+            r#"{"terminated_early":null,"count":0,"_shards":{"total":1,"successful":0,"skipped":0,"failed":1,"failures":[{}]}}"#
+        );
+        assert!(count_json(Some(Some(true)), 3, 2, 0, None).starts_with(r#"{"terminated_early":true,"count":3,"#));
     }
 
     #[test]

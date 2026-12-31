@@ -4296,9 +4296,6 @@ impl Node {
                 targets[*t].name, holder.name
             ))
         };
-        if !is_search {
-            return Err(refused("to count"));
-        }
         if contexts {
             return Err(refused("with a scroll, a point in time or a DFS phase"));
         }
@@ -4363,7 +4360,7 @@ impl Node {
             }
             Ok(())
         };
-        crate::search_coordinator::search(self, req, params, original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
+        crate::search_coordinator::search(self, req, params, !is_search, original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
     }
 
     fn resolve_index_boosts(
