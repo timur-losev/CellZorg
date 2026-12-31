@@ -210,7 +210,14 @@ pub(crate) struct ShardRun {
     pub suggest_hits: Vec<(i32, search::SearchHit)>,
 }
 
-pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option<Arc<SearcherStatistics>>) -> Result<ShardRun, EsException> {
+/// A shard's search for a joined node's query phase; `filtering`: the
+/// aliases its index was reached through, when their filters apply
+pub(crate) fn run_shard(
+    node: &Node,
+    request: &SearchRequest,
+    statistics: Option<Arc<SearcherStatistics>>,
+    filtering: Option<Vec<String>>,
+) -> Result<ShardRun, EsException> {
     let sort = Arc::new(std::sync::Mutex::new(None));
     let aggs = Arc::new(std::sync::Mutex::new(None));
     let docs = Arc::new(std::sync::Mutex::new(None));
@@ -231,6 +238,7 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option
         shards: None,
         dfs: None,
         given: statistics,
+        filtering,
     };
     let printed = execute(node, request, slots)?;
     let mut response = response_of(node, &printed.body, request.local_cluster_alias.as_deref(), true)?;
@@ -316,9 +324,9 @@ pub(crate) fn can_match(node: &Node, request: &SearchRequest) -> Result<crate::s
 
 /// The DFS phase of the one shard the search names: the statistics its
 /// queries read and the shard's document count
-pub(crate) fn dfs_shard(node: &Node, request: &SearchRequest) -> Result<(SearcherStatistics, i32), EsException> {
+pub(crate) fn dfs_shard(node: &Node, request: &SearchRequest, filtering: Option<Vec<String>>) -> Result<(SearcherStatistics, i32), EsException> {
     let slot = Arc::new(std::sync::Mutex::new(None));
-    execute(node, request, Slots { dfs: Some(slot.clone()), ..Slots::default() })?;
+    execute(node, request, Slots { dfs: Some(slot.clone()), filtering, ..Slots::default() })?;
     let dfs = slot.lock().unwrap().take();
     dfs.ok_or_else(|| EsException::internal("the search gathered no statistics"))
 }
@@ -358,6 +366,7 @@ struct Slots {
     shards: Option<Arc<std::sync::Mutex<Option<Vec<WireShard>>>>>,
     dfs: Option<Arc<std::sync::Mutex<Option<(SearcherStatistics, i32)>>>>,
     given: Option<Arc<SearcherStatistics>>,
+    filtering: Option<Vec<String>>,
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -423,6 +432,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_shards = slots.shards;
     params.wire_dfs = slots.dfs;
     params.given_statistics = slots.given;
+    params.wire_filtering = slots.filtering;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();

@@ -2497,6 +2497,13 @@ impl Node {
                 (project, targets, None)
             }
         };
+        // a joined node's shard request: the index reached through the
+        // aliases its AliasFilter names
+        if let Some(aliases) = &outer_params.wire_filtering {
+            for t in &mut targets {
+                t.filtering = Some(aliases.clone());
+            }
+        }
         // TransportSearchAction: Rewriteable.rewriteAndFetch with the
         // resolved indices fetches the terms lookups once for the request,
         // bounded by the largest index.max_terms_count among the indices
@@ -2597,7 +2604,7 @@ impl Node {
                     } else {
                         HashMap::new()
                     };
-                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
+                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, project.as_ref(), &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
                 }
                 slots.extend(0..shards.len());
             }
@@ -4272,6 +4279,7 @@ impl Node {
         is_search: bool,
         index: Option<String>,
         params: &SearchParams,
+        project: Option<&Project>,
         targets: &[Target<'_>],
         shards: &[(u32, usize)],
         chosen: Vec<((u32, usize), crate::node_fanout::Follower)>,
@@ -4294,8 +4302,23 @@ impl Node {
         if contexts {
             return Err(refused("with a scroll, a point in time or a DFS phase"));
         }
-        if targets.iter().any(|t| t.filtering.is_some()) {
-            return Err(refused("through a filtering alias"));
+        // IndicesService.buildAliasFilter: the filters of the aliases each
+        // index was reached through, one as it is, more as a bool query's
+        // should clauses
+        let mut alias_filters: Vec<Option<es_transport::search_phases::AliasFilter>> = Vec::with_capacity(targets.len());
+        for t in targets {
+            let filter = match (project, &t.filtering) {
+                (Some(project), Some(aliases)) => {
+                    let filter = match crate::aliases::alias_filter_sources(project, &t.name, aliases)? {
+                        Some(mut list) if list.len() == 1 => Some(crate::ccs::query_of(&list.pop().expect("one"))?),
+                        Some(list) => Some(crate::ccs::query_of(&serde_json::json!({"bool": {"should": list}}))?),
+                        None => None,
+                    };
+                    Some(es_transport::search_phases::AliasFilter { aliases: aliases.clone(), filter })
+                }
+                _ => None,
+            };
+            alias_filters.push(filter);
         }
         let list = shards
             .iter()
@@ -4305,6 +4328,7 @@ impl Node {
                 shard: s,
                 index_shards: targets[t].number_of_shards(),
                 boost: boosts.get(&targets[t].name).copied().unwrap_or(1.0),
+                alias_filter: alias_filters[t].clone(),
                 on: chosen.iter().find(|(k, _)| *k == (s, t)).map(|(_, f)| f.clone()),
             })
             .collect();

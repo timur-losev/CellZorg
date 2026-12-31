@@ -495,13 +495,10 @@ fn shard_dfs(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> 
     // refused as the source is read)
     check_shard_request(r)?;
     crate::shard_get::index_service_safe(node, &r.shard_id)?;
-    if r.alias_filter.filter.is_some() {
-        return Err(not_supported("the filter of an alias"));
-    }
     let mut search = shard_search_of(r);
     search.indices = vec![r.shard_id.index.clone()];
     search.preference = Some(format!("_shards:{}", r.shard_id.shard));
-    let (stats, max_doc) = crate::remote_search::dfs_shard(node, &search).map_err(one_shard_failure)?;
+    let (stats, max_doc) = crate::remote_search::dfs_shard(node, &search, filtering_of(&r.alias_filter)).map_err(one_shard_failure)?;
     let mut terms: Vec<TermStatistic> = stats
         .terms
         .iter()
@@ -806,9 +803,7 @@ fn query_shard(
     // the shard's index, by name and uuid (IndicesService.indexServiceSafe)
     crate::shard_get::index_service_safe(node, &shard.shard_id)?;
     let uuid = &shard.shard_id.index_uuid;
-    if r.alias_filters.iter().any(|(u, f)| u == uuid && f.filter.is_some()) {
-        return Err(not_supported("the filter of an alias"));
-    }
+    let filtering = r.alias_filters.iter().find(|(u, _)| u == uuid).and_then(|(_, f)| filtering_of(f));
     let mut search = r.search.clone();
     let mut source = search.source.take().unwrap_or_default();
     source.from = 0;
@@ -825,7 +820,7 @@ fn query_shard(
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
     let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits } =
-        crate::remote_search::run_shard(node, &search, statistics).map_err(one_shard_failure)?;
+        crate::remote_search::run_shard(node, &search, statistics, filtering).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
             // SearchShardTarget of the shard's top hits
@@ -861,6 +856,14 @@ fn query_shard(
         suggest,
         suggest_hits,
     })
+}
+
+/// The aliases whose filters a shard request's AliasFilter carries: the
+/// search applies them as a search through those aliases does (the
+/// coordinator built the filter from the same aliases' metadata,
+/// IndicesService.buildAliasFilter)
+fn filtering_of(f: &es_transport::search_phases::AliasFilter) -> Option<Vec<String>> {
+    f.filter.as_ref().map(|_| f.aliases.clone())
 }
 
 /// A search of one shard fails with that shard's failure
@@ -1005,4 +1008,20 @@ pub fn free_context_handler(action: &'static str) -> RequestHandler {
         write_free_context_response(free(&id), &mut out);
         Ok(out.into_bytes())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    // Method: original.
+    use super::*;
+
+    #[test]
+    fn an_alias_filter_names_the_aliases_whose_filters_apply() {
+        use es_transport::search::{Query, QueryKind};
+        let filter = Query { boost: 1.0, name: None, kind: QueryKind::MatchAll };
+        let f = |filter: Option<Query>| es_transport::search_phases::AliasFilter { aliases: vec!["a1".into(), "a2".into()], filter };
+        assert_eq!(filtering_of(&f(Some(filter))), Some(vec!["a1".to_string(), "a2".to_string()]));
+        // AliasFilter.EMPTY, or aliases without a filter: none applies
+        assert_eq!(filtering_of(&f(None)), None);
+    }
 }

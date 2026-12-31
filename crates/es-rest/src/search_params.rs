@@ -166,6 +166,10 @@ pub struct SearchParams {
     /// the query phase of a node that joined this one: the shard's
     /// suggestions, unreduced
     pub(crate) wire_suggest: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<crate::suggest::ShardSuggestion>>>>>,
+    /// the query phase of a node that joined this one: the aliases the
+    /// shard request's AliasFilter names, whose filters the search applies
+    /// as a search through them does
+    pub(crate) wire_filtering: Option<Vec<String>>,
     /// the shard failures of the response, each with its shard and index,
     /// as the search raised them (not grouped), for a remote cluster's
     /// search of this node

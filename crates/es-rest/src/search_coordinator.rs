@@ -19,6 +19,9 @@
 //     contexts of the shards without any)
 //   SearchTransportService.java (sendExecuteQuery: a one-shard search's
 //     query fetches its hits at once; sendExecuteFetch, sendFreeContext)
+//   TransportSearchAction.java (buildIndexAliasFilters)
+// server/src/main/java/org/elasticsearch/indices/IndicesService.java
+//   (buildAliasFilter: the aliases' filters, more than one as should clauses)
 // server/src/main/java/org/elasticsearch/search/SearchSortValues.java
 //   (each sort value formatted by its format)
 // server/src/main/java/org/elasticsearch/lucene/grouping/TopFieldGroups.java
@@ -60,8 +63,9 @@
 // each shard request carrying its index's; with script and geo distance
 // sorts, their merged fields as Lucene.rewriteMergeSortField gives them
 // (a single point's distance missing as +Infinity); a source asking for more
-// (composite sources' scripts) or an
-// alias filter is refused as not supported.
+// (composite sources' scripts) is refused as not supported. An index
+// reached through filtering aliases sends their AliasFilter with each of
+// its shard requests (IndicesService.buildAliasFilter).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -98,6 +102,9 @@ pub(crate) struct CoordinatedShard {
     pub index_shards: u32,
     /// the index's boost (TransportSearchAction.resolveIndexBoosts; 1)
     pub boost: f32,
+    /// the index's AliasFilter, when it was reached through filtering
+    /// aliases (TransportSearchAction.buildIndexAliasFilters)
+    pub alias_filter: Option<AliasFilter>,
     pub on: Option<(DiscoveryNode, Arc<Connection>)>,
 }
 
@@ -175,7 +182,7 @@ impl Plan<'_> {
             shard_request_index: shard_index as i32,
             number_of_shards: self.shards.len() as i32,
             source: self.search.source.clone(),
-            alias_filter: AliasFilter { aliases: Vec::new(), filter: None },
+            alias_filter: s.alias_filter.clone().unwrap_or(AliasFilter { aliases: Vec::new(), filter: None }),
             index_boost: s.boost,
             now_in_millis: self.absolute_start_millis,
             request_cache: self.search.request_cache,
@@ -256,7 +263,19 @@ impl Plan<'_> {
                 })
                 .collect(),
             search,
-            alias_filters: Vec::new(),
+            // each of the request's shards' index filters, but AliasFilter.EMPTY
+            alias_filters: {
+                let mut filters: Vec<(String, AliasFilter)> = Vec::new();
+                for &i in shard_indices {
+                    let (s, _) = &self.shards[i];
+                    if let Some(f) = &s.alias_filter {
+                        if !filters.iter().any(|(u, _)| u == &s.uuid) {
+                            filters.push((s.uuid.clone(), f.clone()));
+                        }
+                    }
+                }
+                filters
+            },
             total_shards: self.shards.len() as i32,
             absolute_start_millis: self.absolute_start_millis,
             local_cluster_alias: None,
