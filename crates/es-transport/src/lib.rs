@@ -43,6 +43,7 @@ pub mod open_close;
 pub mod put_mapping;
 pub mod remote;
 pub mod recovery;
+pub mod recovery_state;
 pub mod shard_state;
 pub mod remote_cluster_stats;
 pub mod replication;

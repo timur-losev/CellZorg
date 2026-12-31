@@ -217,7 +217,7 @@ fn recovery_priority_unknown_and_unassigned_new_primary() -> TransportVersion {
 
 /// RecoveryPriority.readFrom: the ordinal, or before the two newer values
 /// the legacy ordinals.
-fn read_priority(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<&'static str> {
+pub(crate) fn read_priority(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<&'static str> {
     if version.supports(recovery_priority_unknown_and_unassigned_new_primary()) {
         let o = input.read_enum(RECOVERY_PRIORITIES.len())?;
         Ok(RECOVERY_PRIORITIES[o])
@@ -233,7 +233,7 @@ fn read_priority(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<
     }
 }
 
-fn write_priority(priority: &str, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
+pub(crate) fn write_priority(priority: &str, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
     let Some(o) = RECOVERY_PRIORITIES.iter().position(|p| *p == priority) else {
         return err(format!("unknown recovery priority [{priority}]"));
     };

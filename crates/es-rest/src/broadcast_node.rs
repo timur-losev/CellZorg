@@ -11,6 +11,7 @@
 //   action/admin/indices/segments/TransportIndicesSegmentsAction.java (shardOperation)
 //   action/admin/indices/forcemerge/TransportForceMergeAction.java (shardOperation)
 //   action/admin/indices/cache/clear/TransportClearIndicesCacheAction.java (shardOperation)
+//   action/admin/indices/recovery/TransportRecoveryAction.java (shardOperation)
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportDataStreamsStatsAction.java
 //     (shardOperation)
 //
@@ -35,6 +36,7 @@ use es_transport::broadcast_by_node::{
 };
 use es_transport::exception::{from_es_exception, WireException};
 use es_transport::indices_segments::{IndicesSegmentsRequest, ShardSegments, WireSegment, INDICES_SEGMENTS_ACTION_NAME};
+use es_transport::recovery_state::{RecoveryRequest, RECOVERY_ACTION_NAME};
 use es_transport::search::WireError;
 use es_transport::server::RequestHandler;
 use es_transport::version::TransportVersion;
@@ -54,6 +56,7 @@ pub(crate) fn handlers(node: &Arc<Node>) -> Vec<(&'static str, RequestHandler)> 
             leak(node_action(CLEAR_CACHE_ACTION_NAME)),
             handler(node.clone(), CLEAR_CACHE_ACTION_NAME, ClearIndicesCacheRequest::read, clear_cache),
         ),
+        (leak(node_action(RECOVERY_ACTION_NAME)), handler(node.clone(), RECOVERY_ACTION_NAME, RecoveryRequest::read, recovery)),
         (
             leak(node_action(DATA_STREAMS_STATS_ACTION_NAME)),
             handler(node.clone(), DATA_STREAMS_STATS_ACTION_NAME, BroadcastRequest::read, data_stream_stats),
@@ -154,6 +157,16 @@ fn stats(_: &Node, request: &IndicesStatsRequest, svc: &IndexService, copy: &Sha
     let wire = crate::nodes_stats::wire_shard_stats(copy.index.clone(), copy.shard, copy.routing.clone(), s);
     let mut out = StreamOut::new();
     es_transport::node_stats_answer::write_shard_stats_with_routing(&mut out, &wire, version).map_err(wire_error)?;
+    Ok(out.into_bytes())
+}
+
+/// TransportRecoveryAction.shardOperation: the copy's recovery state (no
+/// recovery here waits behind a recovery gate)
+fn recovery(node: &Node, _: &RecoveryRequest, svc: &IndexService, copy: &ShardCopy, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    let (id, state) = svc.recovery_states().into_iter().find(|(id, _)| *id as i32 == copy.shard).ok_or_else(|| not_started(copy))?;
+    let info = crate::recovery::wire_info(node, &copy.index.name, svc.uuid(), id, &state);
+    let mut out = StreamOut::new();
+    info.write(&mut out, version).map_err(wire_error)?;
     Ok(out.into_bytes())
 }
 

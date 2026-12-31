@@ -878,7 +878,10 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
             repository: request.repository.clone(),
             snapshot: id.name.clone(),
             version: version.clone(),
+            version_id: info.version_id,
+            snapshot_uuid: id.uuid.clone(),
             index: index.snapshot_name.clone(),
+            index_id: index.index_id.clone(),
         };
         targets.push((updated, source));
     }

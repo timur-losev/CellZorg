@@ -9,24 +9,35 @@
 //   action/admin/indices/recovery/RecoveryResponse.java (toXContentChunked),
 //   indices/recovery/RecoveryState.java (toXContent of the state and its parts),
 //   cluster/routing/RecoverySource.java (addAdditionalFields),
+//   index/shard/StoreRecovery.java (setFileDetailsComplete),
 //   rest/action/cat/RestCatRecoveryAction.java
 //
 // GET /_recovery, GET /{index}/_recovery and GET /_cat/recovery[/{index}]:
-// the RecoveryState of each shard copy this node holds (es_index's
-// recovery_state). No recovery here waits behind a recovery gate, so no
-// state carries `gate` and `blocked_for_millis`.
+// the RecoveryState of each shard copy, those this node holds (es_index's
+// recovery_state) and those of the nodes that joined it, which answer the
+// node requests of indices:monitor/recovery with theirs. No recovery here
+// waits behind a recovery gate; a copy elsewhere may, and then its state
+// carries `gate` and `blocked_for_millis`.
+
+use std::time::Duration;
 
 use es_index::blocks::BlockLevel;
 use es_index::errors::EsException;
-use es_index::recovery_state::{RecoverySourceType, RecoveryState, Stage};
+use es_index::recovery_state::{RecoverySourceType, RecoveryState, Stage, Timer, UNKNOWN_OPERATIONS, UNKNOWN_THROTTLE_NANOS};
 use es_index::stats::XContentBuilder;
+use es_transport::broadcast_by_node::BroadcastRequest;
+use es_transport::get::ShardId;
+use es_transport::recovery_state::{
+    IndexRecovery as WireIndex, RecoveryRequest as WireRequest, RecoveryState as WireState, ShardRecoveryInfo, Stage as WireStage,
+    Timer as WireTimer, TranslogRecovery as WireTranslog, RECOVERY_ACTION_NAME,
+};
+use es_transport::routing_table::RecoverySource;
 
 use crate::action::Node;
 use crate::aggs::format_date_millis;
 use crate::cat::{build_response, cat_request, java_fixed, Table, Value};
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
-use crate::local_node::LocalNode;
 use crate::resolver::{concrete_index_names, Project};
 use crate::rest::RestRequest;
 use core_codec_lucene::java_hash::JavaHashSet;
@@ -51,11 +62,12 @@ fn read_request(req: &RestRequest) -> Result<RecoveryRequest, EsException> {
     Ok(RecoveryRequest { indices, detailed, active_only, options })
 }
 
-/// TransportRecoveryAction: each index's copies with their states (the
-/// shards' order), in the order the response's HashMap of index names
-/// iterates; an index whose states active_only filtered all out is left
-/// out.
-type IndexRecoveries = (String, Vec<(u32, RecoveryState)>);
+/// TransportRecoveryAction: each index's copies with their states (in
+/// the order the nodes answered: this node's first), in the order the
+/// response's HashMap of index names iterates; an index whose states
+/// active_only filtered all out is left out. The failures of copies
+/// elsewhere do not show: RecoveryResponse renders no shards header.
+type IndexRecoveries = (String, Vec<ShardRecoveryInfo>);
 
 fn recoveries(node: &Node, r: &RecoveryRequest) -> Result<Vec<IndexRecoveries>, EsException> {
     let project = Project::from_node(node)?;
@@ -65,35 +77,128 @@ fn recoveries(node: &Node, r: &RecoveryRequest) -> Result<Vec<IndexRecoveries>, 
     // node that is its own master and has recovered its state)
     project.check_blocks(BlockLevel::MetadataRead, &names)?;
     let indices = node.indices_service()?;
-    let mut answered: Vec<IndexRecoveries> = Vec::new();
+    let mut infos: Vec<ShardRecoveryInfo> = Vec::new();
     for name in &names {
         let Some(svc) = indices.get(name) else {
             return Err(EsException::not_supported(format!(
                 "recoveries of index [{name}], served read-only from its directory, are not supported yet"
             )));
         };
-        let states = svc.recovery_states();
-        if states.is_empty() {
-            continue;
+        for (id, state) in svc.recovery_states() {
+            infos.push(wire_info(node, name, svc.uuid(), id, &state));
         }
-        let kept: Vec<(u32, RecoveryState)> =
-            states.into_iter().filter(|(_, s)| !r.active_only || s.stage != Stage::Done).collect();
-        answered.push((name.clone(), kept));
     }
+    let targets = crate::broadcast_by_node::remote_copies(node, &names)?;
+    if !targets.is_empty() {
+        let request = WireRequest {
+            broadcast: BroadcastRequest {
+                parent_task: None,
+                indices: r.indices.clone(),
+                indices_options: r.options.to_wire(),
+                timeout: None,
+            },
+            detailed: r.detailed,
+            active_only: r.active_only,
+        };
+        // TransportRequestOptions.timeout(request.timeout()): none
+        let answers = crate::broadcast_by_node::send(
+            RECOVERY_ACTION_NAME,
+            &targets,
+            &|out, version| request.write(out, version),
+            &|input, version| ShardRecoveryInfo::read(input, version),
+            Duration::MAX,
+        );
+        infos.extend(answers.results);
+    }
+    // the response factory: a list per index name, in a new HashMap
     let mut map = JavaHashSet::new();
-    for (name, _) in &answered {
-        map.insert(name);
+    let mut grouped: Vec<IndexRecoveries> = Vec::new();
+    for info in infos {
+        let name = info.state.shard_id.index.clone();
+        let i = match grouped.iter().position(|(n, _)| *n == name) {
+            Some(i) => i,
+            None => {
+                map.insert(&name);
+                grouped.push((name, Vec::new()));
+                grouped.len() - 1
+            }
+        };
+        if !r.active_only || info.state.stage != WireStage::Done {
+            grouped[i].1.push(info);
+        }
     }
-    let order: Vec<String> = map.iter().map(str::to_string).collect();
-    let mut out = Vec::with_capacity(order.len());
-    for name in order {
-        let i = answered.iter().position(|(n, _)| *n == name).expect("inserted");
-        let (name, states) = answered.swap_remove(i);
+    let mut out = Vec::with_capacity(grouped.len());
+    for name in map.iter() {
+        let i = grouped.iter().position(|(n, _)| n == name).expect("inserted");
+        let (name, states) = grouped.swap_remove(i);
         if !states.is_empty() {
             out.push((name, states));
         }
     }
     Ok(out)
+}
+
+fn wire_timer(t: &Timer) -> WireTimer {
+    WireTimer { start_time: t.start_time(), start_nano_time: t.start_nano_time(), stop_time: t.stop_time(), time: t.time() }
+}
+
+/// The RecoveryState of a copy this node holds, as the wire carries it:
+/// a store recovery (no source node), this node its target, its file
+/// details complete once its INDEX stage began, no throttling and no
+/// operations recovered locally
+pub(crate) fn wire_info(node: &Node, index: &str, uuid: &str, shard: u32, s: &RecoveryState) -> ShardRecoveryInfo {
+    let stage = match s.stage {
+        Stage::Init => WireStage::Init,
+        Stage::Index => WireStage::Index,
+        Stage::VerifyIndex => WireStage::VerifyIndex,
+        Stage::Translog => WireStage::Translog,
+        Stage::Finalize => WireStage::Finalize,
+        Stage::Done => WireStage::Done,
+    };
+    let recovery_source = match (s.source, &s.snapshot) {
+        (RecoverySourceType::EmptyStore, _) => RecoverySource::EmptyStore,
+        (RecoverySourceType::ExistingStore, _) => RecoverySource::ExistingStore { bootstrap_new_history_uuid: false },
+        (RecoverySourceType::LocalShards, _) => RecoverySource::LocalShards,
+        (RecoverySourceType::Snapshot, Some(src)) => RecoverySource::Snapshot {
+            restore_uuid: src.restore_uuid.clone(),
+            project: "default".to_string(),
+            repository: src.repository.clone(),
+            snapshot_name: src.snapshot.clone(),
+            snapshot_uuid: src.snapshot_uuid.clone(),
+            version: src.version_id,
+            index_name: src.index.clone(),
+            index_id: src.index_id.clone(),
+        },
+        (RecoverySourceType::Snapshot, None) => unreachable!("a snapshot recovery keeps its source"),
+    };
+    let state = WireState {
+        timer: wire_timer(&s.timer),
+        stage,
+        local_retries: s.local_retries,
+        shard_id: ShardId { index: index.to_string(), index_uuid: uuid.to_string(), shard: shard as i32 },
+        recovery_source,
+        priority: s.priority,
+        target_node: crate::local_node::wire_discovery_node(node),
+        source_node: None,
+        index: WireIndex {
+            timer: wire_timer(&s.index.timer),
+            files: s.index.file_details().to_vec(),
+            complete: s.stage != Stage::Init,
+            source_throttling_nanos: UNKNOWN_THROTTLE_NANOS,
+            target_throttle_nanos: UNKNOWN_THROTTLE_NANOS,
+        },
+        translog: WireTranslog {
+            timer: wire_timer(&s.translog.timer),
+            recovered: s.translog.recovered,
+            total: s.translog.total,
+            total_on_start: s.translog.total_on_start,
+            total_local: UNKNOWN_OPERATIONS,
+        },
+        verify_index: wire_timer(&s.verify_index.timer),
+        check_index_time: s.verify_index.check_index_time,
+        primary: s.primary,
+    };
+    ShardRecoveryInfo { state, gate: None, blocked_for_millis: -1 }
 }
 
 /// RestRecoveryAction.
@@ -103,12 +208,16 @@ pub fn recovery(node: &Node, req: &RestRequest) -> Result<Response, EsException>
     let answered = recoveries(node, &r)?;
     let mut b = XContentBuilder::new(req.human());
     b.start_object(None);
-    for (index, states) in &answered {
+    for (index, infos) in &answered {
         b.start_object(Some(index));
         b.start_array("shards");
-        for (id, state) in states {
+        for info in infos {
             b.start_object(None);
-            state_xcontent(&mut b, *id, state, &node.local, r.detailed);
+            state_xcontent(&mut b, &info.state, r.detailed);
+            if let Some(gate) = info.blocked_by_gate() {
+                b.field_str("gate", gate);
+                b.field_i64("blocked_for_millis", info.blocked_for_millis);
+            }
             b.end_object();
         }
         b.end_array();
@@ -123,57 +232,87 @@ fn percent(v: f32) -> String {
     format!("{}%", java_fixed(v as f64, 1))
 }
 
+/// RecoverySource.Type
+fn source_type(source: &RecoverySource) -> &'static str {
+    match source {
+        RecoverySource::EmptyStore => "EMPTY_STORE",
+        RecoverySource::ExistingStore { .. } => "EXISTING_STORE",
+        RecoverySource::Peer => "PEER",
+        RecoverySource::Snapshot { .. } => "SNAPSHOT",
+        RecoverySource::LocalShards => "LOCAL_SHARDS",
+        RecoverySource::ReshardSplit { .. } => "RESHARD_SPLIT",
+    }
+}
+
+/// RecoveryState.toXContentNode
+fn node_xcontent(b: &mut XContentBuilder, field: &str, n: &es_transport::discovery::DiscoveryNode) {
+    b.start_object(Some(field));
+    b.field_str("id", &n.id);
+    b.field_str("host", &n.host_name);
+    b.field_str("transport_address", &n.address.describe());
+    b.field_str("ip", &n.host_address);
+    b.field_str("name", &n.name);
+    b.end_object();
+}
+
 /// RecoveryState.toXContent
-fn state_xcontent(b: &mut XContentBuilder, id: u32, s: &RecoveryState, target: &LocalNode, detailed: bool) {
-    b.field_i64("id", id as i64);
-    b.field_str("type", s.source.name());
+fn state_xcontent(b: &mut XContentBuilder, s: &WireState, detailed: bool) {
+    b.field_i64("id", s.shard_id.shard as i64);
+    b.field_str("type", source_type(&s.recovery_source));
     b.field_str("stage", s.stage.name());
     b.field_i64("local_retries", s.local_retries as i64);
     b.field_bool("primary", s.primary);
     b.field_str("priority", s.priority);
-    timestamp_fields(b, "start_time_in_millis", "start_time", s.timer.start_time());
-    if s.timer.stop_time() > 0 {
-        timestamp_fields(b, "stop_time_in_millis", "stop_time", s.timer.stop_time());
+    timestamp_fields(b, "start_time_in_millis", "start_time", s.timer.start_time);
+    if s.timer.stop_time > 0 {
+        timestamp_fields(b, "stop_time_in_millis", "stop_time", s.timer.stop_time);
     }
-    b.human_readable_time_millis("total_time_in_millis", "total_time", s.timer.time());
-    // a store recovery has no source node: its recovery source's fields
-    b.start_object(Some("source"));
-    if s.source == RecoverySourceType::ExistingStore {
-        b.field_bool("bootstrap_new_history_uuid", false);
+    b.human_readable_time_millis("total_time_in_millis", "total_time", s.timer.elapsed());
+    match (&s.recovery_source, &s.source_node) {
+        (RecoverySource::Peer, Some(source)) => node_xcontent(b, "source", source),
+        (source, _) => {
+            // addAdditionalFields
+            b.start_object(Some("source"));
+            match source {
+                RecoverySource::ExistingStore { bootstrap_new_history_uuid } => {
+                    b.field_bool("bootstrap_new_history_uuid", *bootstrap_new_history_uuid);
+                }
+                RecoverySource::Snapshot { restore_uuid, repository, snapshot_name, version, index_name, .. } => {
+                    b.field_str("repository", repository);
+                    b.field_str("snapshot", snapshot_name);
+                    b.field_str("version", &crate::index_versions::to_release_version(*version));
+                    b.field_str("index", index_name);
+                    b.field_str("restoreUUID", restore_uuid);
+                }
+                // ShardId.toXContent: its toString
+                RecoverySource::ReshardSplit { source_index, source_shard } => {
+                    b.field_str("sourceShardId", &format!("[{}][{source_shard}]", source_index.name));
+                }
+                _ => {}
+            }
+            b.end_object();
+        }
     }
-    if let Some(src) = &s.snapshot {
-        b.field_str("repository", &src.repository);
-        b.field_str("snapshot", &src.snapshot);
-        b.field_str("version", &src.version);
-        b.field_str("index", &src.index);
-        b.field_str("restoreUUID", &src.restore_uuid);
-    }
-    b.end_object();
-    b.start_object(Some("target"));
-    b.field_str("id", &target.id);
-    b.field_str("host", &target.host_name);
-    b.field_str("transport_address", &target.transport_address);
-    b.field_str("ip", &target.host_address);
-    b.field_str("name", &target.name);
-    b.end_object();
+    node_xcontent(b, "target", &s.target_node);
 
     let index = &s.index;
+    let figures = index.figures();
     b.start_object(Some("index"));
     b.start_object(Some("size"));
-    b.human_readable_bytes("total_in_bytes", "total", index.total_bytes());
-    b.human_readable_bytes("reused_in_bytes", "reused", index.reused_bytes());
-    b.human_readable_bytes("recovered_in_bytes", "recovered", index.recovered_bytes());
-    b.human_readable_bytes("recovered_from_snapshot_in_bytes", "recovered_from_snapshot", index.recovered_from_snapshot_bytes());
-    b.field_str("percent", &percent(index.recovered_bytes_percent()));
+    b.human_readable_bytes("total_in_bytes", "total", figures.total_bytes());
+    b.human_readable_bytes("reused_in_bytes", "reused", figures.reused_bytes());
+    b.human_readable_bytes("recovered_in_bytes", "recovered", figures.recovered_bytes());
+    b.human_readable_bytes("recovered_from_snapshot_in_bytes", "recovered_from_snapshot", figures.recovered_from_snapshot_bytes());
+    b.field_str("percent", &percent(figures.recovered_bytes_percent()));
     b.end_object();
     b.start_object(Some("files"));
-    b.field_i64("total", index.total_file_count() as i64);
-    b.field_i64("reused", index.reused_file_count() as i64);
-    b.field_i64("recovered", index.recovered_file_count() as i64);
-    b.field_str("percent", &percent(index.recovered_files_percent()));
+    b.field_i64("total", figures.total_file_count() as i64);
+    b.field_i64("reused", figures.reused_file_count() as i64);
+    b.field_i64("recovered", figures.recovered_file_count() as i64);
+    b.field_str("percent", &percent(figures.recovered_files_percent()));
     if detailed {
         b.start_array("details");
-        for f in index.file_details() {
+        for f in &index.files {
             b.start_object(None);
             b.field_str("name", &f.name);
             b.human_readable_bytes("length_in_bytes", "length", f.length);
@@ -185,9 +324,9 @@ fn state_xcontent(b: &mut XContentBuilder, id: u32, s: &RecoveryState, target: &
         b.end_array();
     }
     b.end_object();
-    b.human_readable_time_millis("total_time_in_millis", "total_time", index.timer.time());
-    b.human_readable_time_nanos("source_throttle_time_in_millis", "source_throttle_time", index.source_throttling_nanos());
-    b.human_readable_time_nanos("target_throttle_time_in_millis", "target_throttle_time", index.target_throttling_nanos());
+    b.human_readable_time_millis("total_time_in_millis", "total_time", index.timer.elapsed());
+    b.human_readable_time_nanos("source_throttle_time_in_millis", "source_throttle_time", index.source_throttling_nanos);
+    b.human_readable_time_nanos("target_throttle_time_in_millis", "target_throttle_time", index.target_throttle_nanos);
     b.end_object();
 
     let translog = &s.translog;
@@ -196,12 +335,12 @@ fn state_xcontent(b: &mut XContentBuilder, id: u32, s: &RecoveryState, target: &
     b.field_i64("total", translog.total as i64);
     b.field_str("percent", &percent(translog.recovered_percent()));
     b.field_i64("total_on_start", translog.total_on_start as i64);
-    b.human_readable_time_millis("total_time_in_millis", "total_time", translog.timer.time());
+    b.human_readable_time_millis("total_time_in_millis", "total_time", translog.timer.elapsed());
     b.end_object();
 
     b.start_object(Some("verify_index"));
-    b.human_readable_time_millis("check_index_time_in_millis", "check_index_time", s.verify_index.check_index_time);
-    b.human_readable_time_millis("total_time_in_millis", "total_time", s.verify_index.timer.time());
+    b.human_readable_time_millis("check_index_time_in_millis", "check_index_time", s.check_index_time);
+    b.human_readable_time_millis("total_time_in_millis", "total_time", s.verify_index.elapsed());
     b.end_object();
 }
 
@@ -259,53 +398,67 @@ pub fn cat_recovery(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         let r = read_request(req)?;
         req.finish_prepare()?;
         let answered = recoveries(node, &r)?;
-        let local = &node.local;
         let mut t = cat_table(req);
-        for (index, states) in &answered {
+        for (index, infos) in &answered {
             // sorted ascending by shard id
-            let mut rows: Vec<&(u32, RecoveryState)> = states.iter().collect();
-            rows.sort_by_key(|(id, _)| *id);
-            for &(id, ref state) in rows {
-                let index_recovery = &state.index;
+            let mut rows: Vec<&ShardRecoveryInfo> = infos.iter().collect();
+            rows.sort_by_key(|i| i.state.shard_id.shard);
+            for info in rows {
+                let state = &info.state;
+                let figures = state.index.figures();
                 t.start_row();
                 t.add_cell(index.as_str());
-                t.add_cell(id as i32);
-                t.add_cell(format_date_millis(state.timer.start_time()));
-                t.add_cell(state.timer.start_time());
-                t.add_cell(format_date_millis(state.timer.stop_time()));
-                t.add_cell(state.timer.stop_time());
-                t.add_cell(Value::millis(state.timer.time()));
-                t.add_cell(state.source.name().to_lowercase());
+                t.add_cell(state.shard_id.shard);
+                t.add_cell(format_date_millis(state.timer.start_time));
+                t.add_cell(state.timer.start_time);
+                t.add_cell(format_date_millis(state.timer.stop_time));
+                t.add_cell(state.timer.stop_time);
+                t.add_cell(Value::millis(state.timer.elapsed()));
+                t.add_cell(source_type(&state.recovery_source).to_lowercase());
                 t.add_cell(state.stage.name().to_lowercase());
                 t.add_cell(state.local_retries);
                 t.add_cell(state.priority.to_lowercase());
-                // gate, blocked_for_millis: not blocked
-                t.add_cell("n/a");
-                t.add_cell("n/a");
-                // source host and node: a store recovery has no source node
-                t.add_cell("n/a");
-                t.add_cell("n/a");
-                t.add_cell(local.host_name.as_str());
-                t.add_cell(local.name.as_str());
-                // repository, snapshot: a snapshot recovery's source
-                match &state.snapshot {
-                    Some(src) => {
-                        t.add_cell(src.repository.as_str());
-                        t.add_cell(src.snapshot.as_str());
+                match info.blocked_by_gate() {
+                    Some(gate) => {
+                        t.add_cell(gate);
+                        t.add_cell(info.blocked_for_millis);
                     }
                     None => {
                         t.add_cell("n/a");
                         t.add_cell("n/a");
                     }
                 }
-                t.add_cell(index_recovery.total_recover_files());
-                t.add_cell(index_recovery.recovered_file_count());
-                t.add_cell(Value::percent_one_decimal(index_recovery.recovered_files_percent() as f64));
-                t.add_cell(index_recovery.total_file_count());
-                t.add_cell(Value::Bytes(index_recovery.total_recover_bytes()));
-                t.add_cell(Value::Bytes(index_recovery.recovered_bytes()));
-                t.add_cell(Value::percent_one_decimal(index_recovery.recovered_bytes_percent() as f64));
-                t.add_cell(Value::Bytes(index_recovery.total_bytes()));
+                match &state.source_node {
+                    Some(n) => {
+                        t.add_cell(n.host_name.as_str());
+                        t.add_cell(n.name.as_str());
+                    }
+                    None => {
+                        t.add_cell("n/a");
+                        t.add_cell("n/a");
+                    }
+                }
+                t.add_cell(state.target_node.host_name.as_str());
+                t.add_cell(state.target_node.name.as_str());
+                // repository, snapshot: a snapshot recovery's source
+                match &state.recovery_source {
+                    RecoverySource::Snapshot { repository, snapshot_name, .. } => {
+                        t.add_cell(repository.as_str());
+                        t.add_cell(snapshot_name.as_str());
+                    }
+                    _ => {
+                        t.add_cell("n/a");
+                        t.add_cell("n/a");
+                    }
+                }
+                t.add_cell(figures.total_recover_files());
+                t.add_cell(figures.recovered_file_count());
+                t.add_cell(Value::percent_one_decimal(figures.recovered_files_percent() as f64));
+                t.add_cell(figures.total_file_count());
+                t.add_cell(Value::Bytes(figures.total_recover_bytes()));
+                t.add_cell(Value::Bytes(figures.recovered_bytes()));
+                t.add_cell(Value::percent_one_decimal(figures.recovered_bytes_percent() as f64));
+                t.add_cell(Value::Bytes(figures.total_bytes()));
                 t.add_cell(state.translog.total);
                 t.add_cell(state.translog.recovered);
                 t.add_cell(Value::percent_one_decimal(state.translog.recovered_percent() as f64));

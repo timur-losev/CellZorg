@@ -59,8 +59,14 @@ pub struct SnapshotSource {
     pub snapshot: String,
     /// the snapshot's version, as a release version
     pub version: String,
+    /// the same version, its IndexVersion id (the wire form)
+    pub version_id: i32,
+    /// the snapshot's uuid
+    pub snapshot_uuid: String,
     /// the index's name in the snapshot
     pub index: String,
+    /// the index's id in the repository (IndexId.getId)
+    pub index_id: String,
 }
 
 /// RecoveryState.Stage
@@ -93,6 +99,9 @@ impl Stage {
 pub struct Timer {
     start_time: i64,
     start_instant: Option<Instant>,
+    /// the start on the process's monotonic clock (System.nanoTime), never
+    /// 0 once started
+    start_nano_time: i64,
     /// the elapsed millis once stopped
     time: Option<i64>,
     stop_time: i64,
@@ -100,8 +109,12 @@ pub struct Timer {
 
 impl Timer {
     fn start(&mut self) {
+        static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let origin = *ORIGIN.get_or_init(Instant::now);
         self.start_time = now_millis();
-        self.start_instant = Some(Instant::now());
+        let now = Instant::now();
+        self.start_instant = Some(now);
+        self.start_nano_time = now.duration_since(origin).as_nanos().min(i64::MAX as u128 - 1) as i64 + 1;
     }
 
     fn stop(&mut self) {
@@ -116,6 +129,11 @@ impl Timer {
     /// start time in millis since the epoch; 0 when not started
     pub fn start_time(&self) -> i64 {
         self.start_time
+    }
+
+    /// start on the monotonic clock in nanos; 0 when not started
+    pub fn start_nano_time(&self) -> i64 {
+        self.start_nano_time
     }
 
     /// stop time in millis since the epoch; 0 while running
@@ -158,37 +176,46 @@ pub struct IndexRecovery {
     files: Vec<FileDetail>,
 }
 
-/// Index.UNKNOWN: no throttling was recorded
-pub const UNKNOWN_THROTTLE_NANOS: i64 = -1;
-
 impl IndexRecovery {
     /// fileDetails.values(), in the map's iteration order
     pub fn file_details(&self) -> &[FileDetail] {
         &self.files
     }
 
+    /// the figures of its files
+    pub fn figures(&self) -> FileFigures<'_> {
+        FileFigures(&self.files)
+    }
+}
+
+/// The figures RecoveryState.Index computes over its files (in the map's
+/// iteration order)
+#[derive(Debug, Clone, Copy)]
+pub struct FileFigures<'a>(pub &'a [FileDetail]);
+
+impl FileFigures<'_> {
     pub fn total_file_count(&self) -> i32 {
-        self.files.len() as i32
+        self.0.len() as i32
     }
 
     pub fn reused_file_count(&self) -> i32 {
-        self.files.iter().filter(|f| f.reused).count() as i32
+        self.0.iter().filter(|f| f.reused).count() as i32
     }
 
     pub fn recovered_file_count(&self) -> i32 {
-        self.files.iter().filter(|f| f.fully_recovered()).count() as i32
+        self.0.iter().filter(|f| f.fully_recovered()).count() as i32
     }
 
     /// totalRecoverFiles: the files not reused
     pub fn total_recover_files(&self) -> i32 {
-        self.files.iter().filter(|f| !f.reused).count() as i32
+        self.0.iter().filter(|f| !f.reused).count() as i32
     }
 
     /// recoveredFilesPercent
     pub fn recovered_files_percent(&self) -> f32 {
         let total = self.total_recover_files();
-        let recovered = self.files.iter().filter(|f| !f.reused && f.fully_recovered()).count() as i32;
-        if total == 0 && self.files.is_empty() {
+        let recovered = self.0.iter().filter(|f| !f.reused && f.fully_recovered()).count() as i32;
+        if total == 0 && self.0.is_empty() {
             // still in the init phase
             return 0.0;
         }
@@ -200,31 +227,31 @@ impl IndexRecovery {
     }
 
     pub fn total_bytes(&self) -> i64 {
-        self.files.iter().map(|f| f.length).sum()
+        self.0.iter().map(|f| f.length).sum()
     }
 
     pub fn reused_bytes(&self) -> i64 {
-        self.files.iter().filter(|f| f.reused).map(|f| f.length).sum()
+        self.0.iter().filter(|f| f.reused).map(|f| f.length).sum()
     }
 
     pub fn recovered_bytes(&self) -> i64 {
-        self.files.iter().map(|f| f.recovered).sum()
+        self.0.iter().map(|f| f.recovered).sum()
     }
 
     pub fn recovered_from_snapshot_bytes(&self) -> i64 {
-        self.files.iter().map(|f| f.recovered_from_snapshot).sum()
+        self.0.iter().map(|f| f.recovered_from_snapshot).sum()
     }
 
     /// totalRecoverBytes: the length of the files not reused
     pub fn total_recover_bytes(&self) -> i64 {
-        self.files.iter().filter(|f| !f.reused).map(|f| f.length).sum()
+        self.0.iter().filter(|f| !f.reused).map(|f| f.length).sum()
     }
 
     /// recoveredBytesPercent
     pub fn recovered_bytes_percent(&self) -> f32 {
         let total = self.total_recover_bytes();
-        let recovered: i64 = self.files.iter().filter(|f| !f.reused).map(|f| f.recovered).sum();
-        if total == 0 && self.files.is_empty() {
+        let recovered: i64 = self.0.iter().filter(|f| !f.reused).map(|f| f.recovered).sum();
+        if total == 0 && self.0.is_empty() {
             return 0.0;
         }
         if total == recovered {
@@ -233,17 +260,11 @@ impl IndexRecovery {
             100.0f32 * recovered as f32 / total as f32
         }
     }
-
-    /// sourceThrottling / targetThrottling in nanos: a store recovery
-    /// throttles neither
-    pub fn source_throttling_nanos(&self) -> i64 {
-        UNKNOWN_THROTTLE_NANOS
-    }
-
-    pub fn target_throttling_nanos(&self) -> i64 {
-        UNKNOWN_THROTTLE_NANOS
-    }
 }
+
+/// Index.UNKNOWN: no throttling was recorded (a store recovery throttles
+/// neither side)
+pub const UNKNOWN_THROTTLE_NANOS: i64 = -1;
 
 /// Translog.UNKNOWN
 pub const UNKNOWN_OPERATIONS: i32 = -1;
@@ -266,14 +287,19 @@ impl Default for TranslogRecovery {
 impl TranslogRecovery {
     /// recoveredPercent
     pub fn recovered_percent(&self) -> f32 {
-        if self.total == UNKNOWN_OPERATIONS {
-            return -1.0;
-        }
-        if self.total == 0 {
-            return 100.0;
-        }
-        self.recovered as f32 * 100.0f32 / self.total as f32
+        translog_recovered_percent(self.recovered, self.total)
     }
+}
+
+/// Translog.recoveredPercent of the operations recovered out of the total
+pub fn translog_recovered_percent(recovered: i32, total: i32) -> f32 {
+    if total == UNKNOWN_OPERATIONS {
+        return -1.0;
+    }
+    if total == 0 {
+        return 100.0;
+    }
+    recovered as f32 * 100.0f32 / total as f32
 }
 
 /// RecoveryState.VerifyIndex
@@ -472,8 +498,8 @@ mod tests {
         assert!(rs.timer.stop_time() >= rs.timer.start_time());
         assert_eq!(rs.translog.recovered_percent(), 100.0);
         // no files: the init-phase figures
-        assert_eq!(rs.index.recovered_files_percent(), 0.0);
-        assert_eq!(rs.index.recovered_bytes_percent(), 0.0);
+        assert_eq!(rs.index.figures().recovered_files_percent(), 0.0);
+        assert_eq!(rs.index.figures().recovered_bytes_percent(), 0.0);
     }
 
     #[test]
@@ -482,10 +508,11 @@ mod tests {
         for (name, length) in [("segments_3", 339), ("_0.si", 357)] {
             index.files.push(FileDetail { name: name.into(), length, reused: true, recovered: 0, recovered_from_snapshot: 0 });
         }
-        assert_eq!(index.recovered_files_percent(), 100.0);
-        assert_eq!(index.recovered_bytes_percent(), 100.0);
-        assert_eq!((index.total_bytes(), index.reused_bytes(), index.recovered_bytes()), (696, 696, 0));
-        assert_eq!((index.total_file_count(), index.reused_file_count(), index.recovered_file_count()), (2, 2, 0));
+        let f = index.figures();
+        assert_eq!(f.recovered_files_percent(), 100.0);
+        assert_eq!(f.recovered_bytes_percent(), 100.0);
+        assert_eq!((f.total_bytes(), f.reused_bytes(), f.recovered_bytes()), (696, 696, 0));
+        assert_eq!((f.total_file_count(), f.reused_file_count(), f.recovered_file_count()), (2, 2, 0));
     }
 
     #[test]

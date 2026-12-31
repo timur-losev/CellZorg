@@ -1135,7 +1135,7 @@ mod tests {
         // an empty-store recovery: no files, an empty translog replayed
         let created = s.recovery_state();
         assert_eq!((created.source, created.stage, created.priority), (RecoverySourceType::EmptyStore, Stage::Done, "UNASSIGNED_NEW_PRIMARY"));
-        assert_eq!(created.index.total_file_count(), 0);
+        assert_eq!(created.index.figures().total_file_count(), 0);
         assert_eq!((created.translog.total, created.translog.recovered, created.translog.total_on_start), (0, 0, 0));
         assert!(created.timer.stop_time() >= created.timer.start_time());
         // the sole primary's lease exists in memory only until the first sync
@@ -1174,7 +1174,7 @@ mod tests {
         assert_eq!((reopened.source, reopened.stage, reopened.priority), (RecoverySourceType::ExistingStore, Stage::Done, "UNASSIGNED_UNEXPECTED"));
         let names: Vec<&str> = reopened.index.file_details().iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["segments_2"]);
-        assert_eq!(reopened.index.reused_file_count(), 1);
+        assert_eq!(reopened.index.figures().reused_file_count(), 1);
         assert_eq!((reopened.translog.total, reopened.translog.recovered, reopened.translog.total_on_start), (1, 1, 1));
         drop(s);
         std::fs::remove_dir_all(&path).unwrap();
