@@ -1506,6 +1506,8 @@ impl PhraseSuggestion {
                             score: o.score,
                             collate_match: None,
                             freq: 0,
+                            doc: 0,
+                            contexts: Vec::new(),
                         })
                         .collect(),
                     cutoff: e.cutoff,

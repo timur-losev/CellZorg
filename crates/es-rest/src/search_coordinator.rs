@@ -12,7 +12,8 @@
 //   QueryPhaseResultConsumer.java (reduce: the batched results' statistics
 //     and merged top documents with each shard's own)
 //   SearchPhaseController.java (reducedQueryPhase, sortDocs, mergeTopDocs,
-//     fillDocIdsToLoad, getHits, TopDocsStats.add and getTotalHits)
+//     fillDocIdsToLoad, getHits, mergeSuggest, TopDocsStats.add and
+//     getTotalHits)
 //   FetchSearchPhase.java (innerRun: the query and fetch of a one-shard
 //     search, the fetch of each shard's documents, the release of the
 //     contexts of the shards without any)
@@ -52,12 +53,14 @@
 // SearchHit.toInnerXContent does; with rescorers, which the shards run;
 // with a collapse, its groups' top documents merged as TopFieldGroups.
 // merge merges them and its inner hits searched per hit
-// (ExpandSearchPhase, the caller's group searches); with term and phrase
-// suggestions, reduced as this node reduces its own; with index boosts,
+// (ExpandSearchPhase, the caller's group searches); with term, phrase and
+// completion suggestions, reduced as this node reduces its own (the
+// completion options' documents fetched after the page's, each option
+// given its hit as SearchPhaseController.mergeSuggest does); with index boosts,
 // each shard request carrying its index's; with script and geo distance
 // sorts, their merged fields as Lucene.rewriteMergeSortField gives them
 // (a single point's distance missing as +Infinity); a source asking for more
-// (composite sources' scripts, completion suggesters) or an
+// (composite sources' scripts) or an
 // alias filter is refused as not supported.
 
 use std::sync::Arc;
@@ -703,6 +706,31 @@ pub(crate) fn search(
         let docs = merge_top_docs(lists.into_iter().map(|(_, d, _)| d).collect(), from, size);
         (docs.into_iter().map(|d| Picked { shard_index: d.shard_index, doc: d.doc, score: d.score, values: None }).collect(), None)
     };
+    // reducedQueryPhase: the shards' suggestions grouped by name and
+    // reduced (none when no shard sent any); sortDocs: the reduced
+    // completion options' documents follow the page's
+    let mut shard_suggestions: Vec<Vec<crate::suggest::ShardSuggestion>> = vec![Vec::new(); num_shards];
+    for (i, o) in outcomes.iter().enumerate() {
+        if let QueryOutcome::Result(Some(r), _) = o {
+            if let Some(s) = &r.suggest {
+                shard_suggestions[i] = crate::suggest::from_wire(s.clone());
+            }
+        }
+    }
+    let mut reduced_suggest = if shard_suggestions.iter().any(|s| !s.is_empty()) {
+        Some(crate::suggest::reduce(shard_suggestions)?)
+    } else {
+        None
+    };
+    let suggest_docs: Vec<(usize, i32)> = reduced_suggest
+        .iter()
+        .flatten()
+        .filter_map(|s| match s {
+            crate::suggest::Reduced::Completion(c) => Some(c.options.iter().map(|o| (o.shard, o.doc))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     // FetchSearchPhase: a one-shard search fetched with its query; else the
     // documents of each shard fetched, the other contexts released
     let mut fetched: Vec<Option<(FetchResult, usize)>> = (0..num_shards).map(|_| None).collect();
@@ -715,6 +743,9 @@ pub(crate) fn search(
         let mut to_load: Vec<Vec<i32>> = vec![Vec::new(); num_shards];
         for d in &score_docs {
             to_load[d.shard_index as usize].push(d.doc);
+        }
+        for &(shard, doc) in &suggest_docs {
+            to_load[shard].push(doc);
         }
         let fetches: Vec<(usize, Result<FetchResult, EsException>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = to_load
@@ -816,21 +847,40 @@ pub(crate) fn search(
     } else {
         None
     };
-    // reducedQueryPhase: the shards' suggestions grouped by name and
-    // reduced (none when no shard sent any)
-    let mut shard_suggestions = Vec::new();
-    for o in &outcomes {
-        if let QueryOutcome::Result(Some(r), _) = o {
-            if let Some(s) = &r.suggest {
-                shard_suggestions.push(crate::suggest::from_wire(s.clone()));
-            }
+    // mergeSuggest: each completion option given the next hit its shard
+    // fetched (its score the option's, its shard set), an option without
+    // one dropped
+    let mut option_hits: Vec<String> = Vec::new();
+    for s in reduced_suggest.iter_mut().flatten() {
+        let crate::suggest::Reduced::Completion(c) = s else { continue };
+        let mut kept = Vec::with_capacity(c.options.len());
+        for o in std::mem::take(&mut c.options) {
+            let Some((f, counter)) = fetched[o.shard].as_mut() else { continue };
+            let Some(hit) = f.hits.get(*counter) else { continue };
+            *counter += 1;
+            let mut hit = hit.clone();
+            hit.score = o.score;
+            let (s, copy) = &plan.shards[o.shard];
+            hit.shard = Some(ShardTarget {
+                node_id: Some(copy.node_id(node)),
+                index: s.index.clone(),
+                index_uuid: s.uuid.clone(),
+                shard: s.shard as i32,
+                cluster_alias: None,
+            });
+            let mut one = String::new();
+            crate::ccs::hit_json_sorted(&hit, params, seq_no_asked, None, &mut one)?;
+            option_hits.push(one);
+            kept.push(o);
         }
+        c.options = kept;
     }
-    let suggest_json = if shard_suggestions.iter().any(|s| !s.is_empty()) {
-        let typed_keys = crate::rest::value_as_bool(params.typed_keys.as_deref(), false)?;
-        Some(crate::suggest::render(&crate::suggest::reduce(shard_suggestions)?, &[], typed_keys))
-    } else {
-        None
+    let suggest_json = match &reduced_suggest {
+        Some(reduced) => {
+            let typed_keys = crate::rest::value_as_bool(params.typed_keys.as_deref(), false)?;
+            Some(crate::suggest::render(reduced, &option_hits, typed_keys))
+        }
+        None => None,
     };
     let took = started.elapsed().as_millis() as i64;
     let failed = failures.len();

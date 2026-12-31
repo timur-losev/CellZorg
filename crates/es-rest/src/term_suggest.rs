@@ -386,6 +386,8 @@ impl TermSuggestion {
                             score: o.score,
                             collate_match: None,
                             freq: o.freq,
+                            doc: 0,
+                            contexts: Vec::new(),
                         })
                         .collect(),
                     cutoff: 0.0,

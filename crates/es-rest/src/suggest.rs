@@ -93,6 +93,26 @@ pub(crate) struct CompletionSpec {
     skip_duplicates: bool,
 }
 
+impl CompletionSpec {
+    /// CompletionSuggestionBuilder.doWriteTo's options: the contexts as
+    /// the compact JSON they were copied into
+    fn wire_options(&self) -> es_transport::search::CompletionSuggestionOptions {
+        es_transport::search::CompletionSuggestionOptions {
+            fuzzy: self.fuzzy.as_ref().map(|f| es_transport::search::CompletionFuzzyOptions {
+                transpositions: f.transpositions,
+                unicode_aware: f.unicode_aware,
+                edit_distance: f.edit_distance,
+                min_length: f.min_length,
+                prefix_length: f.prefix_length,
+                max_determinized_states: f.max_determinized_states,
+            }),
+            regex: self.regex.as_ref().map(|r| (r.flags, r.max_determinized_states)),
+            contexts: self.contexts.as_ref().map(|c| serde_json::to_vec(&crate::admin::to_value(c)).expect("JSON")),
+            skip_duplicates: self.skip_duplicates,
+        }
+    }
+}
+
 /// SuggestionBuilder: the suggester and the texts given beside it.
 #[derive(Clone, Debug)]
 pub(crate) struct Suggestion {
@@ -123,8 +143,7 @@ impl Suggester {
 
 impl SuggestSection {
     /// SuggestBuilder as the transport writes it: the global text and the
-    /// suggestions in the order of its HashMap; the completion suggester
-    /// has no wire form here yet
+    /// suggestions in the order of its HashMap
     pub(crate) fn wire(&self) -> Result<es_transport::search::Suggest, String> {
         use es_transport::search::SuggesterOptions;
         let mut suggestions = Vec::with_capacity(self.suggestions.len());
@@ -132,7 +151,7 @@ impl SuggestSection {
             let options = match &s.suggester {
                 Suggester::Term(t) => SuggesterOptions::Term(t.wire_options()),
                 Suggester::Phrase(p) => SuggesterOptions::Phrase(p.wire_options()),
-                Suggester::Completion(_) => return Err("the [completion] suggester".into()),
+                Suggester::Completion(c) => SuggesterOptions::Completion(c.wire_options()),
             };
             let (field, analyzer, size, shard_size) = s.suggester.common();
             suggestions.push((
@@ -930,27 +949,75 @@ impl ShardSuggestion {
     }
 }
 
-/// A shard's term and phrase suggestions as another node sent them
+/// A shard's suggestions as another node sent them
 pub(crate) fn from_wire(list: Vec<es_transport::search::SuggestionResult>) -> Vec<ShardSuggestion> {
     use es_transport::search::SuggestionKind;
     list.into_iter()
         .map(|s| match s.kind {
             SuggestionKind::Term { sort } => ShardSuggestion::Term(crate::term_suggest::TermSuggestion::from_wire(s, sort)),
             SuggestionKind::Phrase => ShardSuggestion::Phrase(crate::phrase_suggest::PhraseSuggestion::from_wire(s)),
+            SuggestionKind::Completion { skip_duplicates } => ShardSuggestion::Completion(CompletionShard::from_wire(s, skip_duplicates)),
         })
         .collect()
 }
 
+impl CompletionShard {
+    /// A shard's CompletionSuggestion as another node sent it: its one
+    /// entry's text and options
+    fn from_wire(s: es_transport::search::SuggestionResult, skip_duplicates: bool) -> CompletionShard {
+        let entry = s.entries.into_iter().next();
+        CompletionShard {
+            name: s.name,
+            text: entry.as_ref().map(|e| e.text.clone()).unwrap_or_default(),
+            size: s.size.max(0) as usize,
+            skip_duplicates,
+            options: entry
+                .map(|e| e.options)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|o| ShardOption { doc: o.doc, text: o.text, score: o.score, contexts: o.contexts })
+                .collect(),
+        }
+    }
+
+    /// The suggestion in its wire form: one entry, the whole text
+    fn wire(&self) -> es_transport::search::SuggestionResult {
+        es_transport::search::SuggestionResult {
+            name: self.name.clone(),
+            size: self.size as i32,
+            entries: vec![es_transport::search::SuggestionEntry {
+                text: self.text.clone(),
+                offset: 0,
+                length: self.text.encode_utf16().count() as i32,
+                options: self
+                    .options
+                    .iter()
+                    .map(|o| es_transport::search::SuggestionOption {
+                        text: o.text.clone(),
+                        highlighted: None,
+                        score: o.score,
+                        collate_match: None,
+                        freq: 0,
+                        doc: o.doc,
+                        contexts: o.contexts.clone(),
+                    })
+                    .collect(),
+                cutoff: 0.0,
+            }],
+            kind: es_transport::search::SuggestionKind::Completion { skip_duplicates: self.skip_duplicates },
+        }
+    }
+}
+
 /// A shard's suggestions in their wire form: ordered by name (as Suggest
-/// sorts them), each a term or phrase suggestion; a completion
-/// suggestion has no wire form here yet
-pub(crate) fn wire_suggestions(mut list: Vec<ShardSuggestion>) -> Result<Vec<es_transport::search::SuggestionResult>, String> {
+/// sorts them)
+pub(crate) fn wire_suggestions(mut list: Vec<ShardSuggestion>) -> Vec<es_transport::search::SuggestionResult> {
     list.sort_by(|a, b| a.name().encode_utf16().cmp(b.name().encode_utf16()));
     list.iter()
         .map(|s| match s {
-            ShardSuggestion::Term(t) => Ok(t.wire()),
-            ShardSuggestion::Phrase(p) => Ok(p.wire()),
-            ShardSuggestion::Completion(_) => Err("the [completion] suggester".to_string()),
+            ShardSuggestion::Term(t) => t.wire(),
+            ShardSuggestion::Phrase(p) => p.wire(),
+            ShardSuggestion::Completion(c) => c.wire(),
         })
         .collect()
 }
@@ -1408,9 +1475,13 @@ mod tests {
         let o = term_of(&w.suggestions[0].1.options);
         assert_eq!((o.suggest_mode, o.accuracy, o.sort, o.string_distance), (0, 0.5, 0, 0));
         assert_eq!((o.max_edits, o.max_inspections, o.max_term_freq, o.prefix_length, o.min_word_length, o.min_doc_freq), (2, 5, 0.01, 1, 4, 0.0));
-        // the completion suggester has no wire form yet
-        let n = node(r#"{"c":{"prefix":"x","completion":{"field":"f"}}}"#);
-        assert_eq!(parse(&n).unwrap().wire().unwrap_err(), "the [completion] suggester");
+        // a completion suggester's options as given; its contexts as
+        // their compact JSON
+        let n = node(r#"{"c":{"prefix":"x","completion":{"field":"f","skip_duplicates":true,"fuzzy":{"fuzziness":2},"contexts":{"cat": ["a"]}}}}"#);
+        let w = parse(&n).unwrap().wire().unwrap();
+        let SuggesterOptions::Completion(c) = &w.suggestions[0].1.options else { panic!("a completion suggester") };
+        assert_eq!((c.skip_duplicates, c.regex, c.contexts.as_deref()), (true, None, Some(&br#"{"cat":["a"]}"#[..])));
+        assert_eq!(c.fuzzy.map(|f| (f.edit_distance, f.transpositions, f.min_length, f.prefix_length)), Some((2, true, 3, 1)));
         // a shard's result read back is what it wrote
         let option = |text: &str, highlighted: Option<&str>, score, freq| SuggestionOption {
             text: text.into(),
@@ -1418,6 +1489,8 @@ mod tests {
             score,
             collate_match: None,
             freq,
+            doc: 0,
+            contexts: Vec::new(),
         };
         let shard = SuggestionResult {
             name: "t".into(),
@@ -1442,6 +1515,21 @@ mod tests {
         assert_eq!(t.wire(), shard);
         let ShardSuggestion::Phrase(p) = &back[1] else { panic!("a phrase suggestion") };
         assert_eq!(p.wire(), phrase);
+        let completion = SuggestionResult {
+            name: "c".into(),
+            size: 5,
+            entries: vec![SuggestionEntry {
+                text: "ne".into(),
+                offset: 0,
+                length: 2,
+                options: vec![SuggestionOption { doc: 3, contexts: vec![("cat".into(), vec!["x".into()])], ..option("nemo", None, 4.0, 0) }],
+                cutoff: 0.0,
+            }],
+            kind: SuggestionKind::Completion { skip_duplicates: false },
+        };
+        let back = from_wire(vec![completion.clone()]);
+        let ShardSuggestion::Completion(c) = &back[0] else { panic!("a completion suggestion") };
+        assert_eq!(c.wire(), completion);
     }
 
     #[test]

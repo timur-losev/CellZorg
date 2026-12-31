@@ -205,6 +205,9 @@ pub(crate) struct ShardRun {
     pub rescored: Vec<(i32, Vec<i32>)>,
     /// the shard's suggestions, unreduced, when the search suggests
     pub suggest: Option<Vec<search::SuggestionResult>>,
+    /// the hits of its completion options, each with its document, in the
+    /// order of the options
+    pub suggest_hits: Vec<(i32, search::SearchHit)>,
 }
 
 pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option<Arc<SearcherStatistics>>) -> Result<ShardRun, EsException> {
@@ -229,8 +232,8 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option
         dfs: None,
         given: statistics,
     };
-    let response = execute(node, request, slots)?;
-    let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
+    let printed = execute(node, request, slots)?;
+    let mut response = response_of(node, &printed.body, request.local_cluster_alias.as_deref(), true)?;
     // ExplainPhase: each explained hit's explanation, as the search made it
     for (place, e) in std::mem::take(&mut *explanations.lock().unwrap()) {
         let Some(hit) = response.hits.hits.get_mut(place) else {
@@ -253,11 +256,53 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option
     let rescored = rescored.lock().unwrap().take().unwrap_or_default();
     let suggest = match suggest.lock().unwrap().take() {
         Some(list) if request.source.as_ref().is_some_and(|s| s.suggest.is_some()) => {
-            Some(crate::suggest::wire_suggestions(list).map_err(|what| not_supported(&what))?)
+            Some(crate::suggest::wire_suggestions(list))
         }
         _ => None,
     };
-    Ok(ShardRun { response, sorted, aggs, docs, groups, rescored, suggest })
+    let suggest_hits = match &suggest {
+        Some(list) => completion_hits(&printed.body, list)?,
+        None => Vec::new(),
+    };
+    Ok(ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits })
+}
+
+/// The hits of a shard's completion options as its search printed them in
+/// its suggest section (each option's text and contexts around the hit's
+/// own fields), with the options' documents, in order
+fn completion_hits(body: &str, suggestions: &[search::SuggestionResult]) -> Result<Vec<(i32, search::SearchHit)>, EsException> {
+    let completions: Vec<&search::SuggestionResult> =
+        suggestions.iter().filter(|s| matches!(s.kind, search::SuggestionKind::Completion { .. })).collect();
+    if completions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let top: RawMap = serde_json::from_str(body).map_err(internal)?;
+    let suggest = raw_map(top.get("suggest").ok_or_else(|| internal("no suggest section"))?)?;
+    let mut out = Vec::new();
+    for s in completions {
+        let raw = suggest
+            .get(&s.name)
+            .or_else(|| suggest.get(&format!("completion#{}", s.name)))
+            .ok_or_else(|| internal(format!("no suggestion [{}]", s.name)))?;
+        let entries: Vec<Box<RawValue>> = serde_json::from_str(raw.get()).map_err(internal)?;
+        let mut options = Vec::new();
+        for e in &entries {
+            if let Some(list) = raw_map(e)?.get("options") {
+                options.extend(serde_json::from_str::<Vec<Box<RawValue>>>(list.get()).map_err(internal)?);
+            }
+        }
+        let docs: Vec<i32> = s.entries.iter().flat_map(|e| e.options.iter().map(|o| o.doc)).collect();
+        if docs.len() != options.len() {
+            return Err(internal(format!("{} printed options for the {} of suggestion [{}]", options.len(), docs.len(), s.name)));
+        }
+        for (doc, raw) in docs.into_iter().zip(&options) {
+            let mut map = raw_map(raw)?;
+            map.remove("text");
+            map.remove("contexts");
+            out.push((doc, parse_hit_map(map, false)?.0));
+        }
+    }
+    Ok(out)
 }
 
 /// Whether the search can match on the one shard it names (the can-match
@@ -577,6 +622,35 @@ fn inner_hit_json(h: &search::InnerHit) -> Result<Value, EsException> {
     Ok(Value::Object(o))
 }
 
+/// CompletionSuggestionBuilder.innerToXContent: the fuzzy and regex
+/// options, skip_duplicates when set, the contexts as their raw JSON
+fn completion_json(c: &search::CompletionSuggestionOptions, t: &mut Map<String, Value>) -> Result<(), EsException> {
+    if let Some(f) = &c.fuzzy {
+        let mut o = Map::new();
+        o.insert("fuzziness".into(), Value::from(f.edit_distance));
+        o.insert("transpositions".into(), Value::from(f.transpositions));
+        o.insert("min_length".into(), Value::from(f.min_length));
+        o.insert("prefix_length".into(), Value::from(f.prefix_length));
+        o.insert("unicode_aware".into(), Value::from(f.unicode_aware));
+        o.insert("max_determinized_states".into(), Value::from(f.max_determinized_states));
+        t.insert("fuzzy".into(), Value::Object(o));
+    }
+    if let Some((flags, states)) = c.regex {
+        let mut o = Map::new();
+        o.insert("flags_value".into(), Value::from(flags));
+        o.insert("max_determinized_states".into(), Value::from(states));
+        t.insert("regex".into(), Value::Object(o));
+    }
+    if c.skip_duplicates {
+        t.insert("skip_duplicates".into(), Value::from(true));
+    }
+    if let Some(bytes) = &c.contexts {
+        let v: Value = serde_json::from_slice(bytes).map_err(|e| internal(format!("a completion suggestion's contexts: {e}")))?;
+        t.insert("contexts".into(), v);
+    }
+    Ok(())
+}
+
 /// PhraseSuggestionBuilder.innerToXContent (a collate query is never
 /// read off the wire here)
 fn phrase_json(p: &search::PhraseSuggestionOptions, t: &mut Map<String, Value>) -> Result<(), EsException> {
@@ -685,6 +759,12 @@ fn suggest_json(s: &search::Suggest) -> Result<Value, EsException> {
             search::SuggesterOptions::Phrase(p) => {
                 phrase_json(p, &mut t)?;
                 o.insert("phrase".into(), Value::Object(t));
+                m.insert(name.clone(), Value::Object(o));
+                continue;
+            }
+            search::SuggesterOptions::Completion(c) => {
+                completion_json(c, &mut t)?;
+                o.insert("completion".into(), Value::Object(t));
                 m.insert(name.clone(), Value::Object(o));
                 continue;
             }
@@ -1946,7 +2026,11 @@ pub(crate) fn top_hit(json: &str) -> Result<search::SearchHit, EsException> {
 /// A printed hit's fields, and its index, shard and node
 #[allow(clippy::type_complexity)]
 fn parse_hit(raw: &RawValue, sorted: bool) -> Result<(search::SearchHit, Option<String>, Option<i32>, Option<String>), EsException> {
-    let map = raw_map(raw)?;
+    parse_hit_map(raw_map(raw)?, sorted)
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_hit_map(map: RawMap, sorted: bool) -> Result<(search::SearchHit, Option<String>, Option<i32>, Option<String>), EsException> {
     let mut hit = search::SearchHit {
         score: f32::NAN,
         rank: search::NO_RANK,

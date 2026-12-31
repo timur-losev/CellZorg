@@ -17,7 +17,9 @@
 //     search/suggest/term/{TermSuggestionBuilder,TermSuggestion}.java,
 //     search/suggest/phrase/{PhraseSuggestionBuilder,PhraseSuggestion,
 //     DirectCandidateGeneratorBuilder,SmoothingModel,StupidBackoff,Laplace,
-//     LinearInterpolation,NoisyChannelSpellChecker}.java
+//     LinearInterpolation,NoisyChannelSpellChecker}.java,
+//     search/suggest/completion/{CompletionSuggestionBuilder,CompletionSuggestion,
+//     FuzzyOptions,RegexOptions}.java, common/lucene/Lucene.java (readScoreDoc)
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
 //   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
@@ -966,6 +968,82 @@ pub struct SuggestionBuilder {
 pub enum SuggesterOptions {
     Term(TermSuggestionOptions),
     Phrase(PhraseSuggestionOptions),
+    Completion(CompletionSuggestionOptions),
+}
+
+/// CompletionSuggestionBuilder's own options
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletionSuggestionOptions {
+    pub fuzzy: Option<CompletionFuzzyOptions>,
+    /// RegexOptions: the flags value and the most determinized states
+    pub regex: Option<(i32, i32)>,
+    /// the query contexts as JSON bytes
+    pub contexts: Option<Vec<u8>>,
+    pub skip_duplicates: bool,
+}
+
+/// FuzzyOptions
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompletionFuzzyOptions {
+    pub transpositions: bool,
+    pub unicode_aware: bool,
+    pub edit_distance: i32,
+    pub min_length: i32,
+    pub prefix_length: i32,
+    pub max_determinized_states: i32,
+}
+
+impl CompletionSuggestionOptions {
+    fn read(input: &mut StreamIn<'_>) -> Result<CompletionSuggestionOptions> {
+        let fuzzy = if input.read_bool()? {
+            Some(CompletionFuzzyOptions {
+                transpositions: input.read_bool()?,
+                unicode_aware: input.read_bool()?,
+                edit_distance: input.read_vint()?,
+                min_length: input.read_vint()?,
+                prefix_length: input.read_vint()?,
+                max_determinized_states: input.read_vint()?,
+            })
+        } else {
+            None
+        };
+        let regex = if input.read_bool()? { Some((input.read_vint()?, input.read_vint()?)) } else { None };
+        // readOptionalBytesReference: the length plus one, 0 for null
+        let n = input.read_vint()?;
+        let contexts = if n <= 0 { None } else { Some(input.read_bytes((n - 1) as usize)?.to_vec()) };
+        Ok(CompletionSuggestionOptions { fuzzy, regex, contexts, skip_duplicates: input.read_bool()? })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        match &self.fuzzy {
+            None => out.write_bool(false),
+            Some(f) => {
+                out.write_bool(true);
+                out.write_bool(f.transpositions);
+                out.write_bool(f.unicode_aware);
+                out.write_vint(f.edit_distance);
+                out.write_vint(f.min_length);
+                out.write_vint(f.prefix_length);
+                out.write_vint(f.max_determinized_states);
+            }
+        }
+        match self.regex {
+            None => out.write_bool(false),
+            Some((flags, states)) => {
+                out.write_bool(true);
+                out.write_vint(flags);
+                out.write_vint(states);
+            }
+        }
+        match &self.contexts {
+            None => out.write_vint(0),
+            Some(b) => {
+                out.write_vint(b.len() as i32 + 1);
+                out.write_bytes(b);
+            }
+        }
+        out.write_bool(self.skip_duplicates);
+    }
 }
 
 /// PhraseSuggestionBuilder's own options (a collate query is not read or
@@ -1190,7 +1268,7 @@ impl Suggest {
             let name = input.read_string()?;
             // readNamedWriteable(SuggestionBuilder.class)
             let suggester = input.read_string()?;
-            if suggester != "term" && suggester != "phrase" {
+            if suggester != "term" && suggester != "phrase" && suggester != "completion" {
                 return not_supported(format!("the [{suggester}] suggester"));
             }
             let field = input.read_string()?;
@@ -1200,8 +1278,12 @@ impl Suggest {
             let analyzer = input.read_optional_string()?;
             let size = input.read_optional_vint()?;
             let shard_size = input.read_optional_vint()?;
-            if suggester == "phrase" {
-                let options = SuggesterOptions::Phrase(PhraseSuggestionOptions::read(input)?);
+            if suggester == "phrase" || suggester == "completion" {
+                let options = if suggester == "phrase" {
+                    SuggesterOptions::Phrase(PhraseSuggestionOptions::read(input)?)
+                } else {
+                    SuggesterOptions::Completion(CompletionSuggestionOptions::read(input)?)
+                };
                 suggestions.push((name, SuggestionBuilder { field, text, prefix, regex, analyzer, size, shard_size, options }));
                 continue;
             }
@@ -1235,6 +1317,7 @@ impl Suggest {
             out.write_string(match s.options {
                 SuggesterOptions::Term(_) => "term",
                 SuggesterOptions::Phrase(_) => "phrase",
+                SuggesterOptions::Completion(_) => "completion",
             });
             out.write_string(&s.field);
             out.write_optional_string(s.text.as_deref());
@@ -1247,6 +1330,10 @@ impl Suggest {
                 SuggesterOptions::Term(t) => t,
                 SuggesterOptions::Phrase(p) => {
                     p.write(out);
+                    continue;
+                }
+                SuggesterOptions::Completion(c) => {
+                    c.write(out);
                     continue;
                 }
             };
@@ -1281,6 +1368,7 @@ pub enum SuggestionKind {
     /// TermSuggestion: the SortBy ordinal
     Term { sort: usize },
     Phrase,
+    Completion { skip_duplicates: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1300,8 +1388,13 @@ pub struct SuggestionOption {
     pub highlighted: Option<String>,
     pub score: f32,
     pub collate_match: Option<bool>,
-    /// a term option's doc frequency (0 for a phrase option)
+    /// a term option's doc frequency (0 for another option)
     pub freq: i32,
+    /// a completion option's document (its ScoreDoc's doc; its score is
+    /// the option's) and named contexts (each name's values in the order
+    /// of their HashSet)
+    pub doc: i32,
+    pub contexts: Vec<(String, Vec<String>)>,
 }
 
 fn read_optional_text(input: &mut StreamIn<'_>) -> Result<Option<String>> {
@@ -1324,16 +1417,16 @@ fn write_optional_text(s: Option<&str>, out: &mut StreamOut) {
 
 impl SuggestionResult {
     /// Suggest(StreamInput): readNamedWriteableCollectionAsList of the
-    /// suggestions, each a term or phrase suggestion (a completion
-    /// suggestion is not read yet)
+    /// suggestions, each a term, phrase or completion suggestion
     pub fn read_all(input: &mut StreamIn<'_>) -> Result<Vec<SuggestionResult>> {
         let n = input.read_vint()?;
         let mut suggestions = Vec::new();
         for _ in 0..n.max(0) {
             let suggester = input.read_string()?;
-            let term = match suggester.as_str() {
-                "term" => true,
-                "phrase" => false,
+            let (term, completion) = match suggester.as_str() {
+                "term" => (true, false),
+                "phrase" => (false, false),
+                "completion" => (false, true),
                 _ => return not_supported(format!("the [{suggester}] suggestion of a shard's query result")),
             };
             let name = input.read_string()?;
@@ -1354,13 +1447,29 @@ impl SuggestionResult {
                     let highlighted = read_optional_text(input)?;
                     let collate_match = input.read_optional_bool()?;
                     let freq = if term { input.read_vint()? } else { 0 };
-                    options.push(SuggestionOption { text, highlighted, score, collate_match, freq });
+                    let (mut doc, mut contexts) = (0, Vec::new());
+                    if completion {
+                        // Lucene.readScoreDoc, then the hit (a query
+                        // result's options have none yet), then the contexts
+                        doc = input.read_vint()?;
+                        input.read_float()?;
+                        if input.read_bool()? {
+                            return not_supported("the hit of a completion suggestion's option");
+                        }
+                        for _ in 0..input.read_int()?.max(0) {
+                            let name = input.read_string()?;
+                            contexts.push((name, input.read_string_collection()?));
+                        }
+                    }
+                    options.push(SuggestionOption { text, highlighted, score, collate_match, freq, doc, contexts });
                 }
-                let cutoff = if term { 0.0 } else { input.read_double()? };
+                let cutoff = if term || completion { 0.0 } else { input.read_double()? };
                 entries.push(SuggestionEntry { text, offset, length, options, cutoff });
             }
             let kind = if term {
                 SuggestionKind::Term { sort: input.read_enum(SUGGEST_SORTS.len())? }
+            } else if completion {
+                SuggestionKind::Completion { skip_duplicates: input.read_bool()? }
             } else {
                 SuggestionKind::Phrase
             };
@@ -1373,8 +1482,16 @@ impl SuggestionResult {
     pub fn write_all(suggestions: &[SuggestionResult], out: &mut StreamOut) {
         out.write_vint(suggestions.len() as i32);
         for s in suggestions {
-            let term = matches!(s.kind, SuggestionKind::Term { .. });
-            out.write_string(if term { "term" } else { "phrase" });
+            let (term, completion) = match s.kind {
+                SuggestionKind::Term { .. } => (true, false),
+                SuggestionKind::Phrase => (false, false),
+                SuggestionKind::Completion { .. } => (false, true),
+            };
+            out.write_string(match s.kind {
+                SuggestionKind::Term { .. } => "term",
+                SuggestionKind::Phrase => "phrase",
+                SuggestionKind::Completion { .. } => "completion",
+            });
             out.write_string(&s.name);
             out.write_vint(s.size);
             out.write_vint(s.entries.len() as i32);
@@ -1391,13 +1508,25 @@ impl SuggestionResult {
                     if term {
                         out.write_vint(o.freq);
                     }
+                    if completion {
+                        out.write_vint(o.doc);
+                        out.write_float(o.score);
+                        out.write_bool(false);
+                        out.write_int(o.contexts.len() as i32);
+                        for (name, values) in &o.contexts {
+                            out.write_string(name);
+                            out.write_string_collection(values);
+                        }
+                    }
                 }
-                if !term {
+                if !term && !completion {
                     out.write_double(e.cutoff);
                 }
             }
-            if let SuggestionKind::Term { sort } = s.kind {
-                out.write_enum(sort);
+            match s.kind {
+                SuggestionKind::Term { sort } => out.write_enum(sort),
+                SuggestionKind::Completion { skip_duplicates } => out.write_bool(skip_duplicates),
+                SuggestionKind::Phrase => {}
             }
         }
     }
@@ -3034,6 +3163,77 @@ mod tests {
     }
 
     #[test]
+    fn completion_suggestions_read_and_write_back() {
+        let completion = CompletionSuggestionOptions {
+            fuzzy: Some(CompletionFuzzyOptions {
+                transpositions: true,
+                unicode_aware: false,
+                edit_distance: 2,
+                min_length: 3,
+                prefix_length: 1,
+                max_determinized_states: 10000,
+            }),
+            regex: Some((0xffff, 10000)),
+            contexts: Some(br#"{"cat":["x"]}"#.to_vec()),
+            skip_duplicates: true,
+        };
+        let builder = SuggestionBuilder {
+            field: "s".into(),
+            text: None,
+            prefix: Some("ne".into()),
+            regex: None,
+            analyzer: None,
+            size: None,
+            shard_size: None,
+            options: SuggesterOptions::Completion(completion),
+        };
+        let bare = SuggestionBuilder {
+            options: SuggesterOptions::Completion(CompletionSuggestionOptions {
+                fuzzy: None,
+                regex: None,
+                contexts: None,
+                skip_duplicates: false,
+            }),
+            ..builder.clone()
+        };
+        let suggest = Suggest { global_text: None, suggestions: vec![("a".into(), builder), ("b".into(), bare)] };
+        let source = SearchSource { suggest: Some(suggest), ..Default::default() };
+        let mut out = StreamOut::new();
+        source.write(&mut out, v9610006());
+        let bytes = out.into_bytes();
+        assert_eq!(SearchSource::read(&mut StreamIn::new(&bytes), v9610006()).unwrap(), source);
+
+        // a shard's completion options: each with its document and
+        // contexts, no hit yet; the suggestion's skip_duplicates last
+        let results = vec![SuggestionResult {
+            name: "a".into(),
+            size: 5,
+            entries: vec![SuggestionEntry {
+                text: "ne".into(),
+                offset: 0,
+                length: 2,
+                options: vec![SuggestionOption {
+                    text: "nemo".into(),
+                    highlighted: None,
+                    score: 8.0,
+                    collate_match: None,
+                    freq: 0,
+                    doc: 7,
+                    contexts: vec![("cat".into(), vec!["y".into()])],
+                }],
+                cutoff: 0.0,
+            }],
+            kind: SuggestionKind::Completion { skip_duplicates: true },
+        }];
+        let mut out = StreamOut::new();
+        SuggestionResult::write_all(&results, &mut out);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(SuggestionResult::read_all(&mut input).unwrap(), results);
+        assert_eq!(input.remaining(), 0);
+    }
+
+    #[test]
     fn phrase_suggestions_read_and_write_back() {
         let phrase = PhraseSuggestionOptions {
             max_errors: 2.0,
@@ -3091,6 +3291,8 @@ mod tests {
                     score: 0.5,
                     collate_match: None,
                     freq: 0,
+                    doc: 0,
+                    contexts: Vec::new(),
                 }],
                 cutoff: 4.9e-324,
             }],

@@ -15,7 +15,8 @@
 //     handlers)
 //   search/SearchService.java (executeFetchPhase: the context freed after
 //     the fetch; freeReaderContext; the reader context's default keep
-//     alive)
+//     alive; shortcutDocIdsToLoad: a one-shard fetch's completion options)
+//   search/query/QuerySearchResult.java (hasSearchContext, hasSuggestHits)
 //   search/SearchContextMissingException.java
 //   search/SearchService.java (executeQueryPhase: the null result of a
 //     shard that cannot match, the fetch of a search of one shard)
@@ -195,6 +196,8 @@ struct ShardOutcome {
     rescored: Vec<(i32, Vec<i32>)>,
     /// the shard's suggestions
     suggest: Option<Vec<es_transport::search::SuggestionResult>>,
+    /// the hits of its completion options, each with its document
+    suggest_hits: Vec<(i32, SearchHit)>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo
@@ -369,7 +372,8 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     // made the top (maybeFreeContext). A shard with hits none of which made
     // it has its live context freed and its id cleared; a shard without
     // hits had its context freed by the query phase (hasSearchContext), so
-    // freeing it again fails and its id stays
+    // freeing it again fails and its id stays. A shard with completion
+    // options keeps its context for their fetch (hasSuggestHits)
     let mut results = Vec::with_capacity(outcomes.len());
     let session_id = node.scrolls.session_id().to_string();
     let mut map = contexts().lock().unwrap();
@@ -379,7 +383,8 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
             Err(e) => results.push(Err(from_es_exception(&e))),
             Ok(o) => {
                 let id = node.scrolls.next_context_id();
-                let cleared = !o.hits.is_empty() && !relevant[local];
+                let suggest_hits = !o.suggest_hits.is_empty();
+                let cleared = !o.hits.is_empty() && !relevant[local] && !suggest_hits;
                 let kept_top_docs = (!has_top_docs).then(|| ShardTopDocs::empty(o.total, o.lower_bound, o.max_score));
                 // a collapse's formats: Sort.RELEVANCE's (RAW) when the
                 // request does not sort
@@ -388,18 +393,23 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                     (None, Some(w)) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
                     (None, None) => None,
                 };
-                if relevant[local] && reduced_aggs.is_ok() {
+                if (relevant[local] || suggest_hits) && reduced_aggs.is_ok() {
                     // FetchContext.fetchScores: a sorted search with
                     // track_scores scores its hits in the fetch phase
                     let fetch_scores = match &o.groups {
                         Some(g) => g.by_request_sort && track_scores,
                         None => sort.is_some() && track_scores,
                     };
+                    let (mut hits, mut docs) = (o.hits, o.docs);
+                    for (doc, hit) in o.suggest_hits {
+                        docs.push(doc);
+                        hits.push(hit);
+                    }
                     map.insert(
                         (session_id.clone(), id),
                         PhaseContext {
-                            hits: o.hits,
-                            docs: o.docs,
+                            hits,
+                            docs,
                             fetch_scores,
                             rescored: o.rescored.clone(),
                             statistics: None,
@@ -737,13 +747,11 @@ pub(crate) fn shard_query(
     // source is read)
     if r.number_of_shards == 1 && dfs.is_none() {
         // the fetch of the hits from `from` to `from` + `size`, in their
-        // order (FetchPhase: docIdsToLoad), the context then freed
-        let hits: Vec<(i32, SearchHit)> = o
-            .hits
-            .into_iter()
-            .zip(o.docs)
-            .skip(from.max(0) as usize)
-            .take(size.max(0) as usize)
+        // order, then of the completion options' (shortcutDocIdsToLoad),
+        // the context then freed
+        let page = o.hits.into_iter().zip(o.docs).skip(from.max(0) as usize).take(size.max(0) as usize);
+        let hits: Vec<(i32, SearchHit)> = page
+            .chain(o.suggest_hits.into_iter().map(|(doc, hit)| (hit, doc)))
             .map(|(mut hit, doc)| {
                 if !fetch_scores {
                     hit.score = f32::NAN;
@@ -754,15 +762,21 @@ pub(crate) fn shard_query(
             .collect();
         es_transport::search_phases::write_query_fetch_result(&result, &context_id, hits, &mut out, version)
     } else {
-        if !o.hits.is_empty() {
+        // hasSearchContext: the shard's hits or its completion options'
+        if !o.hits.is_empty() || !o.suggest_hits.is_empty() {
             let keep_alive_ms = keep_alive_ms(node, r);
             let mut map = contexts().lock().unwrap();
             reap(&mut map);
+            let (mut hits, mut docs) = (o.hits, o.docs);
+            for (doc, hit) in o.suggest_hits {
+                docs.push(doc);
+                hits.push(hit);
+            }
             map.insert(
                 (context_id.session_id.clone(), context_id.id),
                 PhaseContext {
-                    hits: o.hits,
-                    docs: o.docs,
+                    hits,
+                    docs,
                     fetch_scores,
                     rescored: o.rescored,
                     statistics: dfs.map(|(_, s)| s),
@@ -810,7 +824,7 @@ fn query_shard(
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest } =
+    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored, suggest, suggest_hits } =
         crate::remote_search::run_shard(node, &search, statistics).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
@@ -845,6 +859,7 @@ fn query_shard(
         groups,
         rescored,
         suggest,
+        suggest_hits,
     })
 }
 
