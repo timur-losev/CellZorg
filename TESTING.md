@@ -570,6 +570,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-29 | 31c149b: updates for joined nodes, and the batched query, fetch and free context phases of their searches, plain Java exceptions written with their own codes | 2572 of 2600 (98.9%): no change, no regressions |
 | 2026-12-29 | c385b65: field and score sorts and the can-match phase for joined nodes' searches | 2572 of 2600 (98.9%): no change, no regressions |
 | 2026-12-30 | 0b3b2ba: the jvm section of node info and stats from this process's own figures, retention lease expiry by the primary's view of its copies | 2575 of 2600 (99.0%): +3 (nodes.info jvm metric, nodes.stats response filtering, cluster.stats ccs stats), no regressions |
+| 2026-12-31 | b604529: the indexing memory controller, cluster setting defaults | 2578 of 2600 (99.2%): +3 (cluster.put_settings default settings, nodes.info _all and indices metrics), no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
