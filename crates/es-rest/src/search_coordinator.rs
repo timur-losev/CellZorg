@@ -51,8 +51,9 @@
 // with highlighting and explanations, the hits rendering them as
 // SearchHit.toInnerXContent does; with rescorers, which the shards run;
 // with a collapse, its groups' top documents merged as TopFieldGroups.
-// merge merges them; a source asking for more (composite sources'
-// scripts, a collapse's inner hits, suggestions), an index boost,
+// merge merges them and its inner hits searched per hit
+// (ExpandSearchPhase, the caller's group searches); a source asking for
+// more (composite sources' scripts, suggestions), an index boost,
 // or an alias filter is refused as not supported.
 
 use std::sync::Arc;
@@ -516,6 +517,7 @@ pub(crate) fn search(
     shards: Vec<CoordinatedShard>,
     allow_partial: bool,
     started: Instant,
+    expand: &mut dyn FnMut(&mut Vec<String>, bool) -> Result<(), EsException>,
 ) -> Result<Response, EsException> {
     // the source as the cross-cluster search writes it, its refusals
     // naming this search
@@ -832,12 +834,15 @@ pub(crate) fn search(
     out.push_str(r#""max_score":"#);
     out.push_str(&if max_score.is_nan() { "null".to_string() } else { es_data::java_fmt::json_float(max_score) });
     out.push_str(r#","hits":["#);
-    for (i, (h, sort)) in hits.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        crate::ccs::hit_json_sorted(h, params, seq_no_asked, sort.as_deref(), &mut out)?;
+    let mut rendered = Vec::with_capacity(hits.len());
+    for (h, sort) in &hits {
+        let mut one = String::new();
+        crate::ccs::hit_json_sorted(h, params, seq_no_asked, sort.as_deref(), &mut one)?;
+        rendered.push(one);
     }
+    // ExpandSearchPhase: a collapse's inner hits, searched per hit
+    expand(&mut rendered, seq_no_asked)?;
+    out.push_str(&rendered.join(","));
     out.push_str("]}");
     if let Some(a) = aggs_json {
         out.push_str(r#","aggregations":"#);

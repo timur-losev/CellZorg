@@ -764,21 +764,67 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
     Ok(s)
 }
 
-/// CollapseBuilder.fromXContent: the field and the group searches'
-/// concurrency (0, the default); the inner hits each group fetches
-/// (ExpandSearchPhase) are refused
+/// The parser's node of a JSON value
+fn json_node(v: &Value) -> Result<es_data::json::Node, EsException> {
+    let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
+    es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))
+}
+
+/// CollapseBuilder.fromXContent: the field, the group searches'
+/// concurrency (0, the default) and the inner hits each group fetches
+/// (the shards check that the field can expand them; ExpandSearchPhase,
+/// on the coordinating node, searches them)
 fn collapse_of(v: &Value) -> Result<search::Collapse, EsException> {
+    let spec = crate::collapse::parse(&json_node(v)?)?;
     let Value::Object(members) = v else { return Err(parse_failure("collapse", v)) };
-    let mut c = search::Collapse { field: String::new(), max_concurrent_group_requests: 0, inner_hits: Vec::new() };
-    for (k, v) in members {
-        match k.as_str() {
-            "field" => c.field = text_of(v, k)?,
-            "max_concurrent_group_searches" => c.max_concurrent_group_requests = int_of(v, k)?,
-            "inner_hits" => return Err(not_supported("the inner hits of a collapse")),
-            other => return Err(not_supported(&format!("the [{other}] of a collapse"))),
-        }
-    }
-    Ok(c)
+    let max_concurrent_group_requests = match members.get("max_concurrent_group_searches") {
+        Some(n) => int_of(n, "max_concurrent_group_searches")?,
+        None => 0,
+    };
+    Ok(search::Collapse {
+        field: spec.field.unwrap_or_default(),
+        max_concurrent_group_requests,
+        inner_hits: spec.inner_hits.iter().map(inner_hit_wire).collect::<Result<_, _>>()?,
+    })
+}
+
+/// InnerHitBuilder of a collapse's inner hits, as the parser read them:
+/// the window, the flags, the fetch options, the sort, the highlight and
+/// the inner collapse's field
+fn inner_hit_wire(o: &crate::inner_hits::InnerHitOptions) -> Result<search::InnerHit, EsException> {
+    let field_list = |key: &str, v: &Option<Value>| -> Result<Option<Vec<search::FieldAndFormat>>, EsException> {
+        v.as_ref()
+            .map(|v| Ok(crate::fetch_fields::parse_field_list(key, &json_node(v)?)?.iter().map(field_and_format).collect()))
+            .transpose()
+    };
+    let sorts = match &o.sort {
+        Some(v) => Some(crate::sort::parse_body(&json_node(v)?)?.iter().map(crate::sort::to_wire).collect::<Result<Vec<_>, _>>()?),
+        None => None,
+    };
+    Ok(search::InnerHit {
+        name: o.name.clone(),
+        ignore_unmapped: false,
+        from: o.from,
+        size: o.size,
+        explain: o.explain,
+        version: o.version,
+        seq_no_primary_term: o.seq_no_primary_term,
+        track_scores: o.track_scores,
+        stored_fields: match &o.stored_fields {
+            Some(v) => Some(stored_fields_wire(&crate::fetch_doc_fields::StoredFieldsContext::from_xcontent(&json_node(v)?)?)),
+            None => None,
+        },
+        docvalue_fields: field_list("docvalue_fields", &o.docvalue_fields)?,
+        script_fields: None,
+        fetch_source: match &o.source {
+            Some(v) => Some(fetch_source_wire(&crate::source_filter::FetchSourceContext::from_xcontent(&json_node(v)?)?)),
+            None => None,
+        },
+        sorts,
+        highlight: o.highlight.as_ref().map(highlight_of).transpose()?,
+        collapse: o.collapse.as_ref().map(|field| Box::new(search::Collapse { field: field.clone(), max_concurrent_group_requests: 0, inner_hits: Vec::new() })),
+        fetch_fields: field_list("fields", &o.fields)?,
+    })
 }
 
 /// RescorerBuilder.parseFromXContent: the window size and the one
@@ -830,9 +876,7 @@ fn rescorer_of(v: &Value) -> Result<search::Rescorer, EsException> {
 /// HighlightBuilder.fromXContent of the search body's `highlight`, after
 /// this node's parser checked it: the builder as the transport writes it
 pub(crate) fn highlight_of(v: &Value) -> Result<search::Highlight, EsException> {
-    let bytes = serde_json::to_vec(v).map_err(|e| EsException::internal(e.to_string()))?;
-    let node = es_data::json::parse(&bytes).map_err(|e| EsException::parsing(1, 1, format!("{e:?}")))?;
-    crate::highlight::parse(&node)?;
+    crate::highlight::parse(&json_node(v)?)?;
     let Value::Object(members) = v else { return Err(parse_failure("highlight", v)) };
     let mut h = search::Highlight { options: search::HighlightOptions::default(), use_explicit_field_order: false, fields: Vec::new() };
     for (k, v) in members {
@@ -2133,6 +2177,30 @@ mod tests {
         assert!(highlight_of(&serde_json::json!({"pre_tags": ["<b>"], "fields": {"t": {}}})).is_err());
         assert_eq!(language_tag("zh-hant-tw").unwrap(), "zh-Hant-TW");
         assert!(language_tag("en_US").is_err());
+    }
+
+    #[test]
+    fn collapses_parse_into_the_builders_the_transport_writes() {
+        let c = collapse_of(&serde_json::json!({
+            "field": "k",
+            "max_concurrent_group_searches": 3,
+            "inner_hits": [{"name": "a", "size": 2, "sort": [{"n": "desc"}], "_source": ["n"], "version": true}, {"name": "b", "collapse": {"field": "n"}, "fields": ["ip"]}]
+        }))
+        .unwrap();
+        assert_eq!((c.field.as_str(), c.max_concurrent_group_requests, c.inner_hits.len()), ("k", 3, 2));
+        let (a, b) = (&c.inner_hits[0], &c.inner_hits[1]);
+        assert_eq!((a.name.as_deref(), a.from, a.size, a.version), (Some("a"), 0, 2, true));
+        assert_eq!(a.sorts.as_ref().map(Vec::len), Some(1));
+        assert_eq!(a.fetch_source.as_ref().map(|f| f.includes.clone()), Some(vec!["n".to_string()]));
+        // InnerHitBuilder's default size, its inner collapse, its fields
+        assert_eq!((b.size, b.collapse.as_ref().map(|c| c.field.as_str())), (3, Some("n")));
+        assert_eq!(b.fetch_fields.as_ref().map(|f| f[0].field.clone()), Some("ip".to_string()));
+        // the parser's own failures
+        let e = collapse_of(&serde_json::json!({"field": "k", "inner_hits": {"size": 2}})).unwrap_err();
+        assert!(e.reason.ends_with("[collapse] failed to parse field [inner_hits]"), "{}", e.reason);
+        assert!(e.caused_by.as_ref().is_some_and(|c| c.reason.contains("inner_hits must have a [name]")), "{e:?}");
+        let c = collapse_of(&serde_json::json!({"field": "k"})).unwrap();
+        assert!(c.inner_hits.is_empty() && c.max_concurrent_group_requests == 0);
     }
 
     #[test]

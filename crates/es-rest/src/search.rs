@@ -2589,7 +2589,7 @@ impl Node {
                 }
                 shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
                 if !chosen.is_empty() {
-                    return self.coordinate_on_copies(req, is_search, &outer_params, &targets, &shards, chosen, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
+                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, &targets, &shards, chosen, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
                 }
                 slots.extend(0..shards.len());
             }
@@ -4262,6 +4262,7 @@ impl Node {
         &self,
         req: &RestRequest,
         is_search: bool,
+        index: Option<String>,
         params: &SearchParams,
         targets: &[Target<'_>],
         shards: &[(u32, usize)],
@@ -4297,7 +4298,38 @@ impl Node {
                 on: chosen.iter().find(|(k, _)| *k == (s, t)).map(|(_, f)| f.clone()),
             })
             .collect();
-        crate::search_coordinator::search(self, req, params, original_indices, list, allow_partial.unwrap_or(true), started)
+        // ExpandSearchPhase: each hit's group searched once per inner hits
+        // definition (the request copied: its indices and preference), the
+        // hits set as the hit's inner hits
+        let collapse = match body_member_of(&params.body, "collapse")? {
+            Some(json) => Some(crate::collapse::parse(&body_node(json.as_bytes()).map_err(dsl_exception)?)?),
+            None => None,
+        };
+        let mut expand = |hits: &mut Vec<String>, seq_no_render: bool| -> Result<(), EsException> {
+            let Some(spec) = collapse.as_ref().filter(|c| !c.inner_hits.is_empty()) else { return Ok(()) };
+            let field = spec.field.as_deref().unwrap_or_default();
+            let query = body_member_of(&params.body, "query")?;
+            let post_filter = body_member_of(&params.body, "post_filter")?;
+            for hit in hits.iter_mut() {
+                // SearchHit.field(collapse field).getValue()
+                let value = serde_json::from_str::<Value>(hit).ok().and_then(|h| h.get("fields")?.get(field)?.get(0).cloned());
+                let mut by_name: JavaHashMap<String> = JavaHashMap::with_expected_size(spec.inner_hits.len());
+                for o in &spec.inner_hits {
+                    let body = crate::collapse::group_body(field, value.as_ref(), query.as_deref(), post_filter.as_deref(), o);
+                    let group_params = crate::search_params::group_search_params(params, body.into_bytes(), seq_no_render)?;
+                    let group = self.run_search(req, true, index.clone(), group_params, Instant::now(), ScrollPhase::None)?;
+                    let hits = crate::collapse::members(&group.body)
+                        .into_iter()
+                        .find(|(k, _, _)| k == "hits")
+                        .map(|(_, _, v)| group.body[v].to_string())
+                        .ok_or_else(|| EsException::internal("a group search's response without hits"))?;
+                    by_name.put(o.name.as_deref().expect("a named definition"), format!(r#"{{"hits":{hits}}}"#));
+                }
+                *hit = crate::collapse::set_inner_hits(hit, &by_name);
+            }
+            Ok(())
+        };
+        crate::search_coordinator::search(self, req, params, original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
     }
 
     fn resolve_index_boosts(
@@ -6987,10 +7019,15 @@ fn original_query(request: &ShardRequest) -> Result<Option<String>, EsException>
 
 /// The body's member of the key, as JSON.
 fn body_member(request: &ShardRequest, key: &str) -> Result<Option<String>, EsException> {
-    if request.body.is_empty() {
+    body_member_of(&request.body, key)
+}
+
+/// A search body's member of the key, as JSON.
+fn body_member_of(body: &[u8], key: &str) -> Result<Option<String>, EsException> {
+    if body.is_empty() {
         return Ok(None);
     }
-    let root = body_node(&request.body).map_err(dsl_exception)?;
+    let root = body_node(body).map_err(dsl_exception)?;
     let JVal::Obj(fields) = &root.val else { return Ok(None) };
     Ok(fields.iter().find(|(k, _)| k == key).map(|(_, node)| {
         let mut out = String::new();

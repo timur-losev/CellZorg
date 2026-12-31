@@ -621,6 +621,8 @@ pub fn group_search_params(outer: &SearchParams, body: Vec<u8>, seq_no_render: b
         docvalue_fields: keys.docvalue_fields,
         total_hits_as_int: outer.total_hits_as_int,
         routing: outer.routing.clone(),
+        // new SearchRequest(searchRequest): the preference copied
+        preference: outer.preference.clone(),
         search_type_param: outer.search_type_param,
         // ExpandSearchPhase's group searches keep the search type
         dfs: outer.dfs,
