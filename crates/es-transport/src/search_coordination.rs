@@ -185,9 +185,6 @@ impl FetchRequest {
         if self.chunked {
             return not_supported("a chunked fetch");
         }
-        if self.dfs.is_some() {
-            return not_supported("the statistics of a DFS search in a fetch");
-        }
         let mut out = StreamOut::new();
         write_parent_task(parent_task, &mut out);
         self.context_id.write(&mut out);
@@ -207,7 +204,10 @@ impl FetchRequest {
             docs.iter().for_each(|d| out.write_vint(*d));
         }
         // aggregatedDfs
-        out.write_bool(false);
+        out.write_bool(self.dfs.is_some());
+        if let Some(dfs) = &self.dfs {
+            dfs.write(&mut out);
+        }
         // rankDocs
         out.write_bool(false);
         if version.supports(self::version("chunked_fetch_phase")) {
@@ -346,7 +346,7 @@ fn read_shard_top_docs(input: &mut StreamIn<'_>) -> Result<(ShardTopDocs, Option
 
 /// SearchPhaseResult.readDirectoryMetrics: the store's bytes read, the one
 /// metric registered
-fn read_directory_metrics(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<()> {
+pub(crate) fn read_directory_metrics(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<()> {
     if version.supports(self::version("search_phase_bytes_read")) {
         for _ in 0..input.read_vint()?.max(0) {
             match input.read_string()?.as_str() {

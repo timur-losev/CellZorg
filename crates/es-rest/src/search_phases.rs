@@ -490,7 +490,7 @@ fn check_shard_request(r: &ShardSearchRequest) -> Result<(), EsException> {
 /// order of the HashMap Elasticsearch gathers them in, the terms by field
 /// and bytes (Elasticsearch's order follows their salted hashes); the
 /// context, holding the shard's search, is kept for the query phase
-fn shard_dfs(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+pub(crate) fn shard_dfs(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
     // (knn searches and profiling, which the DFS phase also answers, are
     // refused as the source is read)
     check_shard_request(r)?;
@@ -542,7 +542,7 @@ fn shard_dfs(node: &Node, r: &ShardSearchRequest, version: TransportVersion) -> 
 /// DFS phase kept, its query scoring with the statistics of every shard
 /// (an aggregated DFS's own, the shard's for what it does not hold), the
 /// result in the same context
-fn shard_query_id(node: &Node, r: &QuerySearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+pub(crate) fn shard_query_id(node: &Node, r: &QuerySearchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
     let key = (r.context_id.session_id.clone(), r.context_id.id);
     let context = {
         let mut map = dfs_contexts().lock().unwrap();

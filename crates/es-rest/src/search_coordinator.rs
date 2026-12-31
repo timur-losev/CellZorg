@@ -20,6 +20,9 @@
 //   SearchTransportService.java (sendExecuteQuery: a one-shard search's
 //     query fetches its hits at once; sendExecuteFetch, sendFreeContext)
 //   TransportSearchAction.java (buildIndexAliasFilters)
+//   SearchDfsQueryThenFetchAsyncAction.java, DfsQueryPhase.java (each
+//     shard's DFS phase, their statistics summed, each shard's query with
+//     them in its DFS context, the context released when that fails)
 // server/src/main/java/org/elasticsearch/rest/action/search/RestCountAction.java
 //   (the count's source and response)
 // server/src/main/java/org/elasticsearch/indices/IndicesService.java
@@ -76,6 +79,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use es_codec::stream::StreamOut;
 use es_index::errors::EsException;
 use es_transport::client::Connection;
+use es_transport::dfs::{read_dfs_result, AggregatedDfs, DfsResult, QuerySearchRequest, DFS_ACTION_NAME, QUERY_ID_ACTION_NAME};
 use es_transport::discovery::DiscoveryNode;
 use es_transport::get::ShardId;
 use es_transport::search::{self, SearchHit, SearchRequest, SearchSource, ShardTarget, WireError};
@@ -171,6 +175,9 @@ struct Plan<'a> {
     original: OriginalIndices,
     absolute_start_millis: i64,
     parent_task: search::ParentTask,
+    /// the statistics the DFS phase summed, which the query and fetch
+    /// phases are sent
+    dfs: Option<AggregatedDfs>,
 }
 
 impl Plan<'_> {
@@ -181,7 +188,7 @@ impl Plan<'_> {
         ShardSearchRequest {
             parent_task: self.parent_task.clone(),
             shard_id: ShardId { index: s.index.clone(), index_uuid: s.uuid.clone(), shard: s.shard as i32 },
-            search_type: search::QUERY_THEN_FETCH,
+            search_type: self.search.search_type,
             shard_request_index: shard_index as i32,
             number_of_shards: self.shards.len() as i32,
             source: self.search.source.clone(),
@@ -237,6 +244,60 @@ impl Plan<'_> {
             Ok(QueryOutcome::Result(Some(query), Some(fetch)))
         } else {
             Ok(QueryOutcome::Result(read_query_result(&body, version).map_err(|e| unreadable("query result", e))?, None))
+        }
+    }
+
+    /// The DFS phase of one shard (search[phase/dfs])
+    fn dfs_shard(&self, shard_index: usize) -> Result<Result<DfsResult, EsException>, EsException> {
+        let copy = &self.shards[shard_index].1;
+        let version = copy.version();
+        let request = self.shard_request(shard_index, version);
+        let body = match copy {
+            Copy::Local => match crate::search_phases::shard_dfs(self.node, &request, version) {
+                Ok(body) => body,
+                Err(e) => return Ok(Err(e)),
+            },
+            Copy::Remote(_, connection) => {
+                let mut out = StreamOut::new();
+                request.write(&mut out, version).map_err(|e| unreadable("shard search request", e))?;
+                match connection.request(DFS_ACTION_NAME, &out.into_bytes(), Duration::MAX) {
+                    Ok(body) => body,
+                    Err(e) => return Ok(Err(crate::node_fanout::request_cause(e))),
+                }
+            }
+        };
+        Ok(Ok(read_dfs_result(&body, version).map_err(|e| unreadable("DFS result", e))?))
+    }
+
+    /// DfsQueryPhase: the query phase of one shard in the context its DFS
+    /// phase opened (search[phase/query/id]), with every shard's statistics;
+    /// when it fails, the context is released
+    fn query_id(&self, shard_index: usize, context_id: &ContextId) -> Result<QueryOutcome, EsException> {
+        let copy = &self.shards[shard_index].1;
+        let version = copy.version();
+        let mut shard_request = self.shard_request(shard_index, version);
+        // a shard answered: one whose query cannot match may answer nothing
+        shard_request.can_return_null_response_if_match_no_docs = true;
+        let request = QuerySearchRequest {
+            parent_task: self.parent_task.clone(),
+            context_id: context_id.clone(),
+            dfs: self.dfs.clone().expect("the DFS phase ran"),
+            original_indices: self.original.clone(),
+            shard_request: Some(shard_request),
+        };
+        let body = match copy {
+            Copy::Local => crate::search_phases::shard_query_id(self.node, &request, version),
+            Copy::Remote(_, connection) => {
+                let body = request.write_request(version).map_err(|e| unreadable("query search request", e))?;
+                connection.request(QUERY_ID_ACTION_NAME, &body, Duration::MAX).map_err(crate::node_fanout::request_cause)
+            }
+        };
+        match body {
+            Ok(body) => Ok(QueryOutcome::Result(read_query_result(&body, version).map_err(|e| unreadable("query result", e))?, None)),
+            Err(e) => {
+                self.release(shard_index, context_id);
+                Ok(QueryOutcome::Failed(e))
+            }
         }
     }
 
@@ -319,7 +380,7 @@ impl Plan<'_> {
             shard_request: Some(self.shard_request(shard_index, version)),
             rescore_doc_ids: rescore,
             chunked: false,
-            dfs: None,
+            dfs: self.dfs.clone(),
             original_indices: self.original.clone(),
             coordinating_task: self.parent_task.as_ref().map_or(-1, |(_, id)| *id),
         };
@@ -563,6 +624,7 @@ pub(crate) fn search(
     req: &RestRequest,
     params: &SearchParams,
     count: bool,
+    dfs: bool,
     original_indices: Vec<String>,
     shards: Vec<CoordinatedShard>,
     allow_partial: bool,
@@ -597,7 +659,7 @@ pub(crate) fn search(
     let absolute_start_millis = now_millis();
     let search = SearchRequest {
         parent_task: parent_task.clone(),
-        search_type: search::QUERY_THEN_FETCH,
+        search_type: if dfs { search::DFS_QUERY_THEN_FETCH } else { search::QUERY_THEN_FETCH },
         indices: original_indices.clone(),
         routing: params.routing.clone(),
         preference: params.preference.clone(),
@@ -619,7 +681,7 @@ pub(crate) fn search(
         project_routing: None,
         routing_from_slice: false,
     };
-    let plan = Plan {
+    let mut plan = Plan {
         node,
         shards: shards
             .into_iter()
@@ -635,6 +697,7 @@ pub(crate) fn search(
         search,
         absolute_start_millis,
         parent_task,
+        dfs: None,
     };
     let num_shards = plan.shards.len();
     // doRun: this node's shards one by one; a node's shards in one request,
@@ -652,40 +715,108 @@ pub(crate) fn search(
     }
     let mut outcomes: Vec<Option<QueryOutcome>> = (0..num_shards).map(|_| None).collect();
     let mut batched: Vec<(Option<TopDocs>, TopDocsStats)> = Vec::new();
-    let remote = std::thread::scope(|scope| {
-        let handles: Vec<_> = by_node
-            .iter()
-            .map(|(_, list)| {
-                let plan = &plan;
-                scope.spawn(move || -> Result<(Vec<QueryOutcome>, Option<(Option<TopDocs>, TopDocsStats)>), EsException> {
-                    // a search with aggregations queries each shard alone
-                    // (as with search.batched_query_phase false): a node's
-                    // partially reduced aggregations are not read here
-                    if list.len() == 1 || aggs_requested {
-                        Ok((list.iter().map(|&i| plan.query_shard(i)).collect::<Result<Vec<_>, _>>()?, None))
-                    } else {
-                        plan.query_node(list)
-                    }
+    let mut query_phase = "query";
+    if dfs {
+        query_phase = "dfs_query";
+        // SearchDfsQueryThenFetchAsyncAction: each shard's DFS phase, this
+        // node's here, the others' at once
+        let results: Vec<Result<Result<DfsResult, EsException>, EsException>> = std::thread::scope(|scope| {
+            let plan = &plan;
+            let handles: Vec<_> = (0..num_shards)
+                .map(|i| match plan.shards[i].1 {
+                    Copy::Local => None,
+                    Copy::Remote(..) => Some(scope.spawn(move || plan.dfs_shard(i))),
                 })
-            })
-            .collect();
-        let mut here = Vec::new();
-        for &i in &local {
-            here.push((i, plan.query_shard(i)));
+                .collect();
+            handles
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| match h {
+                    None => plan.dfs_shard(i),
+                    Some(h) => h.join().unwrap_or_else(|_| Err(EsException::internal("a shard's DFS phase failed"))),
+                })
+                .collect()
+        });
+        let mut answered: Vec<(usize, DfsResult)> = Vec::new();
+        for (i, r) in results.into_iter().enumerate() {
+            match r? {
+                Ok(result) => answered.push((i, result)),
+                Err(e) => outcomes[i] = Some(QueryOutcome::Failed(e)),
+            }
         }
-        let there: Vec<_> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(EsException::internal("a node's query phase failed")))).collect();
-        (here, there)
-    });
-    let (here, there) = remote;
-    for (i, outcome) in here {
-        outcomes[i] = Some(outcome?);
-    }
-    for ((_, list), result) in by_node.iter().zip(there) {
-        let (node_outcomes, merged) = result?;
-        for (&i, o) in list.iter().zip(node_outcomes) {
-            outcomes[i] = Some(o);
+        if answered.is_empty() {
+            let failures = outcomes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, o)| match o {
+                    Some(QueryOutcome::Failed(e)) => {
+                        let (s, copy) = &plan.shards[i];
+                        Some((s.shard, s.index.clone(), copy.node_id(node), e.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            return Err(crate::search::phase_failure_on("dfs", "all shards failed", failures));
         }
-        batched.extend(merged);
+        // DfsQueryPhase: the statistics summed, each shard queried with them
+        let results: Vec<DfsResult> = answered.iter().map(|(_, r)| r.clone()).collect();
+        plan.dfs = Some(AggregatedDfs::aggregate(&results));
+        let queried: Vec<(usize, Result<QueryOutcome, EsException>)> = std::thread::scope(|scope| {
+            let plan = &plan;
+            let handles: Vec<_> = answered
+                .iter()
+                .map(|(i, r)| match plan.shards[*i].1 {
+                    Copy::Local => (*i, &r.context_id, None),
+                    Copy::Remote(..) => (*i, &r.context_id, Some(scope.spawn(move || plan.query_id(*i, &r.context_id)))),
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|(i, context_id, h)| match h {
+                    None => (i, plan.query_id(i, context_id)),
+                    Some(h) => (i, h.join().unwrap_or_else(|_| Err(EsException::internal("a shard's query phase failed")))),
+                })
+                .collect()
+        });
+        for (i, outcome) in queried {
+            outcomes[i] = Some(outcome?);
+        }
+    } else {
+        let remote = std::thread::scope(|scope| {
+            let handles: Vec<_> = by_node
+                .iter()
+                .map(|(_, list)| {
+                    let plan = &plan;
+                    scope.spawn(move || -> Result<(Vec<QueryOutcome>, Option<(Option<TopDocs>, TopDocsStats)>), EsException> {
+                        // a search with aggregations queries each shard alone
+                        // (as with search.batched_query_phase false): a node's
+                        // partially reduced aggregations are not read here
+                        if list.len() == 1 || aggs_requested {
+                            Ok((list.iter().map(|&i| plan.query_shard(i)).collect::<Result<Vec<_>, _>>()?, None))
+                        } else {
+                            plan.query_node(list)
+                        }
+                    })
+                })
+                .collect();
+            let mut here = Vec::new();
+            for &i in &local {
+                here.push((i, plan.query_shard(i)));
+            }
+            let there: Vec<_> = handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(EsException::internal("a node's query phase failed")))).collect();
+            (here, there)
+        });
+        let (here, there) = remote;
+        for (i, outcome) in here {
+            outcomes[i] = Some(outcome?);
+        }
+        for ((_, list), result) in by_node.iter().zip(there) {
+            let (node_outcomes, merged) = result?;
+            for (&i, o) in list.iter().zip(node_outcomes) {
+                outcomes[i] = Some(o);
+            }
+            batched.extend(merged);
+        }
     }
     let outcomes: Vec<QueryOutcome> = outcomes.into_iter().map(|o| o.expect("each shard answered")).collect();
     // executeNextPhase: the failures, all of the shards' or not allowed
@@ -696,7 +827,7 @@ pub(crate) fn search(
     let mut failures: Vec<ShardFailureOn> =
         outcomes.iter().enumerate().filter_map(|(i, o)| if let QueryOutcome::Failed(e) = o { Some(failure_of(i, e)) } else { None }).collect();
     if failures.len() == num_shards {
-        return Err(crate::search::phase_failure_on("query", "all shards failed", failures));
+        return Err(crate::search::phase_failure_on(query_phase, "all shards failed", failures));
     }
     if !allow_partial && !failures.is_empty() {
         return Err(crate::search::partial_shards_failure_on("query", failures));
