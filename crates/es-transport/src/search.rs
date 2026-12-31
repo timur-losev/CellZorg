@@ -1060,6 +1060,48 @@ pub struct TermSuggestionEntry {
 }
 
 impl TermSuggestionResult {
+    /// Suggest(StreamInput): readNamedWriteableCollectionAsList of the
+    /// suggestions, each a term suggestion (another suggester's result is
+    /// not read yet)
+    pub fn read_all(input: &mut StreamIn<'_>) -> Result<Vec<TermSuggestionResult>> {
+        let n = input.read_vint()?;
+        let mut suggestions = Vec::new();
+        for _ in 0..n.max(0) {
+            let suggester = input.read_string()?;
+            if suggester != "term" {
+                return not_supported(format!("the [{suggester}] suggestion of a shard's query result"));
+            }
+            let name = input.read_string()?;
+            let size = input.read_vint()?;
+            let m = input.read_vint()?;
+            let mut entries = Vec::new();
+            for _ in 0..m.max(0) {
+                let text = read_text(input)?;
+                let offset = input.read_vint()?;
+                let length = input.read_vint()?;
+                let k = input.read_vint()?;
+                let mut options = Vec::new();
+                for _ in 0..k.max(0) {
+                    let text = read_text(input)?;
+                    let score = input.read_float()?;
+                    // a term option has no highlighted text and no collate
+                    // match
+                    if input.read_int()? != -1 {
+                        return not_supported("the highlighted text of a term suggestion's option");
+                    }
+                    if input.read_optional_bool()?.is_some() {
+                        return not_supported("the collate match of a term suggestion's option");
+                    }
+                    options.push((text, score, input.read_vint()?));
+                }
+                entries.push(TermSuggestionEntry { text, offset, length, options });
+            }
+            let sort = input.read_enum(SUGGEST_SORTS.len())?;
+            suggestions.push(TermSuggestionResult { name, size, entries, sort });
+        }
+        Ok(suggestions)
+    }
+
     /// Suggest.writeTo: writeNamedWriteableCollection of the suggestions
     pub fn write_all(suggestions: &[TermSuggestionResult], out: &mut StreamOut) {
         out.write_vint(suggestions.len() as i32);

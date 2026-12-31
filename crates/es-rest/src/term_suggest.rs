@@ -42,6 +42,37 @@ pub(crate) struct TermSpec {
     min_doc_freq: f32,
 }
 
+impl TermSpec {
+    /// TermSuggestionBuilder.doWriteTo's options, the enums by ordinal
+    pub(crate) fn wire_options(&self) -> es_transport::search::TermSuggestionOptions {
+        es_transport::search::TermSuggestionOptions {
+            suggest_mode: match self.mode {
+                SuggestMode::WhenNotInIndex => 0,
+                SuggestMode::MorePopular => 1,
+                SuggestMode::Always => 2,
+            },
+            accuracy: self.accuracy,
+            sort: match self.sort {
+                Comparator::Score => 0,
+                Comparator::Frequency => 1,
+            },
+            string_distance: match self.distance {
+                StringDistance::Internal => 0,
+                StringDistance::LuceneLevenshtein => 1,
+                StringDistance::Levenshtein => 2,
+                StringDistance::JaroWinkler => 3,
+                StringDistance::NGram => 4,
+            },
+            max_edits: self.max_edits,
+            max_inspections: self.max_inspections,
+            max_term_freq: self.max_term_freq,
+            prefix_length: self.prefix_length,
+            min_word_length: self.min_word_length,
+            min_doc_freq: self.min_doc_freq,
+        }
+    }
+}
+
 fn parsing(v: &JNode, reason: String) -> EsException {
     EsException::parsing(v.line, v.column, reason)
 }
@@ -316,6 +347,25 @@ fn option_compare(sort: Comparator, a: &TermOption, b: &TermOption) -> std::cmp:
 /// Float.compare: by value, -0.0 before 0.0, NaN last
 impl TermSuggestion {
     /// The suggestion in its wire form (a shard's, unreduced)
+    /// A shard's TermSuggestion as another node sent it
+    pub(crate) fn from_wire(r: es_transport::search::TermSuggestionResult) -> TermSuggestion {
+        TermSuggestion {
+            name: r.name,
+            size: r.size.max(0) as usize,
+            sort: if r.sort == 1 { Comparator::Frequency } else { Comparator::Score },
+            entries: r
+                .entries
+                .into_iter()
+                .map(|e| TermEntry {
+                    text: e.text,
+                    offset: e.offset.max(0) as usize,
+                    length: e.length.max(0) as usize,
+                    options: e.options.into_iter().map(|(text, score, freq)| TermOption { text, score, freq }).collect(),
+                })
+                .collect(),
+        }
+    }
+
     pub(crate) fn wire(&self) -> es_transport::search::TermSuggestionResult {
         es_transport::search::TermSuggestionResult {
             name: self.name.clone(),

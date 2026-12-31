@@ -122,6 +122,34 @@ impl Suggester {
 }
 
 impl SuggestSection {
+    /// SuggestBuilder as the transport writes it: the global text and the
+    /// suggestions in the order of its HashMap; a suggester other than
+    /// the term suggester has no wire form here yet
+    pub(crate) fn wire(&self) -> Result<es_transport::search::Suggest, String> {
+        let mut suggestions = Vec::with_capacity(self.suggestions.len());
+        for (name, s) in &self.suggestions {
+            let term = match &s.suggester {
+                Suggester::Term(t) => t,
+                Suggester::Completion(_) => return Err("the [completion] suggester".into()),
+                Suggester::Phrase(_) => return Err("the [phrase] suggester".into()),
+            };
+            suggestions.push((
+                name.clone(),
+                es_transport::search::SuggestionBuilder {
+                    field: term.field.clone(),
+                    text: s.text.clone(),
+                    prefix: s.prefix.clone(),
+                    regex: s.regex.clone(),
+                    analyzer: term.analyzer.clone(),
+                    size: term.size,
+                    shard_size: term.shard_size,
+                    term: term.wire_options(),
+                },
+            ));
+        }
+        Ok(es_transport::search::Suggest { global_text: self.global_text.clone(), suggestions })
+    }
+
     /// The fields the suggestions read.
     pub(crate) fn fields(&self) -> Vec<&str> {
         self.suggestions.iter().map(|(_, s)| s.suggester.common().0).collect()
@@ -900,6 +928,11 @@ impl ShardSuggestion {
     }
 }
 
+/// A shard's term suggestions as another node sent them
+pub(crate) fn from_wire(list: Vec<es_transport::search::TermSuggestionResult>) -> Vec<ShardSuggestion> {
+    list.into_iter().map(|t| ShardSuggestion::Term(crate::term_suggest::TermSuggestion::from_wire(t))).collect()
+}
+
 /// A shard's suggestions in their wire form: ordered by name (as Suggest
 /// sorts them), each a term suggestion; another suggester's result has
 /// no wire form here yet
@@ -1346,6 +1379,34 @@ mod tests {
         assert!(g.collect(4, "a", None, 1.0));
         assert_eq!(g.contexts(3), ["\u{0}red", "\u{0}blue"]);
         assert!(g.contexts(4).is_empty() && g.contexts(5).is_empty());
+    }
+
+    #[test]
+    fn term_suggestions_go_on_the_wire_and_come_back() {
+        let n = node(r#"{"text":"g","t":{"term":{"field":"f","suggest_mode":"always","sort":"frequency","string_distance":"ngram","max_edits":1,"size":2}}}"#);
+        let w = parse(&n).unwrap().wire().unwrap();
+        assert_eq!(w.global_text.as_deref(), Some("g"));
+        let (name, t) = &w.suggestions[0];
+        assert_eq!((name.as_str(), t.field.as_str(), t.size, t.text.as_deref()), ("t", "f", Some(2), None));
+        assert_eq!((t.term.suggest_mode, t.term.sort, t.term.string_distance, t.term.max_edits), (2, 1, 4, 1));
+        // TermSuggestionBuilder's defaults
+        let w = parse(&node(r#"{"t":{"text":"x","term":{"field":"f"}}}"#)).unwrap().wire().unwrap();
+        let o = &w.suggestions[0].1.term;
+        assert_eq!((o.suggest_mode, o.accuracy, o.sort, o.string_distance), (0, 0.5, 0, 0));
+        assert_eq!((o.max_edits, o.max_inspections, o.max_term_freq, o.prefix_length, o.min_word_length, o.min_doc_freq), (2, 5, 0.01, 1, 4, 0.0));
+        // another suggester has no wire form yet
+        let n = node(r#"{"p":{"text":"x","phrase":{"field":"f"}}}"#);
+        assert_eq!(parse(&n).unwrap().wire().unwrap_err(), "the [phrase] suggester");
+        // a shard's result read back is what it wrote
+        let shard = es_transport::search::TermSuggestionResult {
+            name: "t".into(),
+            size: 2,
+            entries: vec![es_transport::search::TermSuggestionEntry { text: "rad".into(), offset: 0, length: 3, options: vec![("red".into(), 0.6, 4)] }],
+            sort: 1,
+        };
+        let back = from_wire(vec![shard.clone()]);
+        let ShardSuggestion::Term(t) = &back[0] else { panic!("a term suggestion") };
+        assert_eq!(t.wire(), shard);
     }
 
     #[test]

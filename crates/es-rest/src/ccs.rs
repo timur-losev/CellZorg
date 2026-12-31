@@ -688,6 +688,10 @@ pub(crate) fn source_of_sorted(req: &RestRequest, params: &SearchParams, sorts: 
             "aggs" | "aggregations" if sorts => s.aggregations = Some(crate::agg_builders::tree_of(v)?),
             "highlight" if sorts => s.highlight = Some(highlight_of(v)?),
             "collapse" if sorts => s.collapse = Some(collapse_of(v)?),
+            "suggest" if sorts => {
+                let section = crate::suggest::parse(&json_node(v)?)?;
+                s.suggest = Some(section.wire().map_err(|what| not_supported(&what))?);
+            }
             // SearchSourceBuilder.parseXContent: one rescorer, or an array
             "rescore" if sorts => {
                 let items = match v {

@@ -29,8 +29,9 @@
 // fetch of the documents picked from a shard's context, the release of a
 // context) and how it reads the answers. A shard result's aggregations are
 // read (aggregations.rs read_delayable_aggregations, the result types it
-// reads); one holding suggestions, a profile, its shard request or a rank
-// result, and a merge result holding aggregations, fail as not supported:
+// reads), and its term suggestions; one holding another suggester's
+// suggestions, a profile, its shard request or a rank result, and a merge
+// result holding aggregations, fail as not supported:
 // this node's coordinator does not send searches that ask for them (it
 // queries the shards of a search with aggregations one by one).
 
@@ -385,9 +386,7 @@ impl ShardQueryResult {
         // the aggregations (a DelayableWriteable), unless the node's
         // reduction consumed them
         let aggs = if input.read_bool()? { Some(crate::aggregations::read_delayable_aggregations(input, version)?) } else { None };
-        if input.read_bool()? {
-            return not_supported("the suggestions of a shard's query result");
-        }
+        let suggest = if input.read_bool()? { Some(crate::search::TermSuggestionResult::read_all(input)?) } else { None };
         let timed_out = input.read_bool()?;
         let terminated_early = input.read_optional_bool()?;
         if input.read_bool()? {
@@ -432,7 +431,7 @@ impl ShardQueryResult {
             service_time_ewma,
             node_queue_size,
             rescore_doc_ids,
-            suggest: None,
+            suggest,
             empty_sort_formats,
             aggs,
             reduced,
@@ -731,6 +730,7 @@ mod tests {
             ("collapse_sorted", include_bytes!("../testdata/node_query_response_collapse_sorted.bin")),
             ("size0", include_bytes!("../testdata/node_query_response_size0.bin")),
             ("sorted", include_bytes!("../testdata/node_query_response_sorted.bin")),
+            ("term_suggest", include_bytes!("../testdata/node_query_response_term_suggest.bin")),
         ];
         for (name, golden) in goldens {
             let r = read_node_query_response(golden, es()).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -739,9 +739,11 @@ mod tests {
             write_node_query_response(&written_results(&r), top_docs.as_ref(), None, stats, &mut out, es()).unwrap();
             assert_eq!(out.into_bytes(), golden.to_vec(), "{name}");
         }
-        // the term suggestions of a shard result are not read yet
-        let suggest = read_node_query_response(include_bytes!("../testdata/node_query_response_term_suggest.bin"), es());
-        assert!(matches!(suggest, Err(WireError::NotSupported(_))));
+        // the term suggestions of a shard result
+        let r = read_node_query_response(include_bytes!("../testdata/node_query_response_term_suggest.bin"), es()).unwrap();
+        let suggested: Vec<&crate::search::TermSuggestionResult> =
+            r.results.iter().flat_map(|s| s.as_ref().unwrap().as_ref().unwrap().suggest.iter().flatten()).collect();
+        assert!(!suggested.is_empty() && suggested.iter().all(|s| !s.entries.is_empty()), "{suggested:?}");
     }
 
     #[test]

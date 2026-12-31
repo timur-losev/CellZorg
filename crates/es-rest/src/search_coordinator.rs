@@ -52,8 +52,10 @@
 // SearchHit.toInnerXContent does; with rescorers, which the shards run;
 // with a collapse, its groups' top documents merged as TopFieldGroups.
 // merge merges them and its inner hits searched per hit
-// (ExpandSearchPhase, the caller's group searches); a source asking for
-// more (composite sources' scripts, suggestions), an index boost,
+// (ExpandSearchPhase, the caller's group searches); with term
+// suggestions, reduced as this node reduces its own; a source asking for
+// more (composite sources' scripts, phrase and completion suggesters), an
+// index boost,
 // or an alias filter is refused as not supported.
 
 use std::sync::Arc;
@@ -813,6 +815,22 @@ pub(crate) fn search(
     } else {
         None
     };
+    // reducedQueryPhase: the shards' suggestions grouped by name and
+    // reduced (none when no shard sent any)
+    let mut shard_suggestions = Vec::new();
+    for o in &outcomes {
+        if let QueryOutcome::Result(Some(r), _) = o {
+            if let Some(s) = &r.suggest {
+                shard_suggestions.push(crate::suggest::from_wire(s.clone()));
+            }
+        }
+    }
+    let suggest_json = if shard_suggestions.iter().any(|s| !s.is_empty()) {
+        let typed_keys = crate::rest::value_as_bool(params.typed_keys.as_deref(), false)?;
+        Some(crate::suggest::render(&crate::suggest::reduce(shard_suggestions)?, &[], typed_keys))
+    } else {
+        None
+    };
     let took = started.elapsed().as_millis() as i64;
     let failed = failures.len();
     let mut out = format!(r#"{{"took":{took},"timed_out":{}"#, stats.timed_out);
@@ -847,6 +865,10 @@ pub(crate) fn search(
     if let Some(a) = aggs_json {
         out.push_str(r#","aggregations":"#);
         out.push_str(&a);
+    }
+    if let Some(s) = suggest_json {
+        out.push(',');
+        out.push_str(&s);
     }
     out.push('}');
     Ok(Response::json(200, out))
