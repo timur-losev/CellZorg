@@ -52,12 +52,12 @@
 // SearchHit.toInnerXContent does; with rescorers, which the shards run;
 // with a collapse, its groups' top documents merged as TopFieldGroups.
 // merge merges them and its inner hits searched per hit
-// (ExpandSearchPhase, the caller's group searches); with term
+// (ExpandSearchPhase, the caller's group searches); with term and phrase
 // suggestions, reduced as this node reduces its own; with index boosts,
 // each shard request carrying its index's; with script and geo distance
 // sorts, their merged fields as Lucene.rewriteMergeSortField gives them
 // (a single point's distance missing as +Infinity); a source asking for more
-// (composite sources' scripts, phrase and completion suggesters) or an
+// (composite sources' scripts, completion suggesters) or an
 // alias filter is refused as not supported.
 
 use std::sync::Arc;

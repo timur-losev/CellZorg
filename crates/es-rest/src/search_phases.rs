@@ -194,7 +194,7 @@ struct ShardOutcome {
     /// each rescorer's rescored documents (RescoreDocIds)
     rescored: Vec<(i32, Vec<i32>)>,
     /// the shard's suggestions
-    suggest: Option<Vec<es_transport::search::TermSuggestionResult>>,
+    suggest: Option<Vec<es_transport::search::SuggestionResult>>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo

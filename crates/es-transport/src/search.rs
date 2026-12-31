@@ -14,7 +14,10 @@
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,QueryRescoreMode,ScriptRescorerBuilder}.java
 //   search/collapse/CollapseBuilder.java, index/query/InnerHitBuilder.java
 //   search/suggest/{SuggestBuilder,SuggestionBuilder,SortBy,Suggest}.java,
-//     search/suggest/term/{TermSuggestionBuilder,TermSuggestion}.java
+//     search/suggest/term/{TermSuggestionBuilder,TermSuggestion}.java,
+//     search/suggest/phrase/{PhraseSuggestionBuilder,PhraseSuggestion,
+//     DirectCandidateGeneratorBuilder,SmoothingModel,StupidBackoff,Laplace,
+//     LinearInterpolation,NoisyChannelSpellChecker}.java
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
 //   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
@@ -954,8 +957,214 @@ pub struct SuggestionBuilder {
     pub analyzer: Option<String>,
     pub size: Option<i32>,
     pub shard_size: Option<i32>,
-    pub term: TermSuggestionOptions,
+    pub options: SuggesterOptions,
 }
+
+/// The suggester of a SuggestionBuilder (its writeable name) and its own
+/// options
+#[derive(Debug, Clone, PartialEq)]
+pub enum SuggesterOptions {
+    Term(TermSuggestionOptions),
+    Phrase(PhraseSuggestionOptions),
+}
+
+/// PhraseSuggestionBuilder's own options (a collate query is not read or
+/// written here)
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhraseSuggestionOptions {
+    pub max_errors: f32,
+    pub real_word_error_likelihood: f32,
+    pub confidence: f32,
+    pub gram_size: Option<i32>,
+    pub model: Option<SmoothingModel>,
+    pub force_unigrams: bool,
+    pub token_limit: i32,
+    pub pre_tag: Option<String>,
+    pub post_tag: Option<String>,
+    pub separator: String,
+    /// the "direct_generator" candidate generators
+    pub generators: Vec<DirectCandidateGenerator>,
+}
+
+/// A SmoothingModel (a named writeable)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SmoothingModel {
+    StupidBackoff { discount: f64 },
+    Laplace { alpha: f64 },
+    Linear { trigram: f64, bigram: f64, unigram: f64 },
+}
+
+/// DirectCandidateGeneratorBuilder: each option as given (None: unset)
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DirectCandidateGenerator {
+    pub field: String,
+    pub suggest_mode: Option<String>,
+    pub accuracy: Option<f32>,
+    pub size: Option<i32>,
+    pub sort: Option<String>,
+    pub string_distance: Option<String>,
+    pub max_edits: Option<i32>,
+    pub max_inspections: Option<i32>,
+    pub max_term_freq: Option<f32>,
+    pub prefix_length: Option<i32>,
+    pub min_word_length: Option<i32>,
+    pub min_doc_freq: Option<f32>,
+    pub pre_filter: Option<String>,
+    pub post_filter: Option<String>,
+}
+
+impl DirectCandidateGenerator {
+    fn read(input: &mut StreamIn<'_>) -> Result<DirectCandidateGenerator> {
+        Ok(DirectCandidateGenerator {
+            field: input.read_string()?,
+            suggest_mode: input.read_optional_string()?,
+            accuracy: input.read_optional_float()?,
+            size: input.read_optional_vint()?,
+            sort: input.read_optional_string()?,
+            string_distance: input.read_optional_string()?,
+            max_edits: input.read_optional_vint()?,
+            max_inspections: input.read_optional_vint()?,
+            max_term_freq: input.read_optional_float()?,
+            prefix_length: input.read_optional_vint()?,
+            min_word_length: input.read_optional_vint()?,
+            min_doc_freq: input.read_optional_float()?,
+            pre_filter: input.read_optional_string()?,
+            post_filter: input.read_optional_string()?,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.field);
+        out.write_optional_string(self.suggest_mode.as_deref());
+        out.write_optional_float(self.accuracy);
+        out.write_optional_vint(self.size);
+        out.write_optional_string(self.sort.as_deref());
+        out.write_optional_string(self.string_distance.as_deref());
+        out.write_optional_vint(self.max_edits);
+        out.write_optional_vint(self.max_inspections);
+        out.write_optional_float(self.max_term_freq);
+        out.write_optional_vint(self.prefix_length);
+        out.write_optional_vint(self.min_word_length);
+        out.write_optional_float(self.min_doc_freq);
+        out.write_optional_string(self.pre_filter.as_deref());
+        out.write_optional_string(self.post_filter.as_deref());
+    }
+}
+
+impl PhraseSuggestionOptions {
+    /// PhraseSuggestionBuilder(StreamInput), past SuggestionBuilder's
+    /// common fields
+    fn read(input: &mut StreamIn<'_>) -> Result<PhraseSuggestionOptions> {
+        let max_errors = input.read_float()?;
+        let real_word_error_likelihood = input.read_float()?;
+        let confidence = input.read_float()?;
+        let gram_size = input.read_optional_vint()?;
+        let model = if input.read_bool()? {
+            Some(match input.read_string()?.as_str() {
+                "stupid_backoff" => SmoothingModel::StupidBackoff { discount: input.read_double()? },
+                "laplace" => SmoothingModel::Laplace { alpha: input.read_double()? },
+                "linear" => SmoothingModel::Linear {
+                    trigram: input.read_double()?,
+                    bigram: input.read_double()?,
+                    unigram: input.read_double()?,
+                },
+                other => return not_supported(format!("the [{other}] smoothing model")),
+            })
+        } else {
+            None
+        };
+        let force_unigrams = input.read_bool()?;
+        // the reader clamps a larger token limit to the checker's maximum
+        let token_limit = input.read_vint()?.min(PHRASE_MAX_TOKEN_LIMIT);
+        let pre_tag = input.read_optional_string()?;
+        let post_tag = input.read_optional_string()?;
+        let separator = input.read_string()?;
+        if input.read_bool()? {
+            return not_supported("the [collate] option of the phrase suggester");
+        }
+        // the collate params (null without a collate query), then the
+        // prune flag, always sent and meaningless without a collate query
+        if input.read_generic()? != Generic::Null {
+            return not_supported("the [collate] option of the phrase suggester");
+        }
+        input.read_optional_bool()?;
+        let mut generators = Vec::new();
+        for _ in 0..input.read_vint()?.max(0) {
+            let kind = input.read_string()?;
+            if kind != "direct_generator" {
+                return not_supported(format!("the [{kind}] candidate generator"));
+            }
+            for _ in 0..input.read_vint()?.max(0) {
+                generators.push(DirectCandidateGenerator::read(input)?);
+            }
+        }
+        Ok(PhraseSuggestionOptions {
+            max_errors,
+            real_word_error_likelihood,
+            confidence,
+            gram_size,
+            model,
+            force_unigrams,
+            token_limit,
+            pre_tag,
+            post_tag,
+            separator,
+            generators,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_float(self.max_errors);
+        out.write_float(self.real_word_error_likelihood);
+        out.write_float(self.confidence);
+        out.write_optional_vint(self.gram_size);
+        match self.model {
+            None => out.write_bool(false),
+            Some(m) => {
+                out.write_bool(true);
+                match m {
+                    SmoothingModel::StupidBackoff { discount } => {
+                        out.write_string("stupid_backoff");
+                        out.write_double(discount);
+                    }
+                    SmoothingModel::Laplace { alpha } => {
+                        out.write_string("laplace");
+                        out.write_double(alpha);
+                    }
+                    SmoothingModel::Linear { trigram, bigram, unigram } => {
+                        out.write_string("linear");
+                        out.write_double(trigram);
+                        out.write_double(bigram);
+                        out.write_double(unigram);
+                    }
+                }
+            }
+        }
+        out.write_bool(self.force_unigrams);
+        out.write_vint(self.token_limit);
+        out.write_optional_string(self.pre_tag.as_deref());
+        out.write_optional_string(self.post_tag.as_deref());
+        out.write_string(&self.separator);
+        // no collate query, no collate params (writeMapWithConsistentOrder
+        // of null), the prune flag's default (the reader takes it as a
+        // primitive: never null)
+        out.write_bool(false);
+        out.write_byte(0xff);
+        out.write_optional_bool(Some(false));
+        // writeMap of the generators by type
+        if self.generators.is_empty() {
+            out.write_vint(0);
+        } else {
+            out.write_vint(1);
+            out.write_string("direct_generator");
+            out.write_vint(self.generators.len() as i32);
+            self.generators.iter().for_each(|g| g.write(out));
+        }
+    }
+}
+
+/// NoisyChannelSpellChecker.MAX_TOKEN_LIMIT
+const PHRASE_MAX_TOKEN_LIMIT: i32 = 1000;
 
 /// TermSuggestionBuilder's own options (the enums by ordinal)
 #[derive(Debug, Clone, PartialEq)]
@@ -981,7 +1190,7 @@ impl Suggest {
             let name = input.read_string()?;
             // readNamedWriteable(SuggestionBuilder.class)
             let suggester = input.read_string()?;
-            if suggester != "term" {
+            if suggester != "term" && suggester != "phrase" {
                 return not_supported(format!("the [{suggester}] suggester"));
             }
             let field = input.read_string()?;
@@ -991,6 +1200,11 @@ impl Suggest {
             let analyzer = input.read_optional_string()?;
             let size = input.read_optional_vint()?;
             let shard_size = input.read_optional_vint()?;
+            if suggester == "phrase" {
+                let options = SuggesterOptions::Phrase(PhraseSuggestionOptions::read(input)?);
+                suggestions.push((name, SuggestionBuilder { field, text, prefix, regex, analyzer, size, shard_size, options }));
+                continue;
+            }
             let suggest_mode = input.read_enum(SUGGEST_MODES.len())?;
             let accuracy = input.read_float()?;
             let sort = input.read_enum(SUGGEST_SORTS.len())?;
@@ -1007,7 +1221,8 @@ impl Suggest {
                 min_word_length: input.read_vint()?,
                 min_doc_freq: input.read_float()?,
             };
-            suggestions.push((name, SuggestionBuilder { field, text, prefix, regex, analyzer, size, shard_size, term }));
+            let options = SuggesterOptions::Term(term);
+            suggestions.push((name, SuggestionBuilder { field, text, prefix, regex, analyzer, size, shard_size, options }));
         }
         Ok(Suggest { global_text, suggestions })
     }
@@ -1017,7 +1232,10 @@ impl Suggest {
         out.write_vint(self.suggestions.len() as i32);
         for (name, s) in &self.suggestions {
             out.write_string(name);
-            out.write_string("term");
+            out.write_string(match s.options {
+                SuggesterOptions::Term(_) => "term",
+                SuggesterOptions::Phrase(_) => "phrase",
+            });
             out.write_string(&s.field);
             out.write_optional_string(s.text.as_deref());
             out.write_optional_string(s.prefix.as_deref());
@@ -1025,7 +1243,13 @@ impl Suggest {
             out.write_optional_string(s.analyzer.as_deref());
             out.write_optional_vint(s.size);
             out.write_optional_vint(s.shard_size);
-            let t = &s.term;
+            let t = match &s.options {
+                SuggesterOptions::Term(t) => t,
+                SuggesterOptions::Phrase(p) => {
+                    p.write(out);
+                    continue;
+                }
+            };
             out.write_enum(t.suggest_mode);
             out.write_float(t.accuracy);
             out.write_enum(t.sort);
@@ -1040,37 +1264,78 @@ impl Suggest {
     }
 }
 
-/// A shard's TermSuggestion: its name, size, entries (each token of the
-/// text with its offset, length and options) and sort (SortBy ordinal)
+/// A shard's suggestion: its name, size, entries (each token or phrase of
+/// the text with its offset, length and options) and its suggester's own
+/// field
 #[derive(Debug, Clone, PartialEq)]
-pub struct TermSuggestionResult {
+pub struct SuggestionResult {
     pub name: String,
     pub size: i32,
-    pub entries: Vec<TermSuggestionEntry>,
-    pub sort: usize,
+    pub entries: Vec<SuggestionEntry>,
+    pub kind: SuggestionKind,
+}
+
+/// The suggester of a SuggestionResult (its writeable name)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SuggestionKind {
+    /// TermSuggestion: the SortBy ordinal
+    Term { sort: usize },
+    Phrase,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct TermSuggestionEntry {
+pub struct SuggestionEntry {
     pub text: String,
     pub offset: i32,
     pub length: i32,
-    /// each option's text, score and doc frequency
-    pub options: Vec<(String, f32, i32)>,
+    pub options: Vec<SuggestionOption>,
+    /// PhraseSuggestion.Entry's cutoff score (0 for a term entry, which
+    /// has none)
+    pub cutoff: f64,
 }
 
-impl TermSuggestionResult {
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuggestionOption {
+    pub text: String,
+    pub highlighted: Option<String>,
+    pub score: f32,
+    pub collate_match: Option<bool>,
+    /// a term option's doc frequency (0 for a phrase option)
+    pub freq: i32,
+}
+
+fn read_optional_text(input: &mut StreamIn<'_>) -> Result<Option<String>> {
+    let n = input.read_int()?;
+    if n == -1 {
+        return Ok(None);
+    }
+    if n < 0 {
+        return Err(StreamError(format!("negative text length {n}")).into());
+    }
+    Ok(Some(String::from_utf8_lossy(input.read_bytes(n as usize)?).into_owned()))
+}
+
+fn write_optional_text(s: Option<&str>, out: &mut StreamOut) {
+    match s {
+        None => out.write_int(-1),
+        Some(s) => write_text(s, out),
+    }
+}
+
+impl SuggestionResult {
     /// Suggest(StreamInput): readNamedWriteableCollectionAsList of the
-    /// suggestions, each a term suggestion (another suggester's result is
-    /// not read yet)
-    pub fn read_all(input: &mut StreamIn<'_>) -> Result<Vec<TermSuggestionResult>> {
+    /// suggestions, each a term or phrase suggestion (a completion
+    /// suggestion is not read yet)
+    pub fn read_all(input: &mut StreamIn<'_>) -> Result<Vec<SuggestionResult>> {
         let n = input.read_vint()?;
         let mut suggestions = Vec::new();
         for _ in 0..n.max(0) {
             let suggester = input.read_string()?;
-            if suggester != "term" {
-                return not_supported(format!("the [{suggester}] suggestion of a shard's query result"));
-            }
+            let term = match suggester.as_str() {
+                "term" => true,
+                "phrase" => false,
+                _ => return not_supported(format!("the [{suggester}] suggestion of a shard's query result")),
+            };
             let name = input.read_string()?;
             let size = input.read_vint()?;
             let m = input.read_vint()?;
@@ -1082,31 +1347,34 @@ impl TermSuggestionResult {
                 let k = input.read_vint()?;
                 let mut options = Vec::new();
                 for _ in 0..k.max(0) {
+                    // Suggestion.Entry.Option: the text, score,
+                    // highlighted text and collate match
                     let text = read_text(input)?;
                     let score = input.read_float()?;
-                    // a term option has no highlighted text and no collate
-                    // match
-                    if input.read_int()? != -1 {
-                        return not_supported("the highlighted text of a term suggestion's option");
-                    }
-                    if input.read_optional_bool()?.is_some() {
-                        return not_supported("the collate match of a term suggestion's option");
-                    }
-                    options.push((text, score, input.read_vint()?));
+                    let highlighted = read_optional_text(input)?;
+                    let collate_match = input.read_optional_bool()?;
+                    let freq = if term { input.read_vint()? } else { 0 };
+                    options.push(SuggestionOption { text, highlighted, score, collate_match, freq });
                 }
-                entries.push(TermSuggestionEntry { text, offset, length, options });
+                let cutoff = if term { 0.0 } else { input.read_double()? };
+                entries.push(SuggestionEntry { text, offset, length, options, cutoff });
             }
-            let sort = input.read_enum(SUGGEST_SORTS.len())?;
-            suggestions.push(TermSuggestionResult { name, size, entries, sort });
+            let kind = if term {
+                SuggestionKind::Term { sort: input.read_enum(SUGGEST_SORTS.len())? }
+            } else {
+                SuggestionKind::Phrase
+            };
+            suggestions.push(SuggestionResult { name, size, entries, kind });
         }
         Ok(suggestions)
     }
 
     /// Suggest.writeTo: writeNamedWriteableCollection of the suggestions
-    pub fn write_all(suggestions: &[TermSuggestionResult], out: &mut StreamOut) {
+    pub fn write_all(suggestions: &[SuggestionResult], out: &mut StreamOut) {
         out.write_vint(suggestions.len() as i32);
         for s in suggestions {
-            out.write_string("term");
+            let term = matches!(s.kind, SuggestionKind::Term { .. });
+            out.write_string(if term { "term" } else { "phrase" });
             out.write_string(&s.name);
             out.write_vint(s.size);
             out.write_vint(s.entries.len() as i32);
@@ -1115,16 +1383,22 @@ impl TermSuggestionResult {
                 out.write_vint(e.offset);
                 out.write_vint(e.length);
                 out.write_vint(e.options.len() as i32);
-                for (text, score, freq) in &e.options {
-                    write_text(text, out);
-                    out.write_float(*score);
-                    // no highlighted text (writeOptionalText: -1), no collate match
-                    out.write_int(-1);
-                    out.write_optional_bool(None);
-                    out.write_vint(*freq);
+                for o in &e.options {
+                    write_text(&o.text, out);
+                    out.write_float(o.score);
+                    write_optional_text(o.highlighted.as_deref(), out);
+                    out.write_optional_bool(o.collate_match);
+                    if term {
+                        out.write_vint(o.freq);
+                    }
+                }
+                if !term {
+                    out.write_double(e.cutoff);
                 }
             }
-            out.write_enum(s.sort);
+            if let SuggestionKind::Term { sort } = s.kind {
+                out.write_enum(sort);
+            }
         }
     }
 }
@@ -2757,6 +3031,77 @@ mod tests {
         let back = SearchSource::read(&mut StreamIn::new(&bytes), v9610006()).unwrap();
         assert_eq!(back, source);
         assert_eq!((SCRIPT_SORT_TYPES[1], DISTANCE_UNITS[3]), ("number", "km"));
+    }
+
+    #[test]
+    fn phrase_suggestions_read_and_write_back() {
+        let phrase = PhraseSuggestionOptions {
+            max_errors: 2.0,
+            real_word_error_likelihood: 0.95,
+            confidence: 0.0,
+            gram_size: Some(2),
+            model: Some(SmoothingModel::Linear { trigram: 0.5, bigram: 0.3, unigram: 0.2 }),
+            force_unigrams: false,
+            token_limit: 10,
+            pre_tag: Some("<em>".into()),
+            post_tag: Some("</em>".into()),
+            separator: " ".into(),
+            generators: vec![DirectCandidateGenerator {
+                field: "t".into(),
+                suggest_mode: Some("always".into()),
+                min_word_length: Some(2),
+                ..Default::default()
+            }],
+        };
+        let builder = |options| SuggestionBuilder {
+            field: "t".into(),
+            text: Some("rad fax".into()),
+            prefix: None,
+            regex: None,
+            analyzer: None,
+            size: Some(3),
+            shard_size: None,
+            options,
+        };
+        let suggest = Suggest {
+            global_text: None,
+            suggestions: vec![
+                ("p".into(), builder(SuggesterOptions::Phrase(phrase.clone()))),
+                ("q".into(), builder(SuggesterOptions::Phrase(PhraseSuggestionOptions { model: None, generators: Vec::new(), ..phrase }))),
+            ],
+        };
+        let source = SearchSource { suggest: Some(suggest), ..Default::default() };
+        let mut out = StreamOut::new();
+        source.write(&mut out, v9610006());
+        let bytes = out.into_bytes();
+        assert_eq!(SearchSource::read(&mut StreamIn::new(&bytes), v9610006()).unwrap(), source);
+
+        // a phrase result: each option's highlighted text, each entry's
+        // cutoff score, no doc frequencies and no sort
+        let results = vec![SuggestionResult {
+            name: "p".into(),
+            size: 3,
+            entries: vec![SuggestionEntry {
+                text: "rad fax".into(),
+                offset: 0,
+                length: 7,
+                options: vec![SuggestionOption {
+                    text: "red fox".into(),
+                    highlighted: Some("<em>red fox</em>".into()),
+                    score: 0.5,
+                    collate_match: None,
+                    freq: 0,
+                }],
+                cutoff: 4.9e-324,
+            }],
+            kind: SuggestionKind::Phrase,
+        }];
+        let mut out = StreamOut::new();
+        SuggestionResult::write_all(&results, &mut out);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(SuggestionResult::read_all(&mut input).unwrap(), results);
+        assert_eq!(input.remaining(), 0);
     }
 
     // the body of a search request an Elasticsearch 9.6.0 node sent to a

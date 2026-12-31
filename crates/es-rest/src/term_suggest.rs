@@ -348,11 +348,11 @@ fn option_compare(sort: Comparator, a: &TermOption, b: &TermOption) -> std::cmp:
 impl TermSuggestion {
     /// The suggestion in its wire form (a shard's, unreduced)
     /// A shard's TermSuggestion as another node sent it
-    pub(crate) fn from_wire(r: es_transport::search::TermSuggestionResult) -> TermSuggestion {
+    pub(crate) fn from_wire(r: es_transport::search::SuggestionResult, sort: usize) -> TermSuggestion {
         TermSuggestion {
             name: r.name,
             size: r.size.max(0) as usize,
-            sort: if r.sort == 1 { Comparator::Frequency } else { Comparator::Score },
+            sort: if sort == 1 { Comparator::Frequency } else { Comparator::Score },
             entries: r
                 .entries
                 .into_iter()
@@ -360,30 +360,43 @@ impl TermSuggestion {
                     text: e.text,
                     offset: e.offset.max(0) as usize,
                     length: e.length.max(0) as usize,
-                    options: e.options.into_iter().map(|(text, score, freq)| TermOption { text, score, freq }).collect(),
+                    options: e.options.into_iter().map(|o| TermOption { text: o.text, score: o.score, freq: o.freq }).collect(),
                 })
                 .collect(),
         }
     }
 
-    pub(crate) fn wire(&self) -> es_transport::search::TermSuggestionResult {
-        es_transport::search::TermSuggestionResult {
+    pub(crate) fn wire(&self) -> es_transport::search::SuggestionResult {
+        es_transport::search::SuggestionResult {
             name: self.name.clone(),
             size: self.size as i32,
             entries: self
                 .entries
                 .iter()
-                .map(|e| es_transport::search::TermSuggestionEntry {
+                .map(|e| es_transport::search::SuggestionEntry {
                     text: e.text.clone(),
                     offset: e.offset as i32,
                     length: e.length as i32,
-                    options: e.options.iter().map(|o| (o.text.clone(), o.score, o.freq)).collect(),
+                    options: e
+                        .options
+                        .iter()
+                        .map(|o| es_transport::search::SuggestionOption {
+                            text: o.text.clone(),
+                            highlighted: None,
+                            score: o.score,
+                            collate_match: None,
+                            freq: o.freq,
+                        })
+                        .collect(),
+                    cutoff: 0.0,
                 })
                 .collect(),
             // SortBy's ordinals: SCORE, FREQUENCY
-            sort: match self.sort {
-                Comparator::Score => 0,
-                Comparator::Frequency => 1,
+            kind: es_transport::search::SuggestionKind::Term {
+                sort: match self.sort {
+                    Comparator::Score => 0,
+                    Comparator::Frequency => 1,
+                },
             },
         }
     }

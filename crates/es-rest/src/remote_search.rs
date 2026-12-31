@@ -204,7 +204,7 @@ pub(crate) struct ShardRun {
     /// each rescorer's rescored documents (RescoreDocIds)
     pub rescored: Vec<(i32, Vec<i32>)>,
     /// the shard's suggestions, unreduced, when the search suggests
-    pub suggest: Option<Vec<search::TermSuggestionResult>>,
+    pub suggest: Option<Vec<search::SuggestionResult>>,
 }
 
 pub(crate) fn run_shard(node: &Node, request: &SearchRequest, statistics: Option<Arc<SearcherStatistics>>) -> Result<ShardRun, EsException> {
@@ -577,6 +577,83 @@ fn inner_hit_json(h: &search::InnerHit) -> Result<Value, EsException> {
     Ok(Value::Object(o))
 }
 
+/// PhraseSuggestionBuilder.innerToXContent (a collate query is never
+/// read off the wire here)
+fn phrase_json(p: &search::PhraseSuggestionOptions, t: &mut Map<String, Value>) -> Result<(), EsException> {
+    let float = |f: f32| generic_json(&Generic::Float(f));
+    t.insert("real_word_error_likelihood".into(), float(p.real_word_error_likelihood)?);
+    t.insert("confidence".into(), float(p.confidence)?);
+    t.insert("separator".into(), Value::from(p.separator.as_str()));
+    t.insert("max_errors".into(), float(p.max_errors)?);
+    if let Some(g) = p.gram_size {
+        t.insert("gram_size".into(), Value::from(g));
+    }
+    t.insert("force_unigrams".into(), Value::from(p.force_unigrams));
+    t.insert("token_limit".into(), Value::from(p.token_limit));
+    if !p.generators.is_empty() {
+        let mut gens = Vec::new();
+        for g in &p.generators {
+            // DirectCandidateGeneratorBuilder.toXContent: each option set
+            let mut o = Map::new();
+            o.insert("field".into(), Value::from(g.field.as_str()));
+            let put_f = |o: &mut Map<String, Value>, k: &str, v: Option<f32>| -> Result<(), EsException> {
+                if let Some(v) = v {
+                    o.insert(k.into(), float(v)?);
+                }
+                Ok(())
+            };
+            put_f(&mut o, "accuracy", g.accuracy)?;
+            let put_i = |o: &mut Map<String, Value>, k: &str, v: Option<i32>| {
+                if let Some(v) = v {
+                    o.insert(k.into(), Value::from(v));
+                }
+            };
+            put_i(&mut o, "max_edits", g.max_edits);
+            put_i(&mut o, "max_inspections", g.max_inspections);
+            put_f(&mut o, "max_term_freq", g.max_term_freq)?;
+            put_i(&mut o, "min_word_length", g.min_word_length);
+            put_f(&mut o, "min_doc_freq", g.min_doc_freq)?;
+            let put_s = |o: &mut Map<String, Value>, k: &str, v: &Option<String>| {
+                if let Some(v) = v {
+                    o.insert(k.into(), Value::from(v.as_str()));
+                }
+            };
+            put_s(&mut o, "pre_filter", &g.pre_filter);
+            put_i(&mut o, "prefix_length", g.prefix_length);
+            put_s(&mut o, "post_filter", &g.post_filter);
+            put_s(&mut o, "suggest_mode", &g.suggest_mode);
+            put_i(&mut o, "size", g.size);
+            put_s(&mut o, "sort", &g.sort);
+            put_s(&mut o, "string_distance", &g.string_distance);
+            gens.push(Value::Object(o));
+        }
+        t.insert("direct_generator".into(), Value::Array(gens));
+    }
+    if let Some(model) = p.model {
+        let (name, params) = match model {
+            search::SmoothingModel::StupidBackoff { discount } => ("stupid_backoff", vec![("discount", discount)]),
+            search::SmoothingModel::Laplace { alpha } => ("laplace", vec![("alpha", alpha)]),
+            search::SmoothingModel::Linear { trigram, bigram, unigram } => {
+                ("linear", vec![("trigram_lambda", trigram), ("bigram_lambda", bigram), ("unigram_lambda", unigram)])
+            }
+        };
+        let mut inner = Map::new();
+        for (k, v) in params {
+            inner.insert(k.into(), generic_json(&Generic::Double(v))?);
+        }
+        let mut s = Map::new();
+        s.insert(name.into(), Value::Object(inner));
+        t.insert("smoothing".into(), Value::Object(s));
+    }
+    if let Some(pre) = &p.pre_tag {
+        let mut h = Map::new();
+        h.insert("pre_tag".into(), Value::from(pre.as_str()));
+        h.insert("post_tag".into(), p.post_tag.as_deref().map(Value::from).unwrap_or(Value::Null));
+        t.insert("highlight".into(), Value::Object(h));
+    }
+    Ok(())
+}
+
 /// RescorerBuilder.toXContent: the window size when given, then the
 /// SuggestBuilder.toXContent: the global text, then each suggestion
 /// under its name, its suggester's options under the suggester's name
@@ -603,7 +680,15 @@ fn suggest_json(s: &search::Suggest) -> Result<Value, EsException> {
         if let Some(shard_size) = b.shard_size {
             t.insert("shard_size".into(), Value::from(shard_size));
         }
-        let term = &b.term;
+        let term = match &b.options {
+            search::SuggesterOptions::Term(term) => term,
+            search::SuggesterOptions::Phrase(p) => {
+                phrase_json(p, &mut t)?;
+                o.insert("phrase".into(), Value::Object(t));
+                m.insert(name.clone(), Value::Object(o));
+                continue;
+            }
+        };
         t.insert("suggest_mode".into(), Value::from(search::SUGGEST_MODES[term.suggest_mode]));
         t.insert("accuracy".into(), generic_json(&Generic::Float(term.accuracy))?);
         t.insert("sort".into(), Value::from(search::SUGGEST_SORTS[term.sort]));

@@ -120,6 +120,49 @@ impl Default for PhraseSpec {
     }
 }
 
+impl PhraseSpec {
+    /// PhraseSuggestionBuilder.doWriteTo's options
+    pub(crate) fn wire_options(&self) -> es_transport::search::PhraseSuggestionOptions {
+        use es_transport::search::SmoothingModel as W;
+        es_transport::search::PhraseSuggestionOptions {
+            max_errors: self.max_errors,
+            real_word_error_likelihood: self.real_word_error_likelihood,
+            confidence: self.confidence,
+            gram_size: self.gram_size,
+            model: self.model.map(|m| match m {
+                Model::StupidBackoff(discount) => W::StupidBackoff { discount },
+                Model::Laplace(alpha) => W::Laplace { alpha },
+                Model::Linear { trigram, bigram, unigram } => W::Linear { trigram, bigram, unigram },
+            }),
+            force_unigrams: self.force_unigrams,
+            token_limit: self.token_limit,
+            pre_tag: self.pre_tag.clone(),
+            post_tag: self.post_tag.clone(),
+            separator: self.separator.clone(),
+            generators: self
+                .generators
+                .iter()
+                .map(|g| es_transport::search::DirectCandidateGenerator {
+                    field: g.field.clone(),
+                    suggest_mode: g.suggest_mode.clone(),
+                    accuracy: g.accuracy,
+                    size: g.size,
+                    sort: g.sort.clone(),
+                    string_distance: g.string_distance.clone(),
+                    max_edits: g.max_edits,
+                    max_inspections: g.max_inspections,
+                    max_term_freq: g.max_term_freq,
+                    prefix_length: g.prefix_length,
+                    min_word_length: g.min_word_length,
+                    min_doc_freq: g.min_doc_freq,
+                    pre_filter: g.pre_filter.clone(),
+                    post_filter: g.post_filter.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // Parsing: PhraseSuggestionBuilder.fromXContent walks the parser's tokens
 // by hand, and its nested loops end at the first END_OBJECT they meet, so
@@ -1416,6 +1459,61 @@ pub(crate) struct PhraseSuggestion {
     pub(crate) name: String,
     size: usize,
     entries: Vec<PhraseEntry>,
+}
+
+impl PhraseSuggestion {
+    /// A shard's PhraseSuggestion as another node sent it
+    pub(crate) fn from_wire(r: es_transport::search::SuggestionResult) -> PhraseSuggestion {
+        PhraseSuggestion {
+            name: r.name,
+            size: r.size.max(0) as usize,
+            entries: r
+                .entries
+                .into_iter()
+                .map(|e| PhraseEntry {
+                    text: e.text,
+                    offset: e.offset.max(0) as usize,
+                    length: e.length.max(0) as usize,
+                    cutoff: e.cutoff,
+                    options: e
+                        .options
+                        .into_iter()
+                        .map(|o| PhraseOption { text: o.text, highlighted: o.highlighted, score: o.score })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The suggestion in its wire form (a shard's, unreduced)
+    pub(crate) fn wire(&self) -> es_transport::search::SuggestionResult {
+        es_transport::search::SuggestionResult {
+            name: self.name.clone(),
+            size: self.size as i32,
+            entries: self
+                .entries
+                .iter()
+                .map(|e| es_transport::search::SuggestionEntry {
+                    text: e.text.clone(),
+                    offset: e.offset as i32,
+                    length: e.length as i32,
+                    options: e
+                        .options
+                        .iter()
+                        .map(|o| es_transport::search::SuggestionOption {
+                            text: o.text.clone(),
+                            highlighted: o.highlighted.clone(),
+                            score: o.score,
+                            collate_match: None,
+                            freq: 0,
+                        })
+                        .collect(),
+                    cutoff: e.cutoff,
+                })
+                .collect(),
+            kind: es_transport::search::SuggestionKind::Phrase,
+        }
+    }
 }
 
 impl PhraseContext {

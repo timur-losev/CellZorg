@@ -386,7 +386,7 @@ impl ShardQueryResult {
         // the aggregations (a DelayableWriteable), unless the node's
         // reduction consumed them
         let aggs = if input.read_bool()? { Some(crate::aggregations::read_delayable_aggregations(input, version)?) } else { None };
-        let suggest = if input.read_bool()? { Some(crate::search::TermSuggestionResult::read_all(input)?) } else { None };
+        let suggest = if input.read_bool()? { Some(crate::search::SuggestionResult::read_all(input)?) } else { None };
         let timed_out = input.read_bool()?;
         let terminated_early = input.read_optional_bool()?;
         if input.read_bool()? {
@@ -765,7 +765,7 @@ mod tests {
         }
         // the term suggestions of a shard result
         let r = read_node_query_response(include_bytes!("../testdata/node_query_response_term_suggest.bin"), es()).unwrap();
-        let suggested: Vec<&crate::search::TermSuggestionResult> =
+        let suggested: Vec<&crate::search::SuggestionResult> =
             r.results.iter().flat_map(|s| s.as_ref().unwrap().as_ref().unwrap().suggest.iter().flatten()).collect();
         assert!(!suggested.is_empty() && suggested.iter().all(|s| !s.entries.is_empty()), "{suggested:?}");
     }

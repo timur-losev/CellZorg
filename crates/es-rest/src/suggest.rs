@@ -123,27 +123,29 @@ impl Suggester {
 
 impl SuggestSection {
     /// SuggestBuilder as the transport writes it: the global text and the
-    /// suggestions in the order of its HashMap; a suggester other than
-    /// the term suggester has no wire form here yet
+    /// suggestions in the order of its HashMap; the completion suggester
+    /// has no wire form here yet
     pub(crate) fn wire(&self) -> Result<es_transport::search::Suggest, String> {
+        use es_transport::search::SuggesterOptions;
         let mut suggestions = Vec::with_capacity(self.suggestions.len());
         for (name, s) in &self.suggestions {
-            let term = match &s.suggester {
-                Suggester::Term(t) => t,
+            let options = match &s.suggester {
+                Suggester::Term(t) => SuggesterOptions::Term(t.wire_options()),
+                Suggester::Phrase(p) => SuggesterOptions::Phrase(p.wire_options()),
                 Suggester::Completion(_) => return Err("the [completion] suggester".into()),
-                Suggester::Phrase(_) => return Err("the [phrase] suggester".into()),
             };
+            let (field, analyzer, size, shard_size) = s.suggester.common();
             suggestions.push((
                 name.clone(),
                 es_transport::search::SuggestionBuilder {
-                    field: term.field.clone(),
+                    field: field.to_string(),
                     text: s.text.clone(),
                     prefix: s.prefix.clone(),
                     regex: s.regex.clone(),
-                    analyzer: term.analyzer.clone(),
-                    size: term.size,
-                    shard_size: term.shard_size,
-                    term: term.wire_options(),
+                    analyzer: analyzer.map(str::to_string),
+                    size,
+                    shard_size,
+                    options,
                 },
             ));
         }
@@ -928,21 +930,27 @@ impl ShardSuggestion {
     }
 }
 
-/// A shard's term suggestions as another node sent them
-pub(crate) fn from_wire(list: Vec<es_transport::search::TermSuggestionResult>) -> Vec<ShardSuggestion> {
-    list.into_iter().map(|t| ShardSuggestion::Term(crate::term_suggest::TermSuggestion::from_wire(t))).collect()
+/// A shard's term and phrase suggestions as another node sent them
+pub(crate) fn from_wire(list: Vec<es_transport::search::SuggestionResult>) -> Vec<ShardSuggestion> {
+    use es_transport::search::SuggestionKind;
+    list.into_iter()
+        .map(|s| match s.kind {
+            SuggestionKind::Term { sort } => ShardSuggestion::Term(crate::term_suggest::TermSuggestion::from_wire(s, sort)),
+            SuggestionKind::Phrase => ShardSuggestion::Phrase(crate::phrase_suggest::PhraseSuggestion::from_wire(s)),
+        })
+        .collect()
 }
 
 /// A shard's suggestions in their wire form: ordered by name (as Suggest
-/// sorts them), each a term suggestion; another suggester's result has
-/// no wire form here yet
-pub(crate) fn wire_suggestions(mut list: Vec<ShardSuggestion>) -> Result<Vec<es_transport::search::TermSuggestionResult>, String> {
+/// sorts them), each a term or phrase suggestion; a completion
+/// suggestion has no wire form here yet
+pub(crate) fn wire_suggestions(mut list: Vec<ShardSuggestion>) -> Result<Vec<es_transport::search::SuggestionResult>, String> {
     list.sort_by(|a, b| a.name().encode_utf16().cmp(b.name().encode_utf16()));
     list.iter()
         .map(|s| match s {
             ShardSuggestion::Term(t) => Ok(t.wire()),
+            ShardSuggestion::Phrase(p) => Ok(p.wire()),
             ShardSuggestion::Completion(_) => Err("the [completion] suggester".to_string()),
-            ShardSuggestion::Phrase(_) => Err("the [phrase] suggester".to_string()),
         })
         .collect()
 }
@@ -1383,30 +1391,76 @@ mod tests {
 
     #[test]
     fn term_suggestions_go_on_the_wire_and_come_back() {
+        use es_transport::search::{SuggesterOptions, SuggestionEntry, SuggestionKind, SuggestionOption, SuggestionResult};
+        let term_of = |o: &SuggesterOptions| match o {
+            SuggesterOptions::Term(t) => t.clone(),
+            other => panic!("a term suggester: {other:?}"),
+        };
         let n = node(r#"{"text":"g","t":{"term":{"field":"f","suggest_mode":"always","sort":"frequency","string_distance":"ngram","max_edits":1,"size":2}}}"#);
         let w = parse(&n).unwrap().wire().unwrap();
         assert_eq!(w.global_text.as_deref(), Some("g"));
         let (name, t) = &w.suggestions[0];
         assert_eq!((name.as_str(), t.field.as_str(), t.size, t.text.as_deref()), ("t", "f", Some(2), None));
-        assert_eq!((t.term.suggest_mode, t.term.sort, t.term.string_distance, t.term.max_edits), (2, 1, 4, 1));
+        let o = term_of(&t.options);
+        assert_eq!((o.suggest_mode, o.sort, o.string_distance, o.max_edits), (2, 1, 4, 1));
         // TermSuggestionBuilder's defaults
         let w = parse(&node(r#"{"t":{"text":"x","term":{"field":"f"}}}"#)).unwrap().wire().unwrap();
-        let o = &w.suggestions[0].1.term;
+        let o = term_of(&w.suggestions[0].1.options);
         assert_eq!((o.suggest_mode, o.accuracy, o.sort, o.string_distance), (0, 0.5, 0, 0));
         assert_eq!((o.max_edits, o.max_inspections, o.max_term_freq, o.prefix_length, o.min_word_length, o.min_doc_freq), (2, 5, 0.01, 1, 4, 0.0));
-        // another suggester has no wire form yet
-        let n = node(r#"{"p":{"text":"x","phrase":{"field":"f"}}}"#);
-        assert_eq!(parse(&n).unwrap().wire().unwrap_err(), "the [phrase] suggester");
+        // the completion suggester has no wire form yet
+        let n = node(r#"{"c":{"prefix":"x","completion":{"field":"f"}}}"#);
+        assert_eq!(parse(&n).unwrap().wire().unwrap_err(), "the [completion] suggester");
         // a shard's result read back is what it wrote
-        let shard = es_transport::search::TermSuggestionResult {
+        let option = |text: &str, highlighted: Option<&str>, score, freq| SuggestionOption {
+            text: text.into(),
+            highlighted: highlighted.map(str::to_string),
+            score,
+            collate_match: None,
+            freq,
+        };
+        let shard = SuggestionResult {
             name: "t".into(),
             size: 2,
-            entries: vec![es_transport::search::TermSuggestionEntry { text: "rad".into(), offset: 0, length: 3, options: vec![("red".into(), 0.6, 4)] }],
-            sort: 1,
+            entries: vec![SuggestionEntry { text: "rad".into(), offset: 0, length: 3, options: vec![option("red", None, 0.6, 4)], cutoff: 0.0 }],
+            kind: SuggestionKind::Term { sort: 1 },
         };
-        let back = from_wire(vec![shard.clone()]);
+        let phrase = SuggestionResult {
+            name: "p".into(),
+            size: 5,
+            entries: vec![SuggestionEntry {
+                text: "rad fox".into(),
+                offset: 0,
+                length: 7,
+                options: vec![option("red fox", Some("<em>red</em> fox"), 0.25, 0)],
+                cutoff: 0.003,
+            }],
+            kind: SuggestionKind::Phrase,
+        };
+        let back = from_wire(vec![shard.clone(), phrase.clone()]);
         let ShardSuggestion::Term(t) = &back[0] else { panic!("a term suggestion") };
         assert_eq!(t.wire(), shard);
+        let ShardSuggestion::Phrase(p) = &back[1] else { panic!("a phrase suggestion") };
+        assert_eq!(p.wire(), phrase);
+    }
+
+    #[test]
+    fn phrase_suggestions_go_on_the_wire() {
+        use es_transport::search::{SmoothingModel, SuggesterOptions};
+        let n = node(r#"{"p":{"text":"x","phrase":{"field":"f","size":3,"gram_size":2,"highlight":{"pre_tag":"<b>","post_tag":"</b>"},"smoothing":{"laplace":{"alpha":0.7}},"direct_generator":[{"field":"f","suggest_mode":"always","min_word_length":2}]}}}"#);
+        let w = parse(&n).unwrap().wire().unwrap();
+        let (name, b) = &w.suggestions[0];
+        assert_eq!((name.as_str(), b.field.as_str(), b.size, b.text.as_deref()), ("p", "f", Some(3), Some("x")));
+        let SuggesterOptions::Phrase(p) = &b.options else { panic!("a phrase suggester") };
+        assert_eq!((p.gram_size, p.pre_tag.as_deref(), p.post_tag.as_deref()), (Some(2), Some("<b>"), Some("</b>")));
+        assert_eq!(p.model, Some(SmoothingModel::Laplace { alpha: 0.7 }));
+        assert_eq!(p.generators.len(), 1);
+        assert_eq!((p.generators[0].suggest_mode.as_deref(), p.generators[0].min_word_length, p.generators[0].size), (Some("always"), Some(2), None));
+        // PhraseSuggestionBuilder's defaults
+        let w = parse(&node(r#"{"p":{"text":"x","phrase":{"field":"f"}}}"#)).unwrap().wire().unwrap();
+        let SuggesterOptions::Phrase(p) = &w.suggestions[0].1.options else { panic!("a phrase suggester") };
+        assert_eq!((p.max_errors, p.real_word_error_likelihood, p.confidence, p.separator.as_str()), (0.5, 0.95, 1.0, " "));
+        assert_eq!((p.gram_size, p.model, p.force_unigrams, p.token_limit, p.generators.len()), (None, None, true, 10, 0));
     }
 
     #[test]

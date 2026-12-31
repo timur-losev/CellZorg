@@ -384,7 +384,7 @@ pub struct ShardQueryResult {
     /// held, in the order they are written
     pub rescore_doc_ids: Vec<(i32, Vec<i32>)>,
     /// the shard's suggestions (term suggestions), unreduced
-    pub suggest: Option<Vec<crate::search::TermSuggestionResult>>,
+    pub suggest: Option<Vec<crate::search::SuggestionResult>>,
     /// a suggest-only search's result: its empty top documents come with
     /// an empty array of sort value formats (not none), its top documents
     /// staying score documents
@@ -463,7 +463,7 @@ impl ShardQueryResult {
         match &self.suggest {
             Some(s) => {
                 out.write_bool(true);
-                crate::search::TermSuggestionResult::write_all(s, out);
+                crate::search::SuggestionResult::write_all(s, out);
             }
             None => out.write_bool(false),
         }
@@ -1482,7 +1482,10 @@ mod tests {
         let got: Vec<_> = suggest
             .suggestions
             .iter()
-            .map(|(name, s)| (name.as_str(), s.field.as_str(), s.text.is_none(), s.term.min_word_length, s.term.max_edits, s.term.string_distance, s.term.accuracy))
+            .map(|(name, s)| {
+                let crate::search::SuggesterOptions::Term(t) = &s.options else { panic!("a term suggester") };
+                (name.as_str(), s.field.as_str(), s.text.is_none(), t.min_word_length, t.max_edits, t.string_distance, t.accuracy)
+            })
             .collect();
         // the coordinating node sends them ordered by name; the defaults
         // (accuracy 0.5, min_word_length 4, max_edits 2) go on the wire
@@ -1853,11 +1856,17 @@ mod tests {
                 service_time_ewma: -1,
                 node_queue_size: -1,
                 rescore_doc_ids: Vec::new(),
-                suggest: Some(vec![crate::search::TermSuggestionResult {
+                suggest: Some(vec![crate::search::SuggestionResult {
                     name: "s1".into(),
                     size: 5,
-                    entries: vec![crate::search::TermSuggestionEntry { text: "fox".into(), offset: 0, length: 3, options: Vec::new() }],
-                    sort: 0,
+                    entries: vec![crate::search::SuggestionEntry {
+                        text: "fox".into(),
+                        offset: 0,
+                        length: 3,
+                        options: Vec::new(),
+                        cutoff: 0.0,
+                    }],
+                    kind: crate::search::SuggestionKind::Term { sort: 0 },
                 }]),
                 empty_sort_formats: true,
                 aggs: None,
