@@ -20,6 +20,11 @@
 //   SearchTransportService.java (sendExecuteQuery: a one-shard search's
 //     query fetches its hits at once; sendExecuteFetch, sendFreeContext)
 //   TransportSearchAction.java (buildIndexAliasFilters)
+//   SearchScrollQueryThenFetchAsyncAction.java, SearchScrollQueryAndFetchAsyncAction.java,
+//     SearchScrollAsyncAction.java (a scroll's rounds over its contexts),
+//     TransportSearchHelper.java (buildScrollId), SearchPhaseController.java
+//     (getLastEmittedDocPerShard), FetchSearchPhase.java (a scroll's fetch
+//     names each shard's last emitted document, its contexts stay)
 //   SearchDfsQueryThenFetchAsyncAction.java, DfsQueryPhase.java (each
 //     shard's DFS phase, their statistics summed, each shard's query with
 //     them in its DFS context, the context released when that fails)
@@ -87,7 +92,7 @@ use es_transport::search_coordination::{
     read_fetch_result, read_node_query_response, read_query_fetch_result, read_query_result, write_free_context_request, FetchResult,
 };
 use es_transport::search_phases::{
-    AliasFilter, ContextId, DocValueFormat, FetchRequest, LuceneSortType, MergeSortField, NodeQueryRequest, OriginalIndices, ScoreDoc,
+    AliasFilter, ContextId, DocValueFormat, FetchRequest, LastEmittedDoc, LuceneSortType, MergeSortField, NodeQueryRequest, OriginalIndices, ScoreDoc,
     ShardQueryResult, ShardSearchRequest, ShardToQuery, SortFieldValue, TopDocs, TopDocsStats, FETCH_ID_ACTION_NAME, FREE_CONTEXT_SCROLL_ACTION_NAME, NODE_QUERY_ACTION_NAME, QUERY_ACTION_NAME,
 };
 use es_transport::version::TransportVersion;
@@ -372,13 +377,20 @@ impl Plan<'_> {
     }
 
     /// The fetch of a shard's documents (search[phase/fetch/id])
-    fn fetch(&self, shard_index: usize, context_id: &ContextId, doc_ids: Vec<i32>, rescore: Vec<(i32, Vec<i32>)>) -> Result<FetchResult, EsException> {
+    fn fetch(
+        &self,
+        shard_index: usize,
+        context_id: &ContextId,
+        doc_ids: Vec<i32>,
+        rescore: Vec<(i32, Vec<i32>)>,
+        last_emitted: Option<LastEmittedDoc>,
+    ) -> Result<FetchResult, EsException> {
         let copy = &self.shards[shard_index].1;
         let version = copy.version();
         let request = FetchRequest {
             context_id: context_id.clone(),
             doc_ids,
-            last_emitted: None,
+            last_emitted,
             shard_request: Some(self.shard_request(shard_index, version)),
             rescore_doc_ids: rescore,
             chunked: false,
@@ -627,6 +639,7 @@ pub(crate) fn search(
     params: &SearchParams,
     count: bool,
     dfs: bool,
+    scroll: Option<i64>,
     original_indices: Vec<String>,
     shards: Vec<CoordinatedShard>,
     allow_partial: bool,
@@ -655,7 +668,8 @@ pub(crate) fn search(
         same_seeds(&mut agg_request.aggs, &tree.aggs);
     }
     let aggs_requested = source.aggregations.is_some();
-    let track_total_hits_up_to = source.track_total_hits_up_to.unwrap_or(TRACK_DEFAULT);
+    // SearchRequest.resolveTrackTotalHitsUpTo: a scroll tracks them all
+    let track_total_hits_up_to = if scroll.is_some() { TRACK_ACCURATE } else { source.track_total_hits_up_to.unwrap_or(TRACK_DEFAULT) };
     let parent_task = crate::tasks::current().map(|t| (node.local.id.clone(), t.id));
     let indices_options = params.indices_options.unwrap_or(crate::indices_options::IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED).to_wire();
     let absolute_start_millis = now_millis();
@@ -665,7 +679,8 @@ pub(crate) fn search(
         indices: original_indices.clone(),
         routing: params.routing.clone(),
         preference: params.preference.clone(),
-        scroll: None,
+        // a scroll's keep alive, in milliseconds
+        scroll: scroll.map(|ms| search::TimeValue { duration: ms, unit: 2 }),
         source: Some(source),
         indices_options,
         request_cache: params.request_cache,
@@ -821,11 +836,416 @@ pub(crate) fn search(
         }
     }
     let outcomes: Vec<QueryOutcome> = outcomes.into_iter().map(|o| o.expect("each shard answered")).collect();
-    // executeNextPhase: the failures, all of the shards' or not allowed
-    let failure_of = |i: usize, e: &EsException| -> ShardFailureOn {
-        let (s, copy) = &plan.shards[i];
-        (s.shard, s.index.clone(), copy.node_id(node), e.clone())
+    // a scroll's id: each shard's context and node, in shard order
+    // (TransportSearchHelper.buildScrollId)
+    let scroll_id = scroll.map(|_| {
+        let contexts: Vec<crate::scroll::ContextIdForNode> = outcomes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| match o {
+                QueryOutcome::Result(Some(r), _) => r.context_id.as_ref().map(|c| crate::scroll::ContextIdForNode {
+                    session_id: c.session_id.clone(),
+                    id: c.id,
+                    node: plan.shards[i].1.node_id(node),
+                }),
+                _ => None,
+            })
+            .collect();
+        crate::scroll::build_scroll_id(num_shards > 1, &contexts)
+    });
+    let request_page = {
+        let s = plan.search.source.as_ref().expect("a source");
+        (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size })
     };
+    // what the scroll's later rounds render with
+    if let Some(id) = &scroll_id {
+        let mut scrolls = coordinated_scrolls().lock().unwrap();
+        scrolls.retain(|_, s| s.last_access.elapsed().as_millis() as i64 <= s.keep_alive_ms);
+        scrolls.insert(
+            id.clone(),
+            CoordinatedScroll {
+                params: params.clone(),
+                agg_request: agg_request.clone(),
+                seq_no_asked,
+                keep_alive_ms: scroll.unwrap_or(0),
+                last_access: Instant::now(),
+            },
+        );
+    }
+    let reduction = Reduction {
+        params,
+        agg_request: &agg_request,
+        aggs_requested,
+        track_total_hits_up_to,
+        allow_partial,
+        count,
+        seq_no_asked,
+        started,
+        request_page,
+        query_phase,
+        scroll_id,
+        scroll: scroll.is_some(),
+    };
+    respond(&reduction, &plan, outcomes, batched, expand)
+}
+
+/// A scroll this node opened over shard copies on joined nodes: what its
+/// rounds render with, the opening search's parameters and aggregations
+/// (Elasticsearch's coordinator reads them off the shards' results), kept
+/// as long as the scroll's keep alive
+struct CoordinatedScroll {
+    params: SearchParams,
+    agg_request: crate::aggs::AggRequest,
+    seq_no_asked: bool,
+    keep_alive_ms: i64,
+    last_access: Instant,
+}
+
+/// The scrolls this node coordinates over copies on joined nodes, by id
+fn coordinated_scrolls() -> &'static std::sync::Mutex<std::collections::HashMap<String, CoordinatedScroll>> {
+    static SCROLLS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, CoordinatedScroll>>> = std::sync::OnceLock::new();
+    SCROLLS.get_or_init(Default::default)
+}
+
+/// A scroll's id names contexts this node coordinates over copies on
+/// joined nodes
+pub(crate) fn forget_scroll(scroll_id: &str) {
+    coordinated_scrolls().lock().unwrap().remove(scroll_id);
+}
+
+/// Where a scroll round's context is: on this node, or on a joined node
+enum RoundCopy {
+    Local,
+    Remote(Arc<Connection>),
+}
+
+/// The contexts of a scroll round and the shards their results name
+struct RoundShards<'a> {
+    node: &'a Node,
+    contexts: Vec<(crate::scroll::ContextIdForNode, RoundCopy)>,
+    targets: Vec<Option<ShardTarget>>,
+    parent_task: search::ParentTask,
+}
+
+impl RoundShards<'_> {
+    fn version(&self, i: usize) -> TransportVersion {
+        match &self.contexts[i].1 {
+            RoundCopy::Local => TransportVersion::current(),
+            RoundCopy::Remote(c) => c.version(),
+        }
+    }
+
+    fn context_id(&self, i: usize) -> ContextId {
+        let c = &self.contexts[i].0;
+        ContextId { id: c.id, session_id: c.session_id.clone(), searcher_id: None }
+    }
+
+    /// SearchScrollQueryThenFetchAsyncAction (search[phase/query/scroll])
+    /// or SearchScrollQueryAndFetchAsyncAction
+    /// (search[phase/query+fetch/scroll]): a shard's round
+    fn query(&self, i: usize, keep_alive_ms: Option<i64>, query_and_fetch: bool) -> Result<(ShardTarget, QueryOutcome), EsException> {
+        let version = self.version(i);
+        let request = es_transport::search_phases::ScrollQueryRequest {
+            parent_task: self.parent_task.clone(),
+            context_id: self.context_id(i),
+            scroll: keep_alive_ms.map(|ms| search::TimeValue { duration: ms, unit: 2 }),
+        };
+        let body = match &self.contexts[i].1 {
+            RoundCopy::Local => crate::search_phases::shard_scroll_round(self.node, &request, version, query_and_fetch)?,
+            RoundCopy::Remote(connection) => {
+                let action = if query_and_fetch {
+                    es_transport::search_phases::QUERY_FETCH_SCROLL_ACTION_NAME
+                } else {
+                    es_transport::search_phases::QUERY_SCROLL_ACTION_NAME
+                };
+                connection.request(action, &request.write_request(), Duration::MAX).map_err(crate::node_fanout::request_cause)?
+            }
+        };
+        if query_and_fetch {
+            let (target, query, fetch) = es_transport::search_coordination::read_scroll_query_fetch_result(&body, version)
+                .map_err(|e| unreadable("scroll query and fetch result", e))?;
+            Ok((target, QueryOutcome::Result(Some(query), Some(fetch))))
+        } else {
+            let (target, query) =
+                es_transport::search_coordination::read_scroll_query_result(&body, version).map_err(|e| unreadable("scroll query result", e))?;
+            Ok((target, QueryOutcome::Result(query, None)))
+        }
+    }
+}
+
+impl Shards for RoundShards<'_> {
+    fn count(&self) -> usize {
+        self.contexts.len()
+    }
+
+    fn failure_of(&self, i: usize, e: &EsException) -> ShardFailureOn {
+        let t = self.targets[i].as_ref();
+        (t.map_or(0, |t| t.shard as u32), t.map_or_else(String::new, |t| t.index.clone()), self.contexts[i].0.node.clone(), e.clone())
+    }
+
+    fn position(&self, f: &ShardFailureOn) -> Option<usize> {
+        self.targets.iter().position(|t| t.as_ref().is_some_and(|t| t.shard as u32 == f.0 && t.index == f.1))
+    }
+
+    fn target(&self, i: usize) -> ShardTarget {
+        self.targets[i].clone().expect("a shard that answered")
+    }
+
+    /// SearchScrollQueryThenFetchAsyncAction: a round's fetch
+    /// (search[phase/fetch/id/scroll]) with the last document the page
+    /// takes from the shard
+    fn fetch(
+        &self,
+        i: usize,
+        context_id: &ContextId,
+        doc_ids: Vec<i32>,
+        _rescore: Vec<(i32, Vec<i32>)>,
+        last_emitted: Option<LastEmittedDoc>,
+    ) -> Result<FetchResult, EsException> {
+        let version = self.version(i);
+        let request = es_transport::search_phases::ScrollFetchRequest {
+            parent_task: self.parent_task.clone(),
+            context_id: context_id.clone(),
+            doc_ids,
+            last_emitted,
+        };
+        let reply = match &self.contexts[i].1 {
+            RoundCopy::Local => crate::search_phases::fetch_scroll(self.node, &request, version)?,
+            RoundCopy::Remote(connection) => connection
+                .request(es_transport::search_phases::FETCH_ID_SCROLL_ACTION_NAME, &request.write_request(), Duration::MAX)
+                .map_err(crate::node_fanout::request_cause)?,
+        };
+        read_fetch_result(&reply, version).map_err(|e| unreadable("fetch result", e))
+    }
+
+    /// a scroll's contexts stay
+    fn release(&self, _: usize, _: &ContextId) {}
+}
+
+/// TransportSearchScrollAction over contexts this node and joined nodes
+/// hold, of a scroll this node opened: each context's round, then the
+/// reduce, the fetch and the response as the opening search's; the
+/// response carries `response_id` when the round asked for a keep alive.
+/// A round failing on some of its shards is refused, as a scroll round of
+/// this node's own contexts is.
+pub(crate) fn scroll_round(
+    node: &Node,
+    scroll_id: &str,
+    contexts: Vec<crate::scroll::ContextIdForNode>,
+    query_and_fetch: bool,
+    keep_alive_ms: Option<i64>,
+    response_id: Option<&str>,
+    total_as_int: bool,
+    started: Instant,
+) -> Result<Response, EsException> {
+    let (mut params, agg_request, seq_no_asked) = {
+        let mut scrolls = coordinated_scrolls().lock().unwrap();
+        scrolls.retain(|_, s| s.last_access.elapsed().as_millis() as i64 <= s.keep_alive_ms);
+        let Some(s) = scrolls.get_mut(scroll_id) else {
+            return Err(EsException::not_supported(
+                "a scroll round over shard copies on joined nodes, of a scroll another node opened, is not supported yet",
+            ));
+        };
+        s.last_access = Instant::now();
+        if let Some(ms) = keep_alive_ms {
+            s.keep_alive_ms = ms;
+        }
+        (s.params.clone(), s.agg_request.clone(), s.seq_no_asked)
+    };
+    params.total_hits_as_int = total_as_int;
+    let followers = crate::node_fanout::followers(node);
+    let mut located = Vec::with_capacity(contexts.len());
+    for c in contexts {
+        let copy = if c.node == node.local.id {
+            RoundCopy::Local
+        } else {
+            match followers.iter().find(|(n, _)| n.id == c.node) {
+                Some((_, connection)) => RoundCopy::Remote(connection.clone()),
+                None => return Err(crate::scroll::missing_nodes(&c.node)),
+            }
+        };
+        located.push((c, copy));
+    }
+    let n = located.len();
+    let mut shards = RoundShards {
+        node,
+        contexts: located,
+        targets: vec![None; n],
+        parent_task: crate::tasks::current().map(|t| (node.local.id.clone(), t.id)),
+    };
+    let results: Vec<Result<(ShardTarget, QueryOutcome), EsException>> = std::thread::scope(|scope| {
+        let shards = &shards;
+        let handles: Vec<_> = (0..n)
+            .map(|i| match shards.contexts[i].1 {
+                RoundCopy::Local => None,
+                RoundCopy::Remote(_) => Some(scope.spawn(move || shards.query(i, keep_alive_ms, query_and_fetch))),
+            })
+            .collect();
+        handles
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| match h {
+                None => shards.query(i, keep_alive_ms, query_and_fetch),
+                Some(h) => h.join().unwrap_or_else(|_| Err(EsException::internal("a shard's scroll round failed"))),
+            })
+            .collect()
+    });
+    let mut outcomes = Vec::with_capacity(n);
+    let mut failures = Vec::new();
+    for (i, r) in results.into_iter().enumerate() {
+        match r {
+            Ok((target, outcome)) => {
+                shards.targets[i] = Some(target);
+                outcomes.push(outcome);
+            }
+            Err(e) => {
+                failures.push(e.clone());
+                outcomes.push(QueryOutcome::Failed(e));
+            }
+        }
+    }
+    if let Some(first) = failures.first() {
+        if failures.len() == n {
+            // every shard failed: the cause, the failure of the last shard
+            // (DIVERGENCES D-0001)
+            return Err(failures.last().expect("a failure").clone());
+        }
+        return Err(EsException::not_supported(format!(
+            "a scroll that fails on {} of {n} shards (partial results) is not supported yet: {}",
+            failures.len(),
+            first.reason
+        )));
+    }
+    let size = params.size.unwrap_or(DEFAULT_SIZE);
+    let reduction = Reduction {
+        params: &params,
+        agg_request: &agg_request,
+        aggs_requested: !agg_request.aggs.is_empty(),
+        track_total_hits_up_to: TRACK_ACCURATE,
+        allow_partial: true,
+        count: false,
+        seq_no_asked,
+        started,
+        request_page: (DEFAULT_FROM, size),
+        query_phase: "query",
+        scroll_id: response_id.map(str::to_string),
+        scroll: true,
+    };
+    // a scroll does not collapse
+    let mut expand = |_: &mut Vec<String>, _: bool| Ok(());
+    respond(&reduction, &shards, outcomes, Vec::new(), &mut expand)
+}
+
+/// What the reduce, the fetch and the response of a coordinated search
+/// read of its request
+struct Reduction<'a> {
+    params: &'a SearchParams,
+    agg_request: &'a crate::aggs::AggRequest,
+    aggs_requested: bool,
+    track_total_hits_up_to: i32,
+    allow_partial: bool,
+    count: bool,
+    seq_no_asked: bool,
+    started: Instant,
+    /// the request's from and size, when no shard answers them
+    request_page: (i32, i32),
+    /// the phase whose failure on every shard fails the search
+    query_phase: &'static str,
+    /// a scroll's: its id, which the response carries
+    scroll_id: Option<String>,
+    /// a scroll's contexts stay, each shard's fetch naming the last
+    /// document the page takes from it
+    scroll: bool,
+}
+
+/// The shards the phases of a coordinated search reach
+trait Shards: Sync {
+    fn count(&self) -> usize;
+    /// a failure of the shard, with its shard, index and node
+    fn failure_of(&self, shard_index: usize, e: &EsException) -> ShardFailureOn;
+    /// the shard's place among the search's shards, for a failure of it
+    fn position(&self, failure: &ShardFailureOn) -> Option<usize>;
+    /// SearchShardTarget of the shard's hits
+    fn target(&self, shard_index: usize) -> ShardTarget;
+    fn fetch(
+        &self,
+        shard_index: usize,
+        context_id: &ContextId,
+        doc_ids: Vec<i32>,
+        rescore: Vec<(i32, Vec<i32>)>,
+        last_emitted: Option<LastEmittedDoc>,
+    ) -> Result<FetchResult, EsException>;
+    fn release(&self, shard_index: usize, context_id: &ContextId);
+}
+
+impl Shards for Plan<'_> {
+    fn count(&self) -> usize {
+        self.shards.len()
+    }
+
+    fn failure_of(&self, i: usize, e: &EsException) -> ShardFailureOn {
+        let (s, copy) = &self.shards[i];
+        (s.shard, s.index.clone(), copy.node_id(self.node), e.clone())
+    }
+
+    fn position(&self, f: &ShardFailureOn) -> Option<usize> {
+        self.shards.iter().position(|(s, _)| s.shard == f.0 && s.index == f.1)
+    }
+
+    fn target(&self, i: usize) -> ShardTarget {
+        let (s, copy) = &self.shards[i];
+        ShardTarget {
+            node_id: Some(copy.node_id(self.node)),
+            index: s.index.clone(),
+            index_uuid: s.uuid.clone(),
+            shard: s.shard as i32,
+            cluster_alias: None,
+        }
+    }
+
+    fn fetch(
+        &self,
+        i: usize,
+        context_id: &ContextId,
+        doc_ids: Vec<i32>,
+        rescore: Vec<(i32, Vec<i32>)>,
+        last_emitted: Option<LastEmittedDoc>,
+    ) -> Result<FetchResult, EsException> {
+        Plan::fetch(self, i, context_id, doc_ids, rescore, last_emitted)
+    }
+
+    fn release(&self, i: usize, context_id: &ContextId) {
+        Plan::release(self, i, context_id)
+    }
+}
+
+/// The reduce of the shards' query results, the fetch of the page's
+/// documents and the response (QueryPhaseResultConsumer.reduce,
+/// FetchSearchPhase, AbstractSearchAsyncAction.buildSearchResponse)
+fn respond(
+    reduction: &Reduction<'_>,
+    shards: &dyn Shards,
+    outcomes: Vec<QueryOutcome>,
+    batched: Vec<(Option<TopDocs>, TopDocsStats)>,
+    expand: &mut dyn FnMut(&mut Vec<String>, bool) -> Result<(), EsException>,
+) -> Result<Response, EsException> {
+    let Reduction {
+        params,
+        agg_request,
+        aggs_requested,
+        track_total_hits_up_to,
+        allow_partial,
+        count,
+        seq_no_asked,
+        started,
+        request_page,
+        query_phase,
+        ref scroll_id,
+        scroll,
+    } = *reduction;
+    let num_shards = shards.count();
+    // executeNextPhase: the failures, all of the shards' or not allowed
+    let failure_of = |i: usize, e: &EsException| -> ShardFailureOn { shards.failure_of(i, e) };
     let mut failures: Vec<ShardFailureOn> =
         outcomes.iter().enumerate().filter_map(|(i, o)| if let QueryOutcome::Failed(e) = o { Some(failure_of(i, e)) } else { None }).collect();
     if failures.len() == num_shards {
@@ -874,9 +1294,11 @@ pub(crate) fn search(
     if !any_result {
         // every result null: the batched ones' from and size are the
         // request's
-        let s = plan.search.source.as_ref().expect("a source");
-        from = if s.from == -1 { DEFAULT_FROM } else { s.from };
-        size = if s.size == -1 { DEFAULT_SIZE } else { s.size };
+        (from, size) = request_page;
+    }
+    // a scroll ignores from (getHits, getLastEmittedDocPerShard)
+    if scroll {
+        from = 0;
     }
     // mergeTopDocs: the first list with documents decides whether they
     // merge by their sort fields
@@ -928,6 +1350,18 @@ pub(crate) fn search(
         for &(shard, doc) in &suggest_docs {
             to_load[shard].push(doc);
         }
+        // getLastEmittedDocPerShard: a scroll's last document of each
+        // shard among the page's
+        let mut last_emitted: Vec<Option<LastEmittedDoc>> = vec![None; num_shards];
+        if scroll {
+            let page = (stats.fetch_hits.min(i64::from(size)) as usize).min(score_docs.len());
+            for d in &score_docs[..page] {
+                last_emitted[d.shard_index as usize] = Some(match &d.values {
+                    Some(values) => LastEmittedDoc::Field { doc: d.doc, score: d.score, fields: values.iter().map(SortValue::wire).collect() },
+                    None => LastEmittedDoc::Score { doc: d.doc, score: d.score },
+                });
+            }
+        }
         let fetches: Vec<(usize, Result<FetchResult, EsException>)> = std::thread::scope(|scope| {
             let handles: Vec<_> = to_load
                 .iter()
@@ -936,10 +1370,10 @@ pub(crate) fn search(
                 .filter_map(|(i, docs)| {
                     let QueryOutcome::Result(Some(r), _) = &outcomes[i] else { return None };
                     let context = r.context_id.clone()?;
-                    let plan = &plan;
                     let docs = docs.clone();
                     let rescore = r.rescore_doc_ids.clone();
-                    Some((i, scope.spawn(move || plan.fetch(i, &context, docs, rescore))))
+                    let last = last_emitted[i].clone();
+                    Some((i, scope.spawn(move || shards.fetch(i, &context, docs, rescore, last))))
                 })
                 .collect();
             handles.into_iter().map(|(i, h)| (i, h.join().unwrap_or_else(|_| Err(EsException::internal("a fetch failed"))))).collect()
@@ -952,14 +1386,15 @@ pub(crate) fn search(
         }
         for (i, o) in outcomes.iter().enumerate() {
             if let QueryOutcome::Result(Some(r), _) = o {
-                if to_load[i].is_empty() {
+                // releaseIrrelevantSearchContext: but a scroll's
+                if to_load[i].is_empty() && !scroll {
                     if let Some(context) = &r.context_id {
-                        plan.release(i, context);
+                        shards.release(i, context);
                     }
                 }
             }
         }
-        failures.sort_by_key(|f| plan.shards.iter().position(|(s, _)| s.shard == f.0 && s.index == f.1));
+        failures.sort_by_key(|f| shards.position(f));
     }
     // getHits: the page's documents, each hit given its score and shard
     let num_hits = (stats.fetch_hits - i64::from(from)).min(i64::from(size)).min(score_docs.len() as i64).max(0) as usize;
@@ -969,7 +1404,6 @@ pub(crate) fn search(
         let Some((f, counter)) = fetched[i].as_mut() else { continue };
         let Some(hit) = f.hits.get(*counter) else { continue };
         *counter += 1;
-        let (s, copy) = &plan.shards[i];
         let mut hit = hit.clone();
         // a sorted search's hit keeps its fetched score (the one
         // track_scores asked for), unless it sorts by score: then that
@@ -997,13 +1431,7 @@ pub(crate) fn search(
             }
             None => None,
         };
-        hit.shard = Some(ShardTarget {
-            node_id: Some(copy.node_id(node)),
-            index: s.index.clone(),
-            index_uuid: s.uuid.clone(),
-            shard: s.shard as i32,
-            cluster_alias: None,
-        });
+        hit.shard = Some(shards.target(i));
         hits.push((hit, sort_json));
     }
     // reducedQueryPhase: the aggregations of the shards that answered, in
@@ -1041,14 +1469,7 @@ pub(crate) fn search(
             *counter += 1;
             let mut hit = hit.clone();
             hit.score = o.score;
-            let (s, copy) = &plan.shards[o.shard];
-            hit.shard = Some(ShardTarget {
-                node_id: Some(copy.node_id(node)),
-                index: s.index.clone(),
-                index_uuid: s.uuid.clone(),
-                shard: s.shard as i32,
-                cluster_alias: None,
-            });
+            hit.shard = Some(shards.target(o.shard));
             let mut one = String::new();
             crate::ccs::hit_json_sorted(&hit, params, seq_no_asked, None, &mut one)?;
             option_hits.push(one);
@@ -1071,7 +1492,11 @@ pub(crate) fn search(
         return Ok(Response::json(200, count_json(terminated, total, num_shards, failed, failures_json)));
     }
     let took = started.elapsed().as_millis() as i64;
-    let mut out = format!(r#"{{"took":{took},"timed_out":{}"#, stats.timed_out);
+    let mut out = String::from("{");
+    if let Some(id) = scroll_id {
+        out.push_str(&format!(r#""_scroll_id":{},"#, crate::json::string(id)));
+    }
+    out.push_str(&format!(r#""took":{took},"timed_out":{}"#, stats.timed_out));
     if let Some(t) = stats.terminated_early {
         out.push_str(&format!(r#","terminated_early":{t}"#));
     }

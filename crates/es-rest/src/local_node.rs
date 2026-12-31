@@ -261,6 +261,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (es_transport::search_phases::FETCH_ID_SCROLL_ACTION_NAME, crate::search_phases::fetch_scroll_handler(node.clone())),
             (free_scroll, crate::search_phases::free_context_handler(node.clone(), free_scroll)),
             (free, crate::search_phases::free_context_handler(node.clone(), free)),
+            (phases::CLEAR_SCROLL_CONTEXTS_ACTION_NAME, crate::search_phases::clear_scroll_contexts_handler(node.clone())),
             (es_transport::search_shards::ACTION_NAME, crate::remote_search_shards::handler(node.clone(), shards_nodes)),
         ]
         .into_iter()

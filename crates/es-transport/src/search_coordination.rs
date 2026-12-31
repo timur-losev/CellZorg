@@ -11,6 +11,8 @@
 //     ScrollFreeContextRequest.writeTo, SearchFreeContextResponse.readFrom)
 //   action/OriginalIndices.java (writeOriginalIndices)
 //   search/internal/ShardSearchRequest.java (writeTo, innerWriteTo)
+//   search/query/ScrollQuerySearchResult.java, search/fetch/ScrollQueryFetchSearchResult.java
+//     (StreamInput: a scroll round's shard and result)
 //   search/query/QuerySearchResult.java (QuerySearchResult(StreamInput),
 //     readFromWithId)
 //   search/fetch/ShardFetchRequest.java, search/fetch/ShardFetchSearchRequest.java (writeTo)
@@ -38,7 +40,7 @@
 use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
 
 use crate::exception::{read_full_exception, FullException};
-use crate::search::{write_parent_task, ParentTask, SearchHit, SearchHits, WireError};
+use crate::search::{write_parent_task, ParentTask, SearchHit, SearchHits, ShardTarget, WireError};
 use crate::search_phases::{
     read_optional_context, ContextId, DocValueFormat, FetchRequest, LuceneSortType, MergeSortField, NodeQueryRequest,
     OriginalIndices, ScoreDoc, ShardQueryResult, ShardSearchRequest, ShardToQuery, ShardTopDocs, SortFieldValue, SortMissing,
@@ -559,6 +561,28 @@ pub fn read_query_fetch_result(body: &[u8], version: TransportVersion) -> Result
     let fetch = read_fetch_result_from(&mut input, version)?;
     expect_response_end(&input, crate::search_phases::QUERY_ACTION_NAME)?;
     Ok((query, fetch))
+}
+
+/// ScrollQuerySearchResult(StreamInput): the search[phase/query/scroll]
+/// response, the shard then its query result
+pub fn read_scroll_query_result(body: &[u8], version: TransportVersion) -> Result<(ShardTarget, Option<ShardQueryResult>)> {
+    let mut input = StreamIn::new(body);
+    let target = ShardTarget::read(&mut input)?;
+    let r = ShardQueryResult::read(&mut input, version)?;
+    expect_response_end(&input, crate::search_phases::QUERY_SCROLL_ACTION_NAME)?;
+    Ok((target, r))
+}
+
+/// ScrollQueryFetchSearchResult(StreamInput): the
+/// search[phase/query+fetch/scroll] response, the shard then its query
+/// result and fetched hits
+pub fn read_scroll_query_fetch_result(body: &[u8], version: TransportVersion) -> Result<(ShardTarget, ShardQueryResult, FetchResult)> {
+    let mut input = StreamIn::new(body);
+    let target = ShardTarget::read(&mut input)?;
+    let query = ShardQueryResult::read(&mut input, version)?.ok_or_else(|| WireError::from(StreamError("a null query result with fetched hits".to_string())))?;
+    let fetch = read_fetch_result_from(&mut input, version)?;
+    expect_response_end(&input, crate::search_phases::QUERY_FETCH_SCROLL_ACTION_NAME)?;
+    Ok((target, query, fetch))
 }
 
 /// A FetchSearchResult: the context and the hits fetched, in the order the

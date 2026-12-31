@@ -940,6 +940,24 @@ pub const QUERY_ACTION_NAME: &str = "indices:data/read/search[phase/query]";
 pub const QUERY_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/query/scroll]";
 pub const QUERY_FETCH_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/query+fetch/scroll]";
 pub const FETCH_ID_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/fetch/id/scroll]";
+/// SearchTransportService.CLEAR_SCROLL_CONTEXTS_ACTION_NAME: a node frees
+/// all its scroll contexts (its request and response carry nothing more)
+pub const CLEAR_SCROLL_CONTEXTS_ACTION_NAME: &str = "indices:data/read/search[clear_scroll_contexts]";
+
+/// ClearScrollContextsRequest.writeTo: its parent task alone
+pub fn write_clear_scroll_contexts_request(parent_task: &ParentTask) -> Vec<u8> {
+    let mut out = StreamOut::new();
+    crate::search::write_parent_task(parent_task, &mut out);
+    out.into_bytes()
+}
+
+/// ClearScrollContextsRequest(StreamInput)
+pub fn read_clear_scroll_contexts_request(body: &[u8]) -> Result<ParentTask> {
+    let mut input = StreamIn::new(body);
+    let parent_task = read_parent_task(&mut input)?;
+    expect_end(&input, CLEAR_SCROLL_CONTEXTS_ACTION_NAME)?;
+    Ok(parent_task)
+}
 
 /// ShardFetchRequest's last emitted document: what a scroll's shard
 /// continues after (a ScoreDoc, or a FieldDoc in a sorted search)
@@ -2260,6 +2278,24 @@ mod tests {
                 (a, b) => assert_eq!(a, b),
             }
         }
+    }
+
+    #[test]
+    fn a_scroll_rounds_result_names_its_shard_first() {
+        let target = ShardTarget {
+            node_id: Some("n1".into()),
+            index: "zz".into(),
+            index_uuid: "u1".into(),
+            shard: 1,
+            cluster_alias: None,
+        };
+        let r = result(4, 10, Some((3, false, 1.5)), 0).unwrap();
+        let mut out = StreamOut::new();
+        write_scroll_query_result(&target, &r, &mut out, es()).unwrap();
+        let (read_target, read) = crate::search_coordination::read_scroll_query_result(&out.into_bytes(), es()).unwrap();
+        assert_eq!(read_target, target);
+        let read = read.unwrap();
+        assert_eq!((read.context_id, read.size), (r.context_id, r.size));
     }
 
     #[test]

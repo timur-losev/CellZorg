@@ -528,6 +528,12 @@ pub fn query_scroll_handler(node: Arc<Node>, action: &'static str) -> RequestHan
     })
 }
 
+/// A scroll round of one of this node's shards for this node's own
+/// coordination: its query, or query and fetch
+pub(crate) fn shard_scroll_round(node: &Node, r: &ScrollQueryRequest, version: TransportVersion, query_and_fetch: bool) -> Result<Vec<u8>, EsException> {
+    scroll_round(node, r, version, if query_and_fetch { Answer::ScrollQueryFetch } else { Answer::ScrollQuery })
+}
+
 /// SearchService.executeQueryPhase (or executeFetchPhase) of an
 /// InternalScrollSearchRequest: the next round of a shard's scroll
 /// context, the query its opening search had, the context's keep alive
@@ -1079,9 +1085,15 @@ pub fn fetch_handler(node: Arc<Node>) -> RequestHandler {
 pub fn fetch_scroll_handler(node: Arc<Node>) -> RequestHandler {
     Arc::new(move |body: &[u8], version| {
         let r = ScrollFetchRequest::read_request(body).map_err(unreadable)?;
-        let request = Fetch { context_id: &r.context_id, doc_ids: &r.doc_ids, last_emitted: r.last_emitted.as_ref(), rescore_doc_ids: &[], dfs: None, chunked: false };
-        fetch_context(&node, request, version).map_err(|e| from_es_exception(&e))
+        fetch_scroll(&node, &r, version).map_err(|e| from_es_exception(&e))
     })
+}
+
+/// SearchService.executeFetchPhase of a ShardFetchRequest: a scroll
+/// round's fetch
+pub(crate) fn fetch_scroll(node: &Node, r: &ScrollFetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    let request = Fetch { context_id: &r.context_id, doc_ids: &r.doc_ids, last_emitted: r.last_emitted.as_ref(), rescore_doc_ids: &[], dfs: None, chunked: false };
+    fetch_context(node, request, version)
 }
 
 /// What a fetch names: the context, its documents, a scroll's last emitted
@@ -1182,6 +1194,16 @@ fn fetch_context(node: &Node, r: Fetch<'_>, version: TransportVersion) -> Result
     let mut out = StreamOut::new();
     write_fetch_result(r.context_id, hits, r.chunked, &mut out, version);
     Ok(out.into_bytes())
+}
+
+/// The handler of search[clear_scroll_contexts]: every scroll context of
+/// this node freed (SearchService.freeAllScrollContexts), an empty answer
+pub fn clear_scroll_contexts_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], _version| {
+        es_transport::search_phases::read_clear_scroll_contexts_request(body).map_err(unreadable)?;
+        node.scrolls.free_all();
+        Ok(Vec::new())
+    })
 }
 
 /// The handlers of the free context actions (the second with the original

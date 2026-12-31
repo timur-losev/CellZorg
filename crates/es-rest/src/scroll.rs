@@ -11,6 +11,7 @@
 //   action/search/TransportSearchHelper.java (buildScrollId, parseScrollId)
 //   action/search/{TransportSearchScrollAction,SearchScrollAsyncAction}.java
 //   action/search/{ClearScrollController,ClearScrollRequest,ClearScrollResponse,SearchScrollRequest}.java
+//     (cleanAllScrolls, cleanScrollIds: the contexts of joined nodes freed where they are)
 //   rest/action/search/{RestSearchScrollAction,RestClearScrollAction}.java
 //   search/{SearchContextMissingException,TooManyScrollContextsException}.java,
 //     action/search/SearchContextMissingNodesException.java
@@ -346,7 +347,7 @@ impl ScrollRegistry {
     }
 
     /// SearchService.freeAllScrollContexts
-    fn free_all(&self) {
+    pub(crate) fn free_all(&self) {
         let all: Vec<ShardScroll> = self.contexts.lock().unwrap().drain().map(|(_, c)| c).collect();
         for ctx in all {
             self.free_taken(ctx);
@@ -662,6 +663,18 @@ pub(crate) fn parse_scroll_id(scroll_id: &str) -> Result<ParsedScrollId, EsExcep
     parsed.map_err(failed)
 }
 
+/// SearchContextMissingNodesException, with its metadataToXContent: a
+/// scroll context's node left the cluster
+pub(crate) fn missing_nodes(node: &str) -> EsException {
+    let mut e = EsException::new(
+        "search_context_missing_nodes_exception",
+        format!("Search context of type [scroll] references nodes that have left the cluster: [{node}]"),
+        404,
+    );
+    e.own_xcontent = Some(format!(r#""context_type":"scroll","missing_nodes":[{}]"#, crate::json::string(node)));
+    e
+}
+
 /// ShardSearchContextId.toString (a scroll's context has no searcher id)
 fn context_id_string(c: &ContextIdForNode) -> String {
     format!("[{}][{}] searcherId [null]", c.session_id, c.id)
@@ -784,6 +797,20 @@ impl Node {
             QUERY_AND_FETCH_TYPE => true,
             other => return Err(EsException::illegal_argument(format!("Scroll id type [{other}] unrecognized"))),
         };
+        // a scroll whose contexts joined nodes hold too, coordinated over them
+        let followers = crate::node_fanout::followers(self);
+        if parsed.contexts.iter().any(|c| c.node != self.local.id && followers.iter().any(|(n, _)| n.id == c.node)) {
+            return crate::search_coordinator::scroll_round(
+                self,
+                &scroll_id,
+                parsed.contexts,
+                query_and_fetch,
+                scroll,
+                response_id,
+                total_as_int,
+                started,
+            );
+        }
         let Some(indices) = self.indices.as_ref() else {
             return Err(EsException::not_supported("scrolling indices given by their directory is not supported yet"));
         };
@@ -797,15 +824,7 @@ impl Node {
         let mut failures: Vec<EsException> = Vec::new();
         for c in &parsed.contexts {
             if c.node != self.local.id {
-                // SearchContextMissingNodesException, with its metadataToXContent
-                let mut e = EsException::new(
-                    "search_context_missing_nodes_exception",
-                    format!("Search context of type [scroll] references nodes that have left the cluster: [{}]", c.node),
-                    404,
-                );
-                e.own_xcontent =
-                    Some(format!(r#""context_type":"scroll","missing_nodes":[{}]"#, crate::json::string(&c.node)));
-                failures.push(e);
+                failures.push(missing_nodes(&c.node));
                 continue;
             }
             if c.session_id.is_empty() {
@@ -985,17 +1004,42 @@ impl Node {
             // ClearScrollRequest.validate
             _ => return Err(EsException::validation(&["no scroll ids specified".to_string()])),
         };
+        let followers = crate::node_fanout::followers(self);
+        let parent_task = crate::tasks::current().map(|t| (self.local.id.clone(), t.id));
         let freed = if ids.len() == 1 && ids[0] == "_all" {
-            // every node clears its scroll contexts, and counts once
+            // cleanAllScrolls: every node clears its scroll contexts, and
+            // counts once (search[clear_scroll_contexts] to the joined ones)
             self.scrolls.free_all();
-            1
+            let body = es_transport::search_phases::write_clear_scroll_contexts_request(&parent_task);
+            1 + followers
+                .iter()
+                .filter(|(_, c)| c.request(es_transport::search_phases::CLEAR_SCROLL_CONTEXTS_ACTION_NAME, &body, Duration::MAX).is_ok())
+                .count()
         } else {
             let mut contexts = Vec::new();
             for id in &ids {
                 contexts.extend(parse_scroll_id(id)?.contexts);
+                crate::search_coordinator::forget_scroll(id);
             }
-            // a context of another node, or one that is gone, is not freed
-            contexts.iter().filter(|c| c.node == self.local.id && self.scrolls.free(&c.session_id, c.id)).count()
+            // cleanScrollIds: each context freed where it is (a joined
+            // node's by search[free_context/scroll]); one of a node that
+            // left, or one that is gone, is not freed
+            contexts
+                .iter()
+                .filter(|c| {
+                    let id = es_transport::search_phases::ContextId { id: c.id, session_id: c.session_id.clone(), searcher_id: None };
+                    if c.node == self.local.id {
+                        return crate::search_phases::free(self, &id);
+                    }
+                    let Some((_, connection)) = followers.iter().find(|(n, _)| n.id == c.node) else { return false };
+                    let body = es_transport::search_coordination::write_free_context_request(&parent_task, &id);
+                    connection
+                        .request(es_transport::search_phases::FREE_CONTEXT_SCROLL_ACTION_NAME, &body, Duration::MAX)
+                        .ok()
+                        .and_then(|reply| es_transport::search_coordination::read_free_context_response(&reply).ok())
+                        .unwrap_or(false)
+                })
+                .count()
         };
         // ClearScrollResponse.status
         let status = if freed == 0 { 404 } else { 200 };

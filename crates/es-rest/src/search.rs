@@ -2604,7 +2604,7 @@ impl Node {
                     } else {
                         HashMap::new()
                     };
-                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, project.as_ref(), &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some(), dfs_requested && shards.len() > 1);
+                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, project.as_ref(), &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll.then_some(outer_params.scroll).flatten(), pit_run.is_some(), dfs_requested && shards.len() > 1);
                 }
                 slots.extend(0..shards.len());
             }
@@ -4288,7 +4288,8 @@ impl Node {
         original_indices: Vec<String>,
         allow_partial: Option<bool>,
         started: Instant,
-        contexts: bool,
+        scroll: Option<i64>,
+        pit: bool,
         dfs: bool,
     ) -> Result<Response, EsException> {
         let ((s, t), (holder, _)) = &chosen[0];
@@ -4298,8 +4299,8 @@ impl Node {
                 targets[*t].name, holder.name
             ))
         };
-        if contexts {
-            return Err(refused("with a scroll or a point in time"));
+        if pit {
+            return Err(refused("with a point in time"));
         }
         // IndicesService.buildAliasFilter: the filters of the aliases each
         // index was reached through, one as it is, more as a bool query's
@@ -4362,7 +4363,7 @@ impl Node {
             }
             Ok(())
         };
-        crate::search_coordinator::search(self, req, params, !is_search, dfs, original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
+        crate::search_coordinator::search(self, req, params, !is_search, dfs, scroll, original_indices, list, allow_partial.unwrap_or(true), started, &mut expand)
     }
 
     fn resolve_index_boosts(
