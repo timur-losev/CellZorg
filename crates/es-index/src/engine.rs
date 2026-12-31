@@ -2366,25 +2366,36 @@ impl Engine {
     /// document without a source) fails the snapshot as
     /// MissingHistoryOperationsException; otherwise sourceless documents are
     /// skipped.
+    ///
+    /// An index whose source is rebuilt with a synthetic recovery source
+    /// reads its history as LuceneSyntheticSourceChangesSnapshot: a
+    /// document's source is the synthetic one, present while the document
+    /// keeps its `_recovery_source_size`, and a no-op's reason is "null".
+    /// Otherwise (LuceneChangesSnapshot) a document marked with a
+    /// `_recovery_source` reads that stored field, any other its `_source`.
+    /// A time_series index with synthetic ids puts each _id back from the
+    /// doc values it was derived from.
     pub fn changes_snapshot(&mut self, from_seq_no: i64, to_seq_no: i64, required_full_range: bool) -> Result<Vec<Operation>, EngineError> {
-        if self.mapping.source.mode != SourceMode::Stored {
-            return Err(EngineError::NotSupported(
-                "reading the operation history of an index whose _source is not stored is not supported yet".into(),
-            ));
-        }
-        if self.mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id) {
-            return Err(EngineError::NotSupported(
-                "reading the operation history of an index with synthetic ids is not supported yet".into(),
-            ));
-        }
+        let synthetic = self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery;
         self.refresh_if_needed(to_seq_no)?;
         let view = self.internal_view.clone();
         // (seq_no, segment, doc) of the documents in range, in document order
         let mut found: Vec<(i64, usize, usize)> = Vec::new();
         let mut segments: Vec<Arc<SegmentDocs>> = Vec::with_capacity(view.segments.len());
+        // by segment and doc: whether the document keeps its recovery
+        // source (the size of a synthetic one, or the stored field's marker)
+        let mut retained: Vec<Vec<bool>> = Vec::with_capacity(view.segments.len());
         for (i, r) in view.segments.iter().enumerate() {
             let docs = self.segment_docs(r)?;
             let handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+            let marker = match synthetic {
+                true => es_data::synthetic::RECOVERY_SOURCE_SIZE,
+                false => es_data::document::RECOVERY_SOURCE,
+            };
+            retained.push(match handle.numeric_dv_by_doc(marker)? {
+                Some(by_doc) => by_doc.iter().map(|v| !v.is_empty()).collect(),
+                None => vec![false; docs.seq_no.len()],
+            });
             let hard_live = handle.hard_live_docs()?;
             for d in 0..docs.seq_no.len() {
                 if docs.parent[d]
@@ -2422,12 +2433,30 @@ impl Engine {
             let (primary_term, version) = (docs.term[doc], docs.version[doc]);
             let stored = &docs.stored[doc];
             let op = match (docs.tombstone[doc], id_of.get(&(doc as i32))) {
+                (true, None) if synthetic => Operation::NoOp { seq_no, primary_term, reason: "null".to_string() },
                 (true, None) => {
                     Operation::NoOp { seq_no, primary_term, reason: String::from_utf8_lossy(&stored.source).into_owned() }
                 }
                 (true, Some(id)) => Operation::Delete { uid: es_codec::uid::encode_id(id), seq_no, primary_term, version },
                 (false, id) => {
-                    if stored.source.is_empty() {
+                    let keeps = retained[segment][doc];
+                    // the recovery source when the document keeps one, else
+                    // (a stored source) its _source
+                    let source: Vec<u8> = match (synthetic, keeps) {
+                        (true, true) => stored.source()?,
+                        (true, false) => Vec::new(),
+                        (false, true) => stored
+                            .others
+                            .iter()
+                            .find_map(|(name, v)| match v {
+                                StoredValue::Binary(b) if name == es_data::document::RECOVERY_SOURCE => Some(b.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default(),
+                        (false, false) if self.mapping.source.mode.rebuilt() => Vec::new(),
+                        (false, false) => stored.source.clone(),
+                    };
+                    if source.is_empty() {
                         if required_full_range {
                             return Err(missing(format!(
                                 "source not found for seqno={seq_no} from_seqno={from_seq_no} to_seqno={to_seq_no}"
@@ -2443,7 +2472,7 @@ impl Engine {
                         seq_no,
                         primary_term,
                         version,
-                        source: stored.source.clone(),
+                        source,
                         routing: stored.routing.clone(),
                         auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
                     }
@@ -3287,6 +3316,8 @@ mod tests {
         e.index(&op("2", br#"{"t": "b"}"#)).unwrap();
         assert_eq!(e.get("2").unwrap().unwrap().source, br#"{"t":"b"}"#);
         assert_eq!(segments_on_disk(&shard), ["_0"], "served from the translog");
+        // the history reads each document's synthetic source
+        assert_eq!(history_sources(&mut e, 0, 1, true), [(0, r#"{"n":[1,2],"t":"a"}"#.to_string()), (1, r#"{"t":"b"}"#.to_string())]);
         e.flush(false).unwrap();
         e.set_min_lease_retaining_seq_no(e.global_checkpoint() + 1);
         e.index(&op("3", br#"{"n":3}"#)).unwrap();
@@ -3300,10 +3331,29 @@ mod tests {
         let kept: Vec<i64> = sizes.into_iter().flatten().collect();
         assert_eq!(kept, [br#"{"n":3}"#.len() as i64]);
         drop(reader);
+        // the documents without a recovery source size are left out of the
+        // history, or fail a full range
+        assert_eq!(history_sources(&mut e, 0, 2, false), [(2, r#"{"n":3}"#.to_string())]);
+        match e.changes_snapshot(0, 2, true) {
+            Err(EngineError::Document(d)) => assert_eq!(d.reason, "source not found for seqno=0 from_seqno=0 to_seqno=2"),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("3").unwrap().unwrap().source, br#"{"n":3}"#);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    /// The seq_no and source of each index operation of the history
+    fn history_sources(e: &mut Engine, from: i64, to: i64, full: bool) -> Vec<(i64, String)> {
+        e.changes_snapshot(from, to, full)
+            .unwrap()
+            .into_iter()
+            .filter_map(|o| match o {
+                Operation::Index { seq_no, source, .. } => Some((seq_no, String::from_utf8(source).unwrap())),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -3338,6 +3388,8 @@ mod tests {
         // a realtime get from the translog filters as the stored field is
         assert_eq!(e.get("1").unwrap().unwrap().source, br#"{"a":1}"#);
         assert_eq!(read(&mut e), [(Some(r#"{"a":1}"#.into()), Some(r#"{"a": 1, "b": 2}"#.into()), Some(1))]);
+        // the history reads the recovery source, the source as sent
+        assert_eq!(history_sources(&mut e, 0, 0, true), [(0, r#"{"a": 1, "b": 2}"#.to_string())]);
         e.flush(false).unwrap();
         e.set_min_lease_retaining_seq_no(e.global_checkpoint() + 1);
         e.index(&op("2", br#"{"b": 3}"#)).unwrap();
@@ -3350,6 +3402,8 @@ mod tests {
             read(&mut e),
             [(Some("{}".into()), Some(r#"{"b": 3}"#.into()), Some(1)), (Some(r#"{"a":1}"#.into()), None, None)]
         );
+        // a document whose recovery source was pruned reads its _source
+        assert_eq!(history_sources(&mut e, 0, 1, true), [(0, r#"{"a":1}"#.to_string()), (1, r#"{"b": 3}"#.to_string())]);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
 
@@ -3361,6 +3415,7 @@ mod tests {
         assert_eq!(e.get("1").unwrap().unwrap().source, b"");
         assert_eq!(read(&mut e), [(None, Some(r#"{"a": 1}"#.into()), Some(1))]);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, b"");
+        assert_eq!(history_sources(&mut e, 0, 0, true), [(0, r#"{"a": 1}"#.to_string())]);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }
