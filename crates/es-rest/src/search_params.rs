@@ -140,6 +140,10 @@ pub struct SearchParams {
     /// each hit names its shard and node (as an explained hit does): what a
     /// search a remote cluster's coordinator sent answers with (internal)
     pub shard_targets: bool,
+    /// a joined node's shard search: the shard's index among the
+    /// coordinator's shards (ShardSearchRequest.shardRequestIndex), which
+    /// its _shard_doc sort values encode
+    pub shard_request_index: Option<usize>,
     /// ccs_minimize_roundtrips (true unless the URL says false): how a
     /// cross-cluster search queries its remote clusters
     pub ccs_minimize_roundtrips: bool,

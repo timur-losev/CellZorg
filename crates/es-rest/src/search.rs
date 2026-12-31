@@ -2270,42 +2270,71 @@ impl Node {
         for &(shard, t) in &shards {
             opened.push(targets[t].open_reader(shard)?);
         }
-        let now = Instant::now();
         let mut ids = Vec::with_capacity(shards.len());
         for (reader, &(shard, t)) in opened.into_iter().zip(&shards) {
             let target = &targets[t];
-            let id = self.scrolls.next_context_id();
-            self.pits.register(
-                id,
-                crate::pit::ShardPit {
-                    index: target.name.clone(),
-                    uuid: target.uuid(),
-                    shard,
-                    service: match &target.source {
-                        Resolved::Managed(svc) => Some(Arc::downgrade(svc)),
-                        Resolved::Static(_) => None,
-                    },
-                    reader: Some(reader),
-                    metrics: target.metrics(shard),
-                    keep_alive_ms: r.keep_alive_ms,
-                    last_access: now,
-                },
-            );
+            let context = self.register_pit(target, shard, reader, r.keep_alive_ms);
             ids.push(crate::pit::PitShard {
                 index: target.name.clone(),
                 uuid: target.uuid(),
                 shard,
                 node: Some(self.local.id.clone()),
                 cluster_alias: None,
-                context: Some(crate::pit::ContextId {
-                    id,
-                    session_id: self.scrolls.session_id().to_string(),
-                    searcher_id: None,
-                }),
+                context: Some(context),
             });
         }
         let uuids = targets.iter().map(Target::uuid).collect();
         Ok((ids, uuids, total, skipped))
+    }
+
+    /// A point in time context over a shard's reader (PitReaderContext)
+    fn register_pit(&self, target: &Target<'_>, shard: u32, reader: core_codec_lucene::reader::IndexReader, keep_alive_ms: i64) -> crate::pit::ContextId {
+        let id = self.scrolls.next_context_id();
+        self.pits.register(
+            id,
+            crate::pit::ShardPit {
+                index: target.name.clone(),
+                uuid: target.uuid(),
+                shard,
+                service: match &target.source {
+                    Resolved::Managed(svc) => Some(Arc::downgrade(svc)),
+                    Resolved::Static(_) => None,
+                },
+                reader: Some(reader),
+                metrics: target.metrics(shard),
+                keep_alive_ms,
+                last_access: Instant::now(),
+            },
+        );
+        crate::pit::ContextId { id, session_id: self.scrolls.session_id().to_string(), searcher_id: None }
+    }
+
+    /// SearchService.openReaderContext for a coordinating node opening a
+    /// point in time (indices:data/read/open_reader_context): the keep
+    /// alive checked, a context over the shard's reader as it is now
+    pub(crate) fn open_shard_pit(&self, shard_id: &es_transport::get::ShardId, keep_alive_ms: i64) -> Result<crate::pit::ContextId, EsException> {
+        // IndicesService.indexServiceSafe, then the shard
+        crate::shard_get::index_service_safe(self, shard_id)?;
+        let options = IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED;
+        let (_, targets) = self.search_targets(Some(&shard_id.index), None, options, false)?;
+        let not_found = || {
+            EsException::new("shard_not_found_exception", "no such shard", 404).with_shard(
+                &shard_id.index,
+                &shard_id.index_uuid,
+                shard_id.shard.max(0) as u32,
+            )
+        };
+        let Some(target) = targets.iter().find(|t| t.name == shard_id.index && t.uuid() == shard_id.index_uuid) else {
+            return Err(not_found());
+        };
+        let shard = u32::try_from(shard_id.shard).map_err(|_| not_found())?;
+        if !target.shards()?.contains(&shard) {
+            return Err(not_found());
+        }
+        let settings = self.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default();
+        crate::scroll::check_keep_alive_limit(keep_alive_ms, settings.max_keep_alive_ms())?;
+        let reader = target.open_reader(shard)?;
+        Ok(self.register_pit(target, shard, reader, keep_alive_ms))
     }
 
     /// The targets of a search over a point in time: the indices of its
@@ -2421,6 +2450,7 @@ impl Node {
             fetch_embeddings,
             force_synthetic_source,
             hide_pit_id,
+            shard_request_index,
             ..
         } = params;
         // TransportSearchAction: a request that does not say takes
@@ -3189,7 +3219,7 @@ impl Node {
                         let fd = metrics[s].as_ref().map(|m| &m.field_data);
                         match &translated.sort {
                             _ if translated.collapse.is_some() => {
-                                (sorted, groups, max_score) = collapse_top(&mut *reader, translated, &all, fd, s, top_n)?;
+                                (sorted, groups, max_score) = collapse_top(&mut *reader, translated, &all, fd, shard_request_index.unwrap_or(s), top_n)?;
                             }
                             Some(sort) => {
                                 sort.check_missing()?;
@@ -3197,7 +3227,7 @@ impl Node {
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
                                 let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
                                 let all = unscored_for_sort(&mut *reader, query, sort, all)?;
-                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, top_n)?;
+                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, shard_request_index.unwrap_or(s), top_n)?;
                             }
                             None => {
                                 if is_scroll {
@@ -3248,7 +3278,7 @@ impl Node {
                             _ if translated.collapse.is_some() => {
                                 let all = search_with(&mut *reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                                (sorted, groups, max_score) = collapse_top(&mut *reader, translated, &all, fd, s, top_n)?;
+                                (sorted, groups, max_score) = collapse_top(&mut *reader, translated, &all, fd, shard_request_index.unwrap_or(s), top_n)?;
                             }
                             Some(sort) => {
                                 // the comparators exist once the top-docs collector does
@@ -3258,7 +3288,7 @@ impl Node {
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
                                 let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
                                 let all = unscored_for_sort(&mut *reader, query, sort, all)?;
-                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, top_n)?;
+                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, shard_request_index.unwrap_or(s), top_n)?;
                             }
                             None if is_scroll => {
                                 // TopScoreDocCollector after the last emitted doc;
@@ -3450,6 +3480,7 @@ impl Node {
                     target: &targets[t],
                     translated,
                     shard: s,
+                    shard_doc_index: shard_request_index.unwrap_or(s),
                     shard_id: shards[s].0,
                     query,
                     named: &named_scores,
@@ -4964,6 +4995,8 @@ struct TopHitsShard<'a> {
     translated: &'a Translated,
     /// the shard's place among the request's shards
     shard: usize,
+    /// the shard's index in its _shard_doc sort values
+    shard_doc_index: usize,
     /// the shard's number in its index
     shard_id: u32,
     query: &'a Query,
@@ -5077,7 +5110,7 @@ impl TopHitsShard<'_> {
                 Some(sort) if !shard.collected.is_empty() => {
                     sort.check_missing()?;
                     let hits: Vec<Hit> = shard.collected.iter().map(|&(doc, score)| Hit { doc, score }).collect();
-                    Some(sort.top_docs(reader, self.field_data, &hits, None, None, self.shard, top_n)?)
+                    Some(sort.top_docs(reader, self.field_data, &hits, None, None, self.shard_doc_index, top_n)?)
                 }
                 Some(_) => Some(Vec::new()),
                 None => None,

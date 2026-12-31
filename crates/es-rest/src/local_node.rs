@@ -196,6 +196,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         (proxy::DFS_PROXY_ACTION_NAME, es_transport::dfs::DFS_ACTION_NAME, crate::search_phases::dfs_handler(node.clone())),
         (proxy::QUERY_ID_PROXY_ACTION_NAME, es_transport::dfs::QUERY_ID_ACTION_NAME, crate::search_phases::query_id_handler(node.clone())),
         (proxy::FETCH_ID_PROXY_ACTION_NAME, phases::FETCH_ID_ACTION_NAME, crate::search_phases::fetch_handler(node.clone())),
+        (proxy::OPEN_READER_CONTEXT_PROXY_ACTION_NAME, phases::OPEN_READER_CONTEXT_ACTION_NAME, crate::search_phases::open_reader_handler(node.clone())),
         (proxy::QUERY_SCROLL_PROXY_ACTION_NAME, query_scroll, crate::search_phases::query_scroll_handler(node.clone(), query_scroll)),
         (proxy::QUERY_FETCH_SCROLL_PROXY_ACTION_NAME, query_fetch_scroll, crate::search_phases::query_scroll_handler(node.clone(), query_fetch_scroll)),
         (proxy::FETCH_ID_SCROLL_PROXY_ACTION_NAME, phases::FETCH_ID_SCROLL_ACTION_NAME, crate::search_phases::fetch_scroll_handler(node.clone())),
@@ -262,6 +263,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
             (free_scroll, crate::search_phases::free_context_handler(node.clone(), free_scroll)),
             (free, crate::search_phases::free_context_handler(node.clone(), free)),
             (phases::CLEAR_SCROLL_CONTEXTS_ACTION_NAME, crate::search_phases::clear_scroll_contexts_handler(node.clone())),
+            (phases::OPEN_READER_CONTEXT_ACTION_NAME, crate::search_phases::open_reader_handler(node.clone())),
             (es_transport::search_shards::ACTION_NAME, crate::remote_search_shards::handler(node.clone(), shards_nodes)),
         ]
         .into_iter()

@@ -933,6 +933,9 @@ pub struct SearchSource {
     pub rescorers: Option<Vec<Rescorer>>,
     pub collapse: Option<Collapse>,
     pub suggest: Option<Suggest>,
+    /// PointInTimeBuilder: the point in time's encoded id and the keep
+    /// alive a search gives it
+    pub pit: Option<(Vec<u8>, Option<TimeValue>)>,
 }
 
 /// A SuggestBuilder: the global text and each named suggestion, in order
@@ -2029,6 +2032,7 @@ impl Default for SearchSource {
             rescorers: None,
             collapse: None,
             suggest: None,
+            pit: None,
         }
     }
 }
@@ -2099,9 +2103,8 @@ impl SearchSource {
         let collapse = if input.read_bool()? { Some(Collapse::read(input, version)?) } else { None };
         let track_total_hits_up_to = input.read_optional_int()?;
         let fetch_fields = FieldAndFormat::read_list(input)?;
-        if input.read_bool()? {
-            return source_part("pit");
-        }
+        // PointInTimeBuilder(StreamInput)
+        let pit = if input.read_bool()? { Some((input.read_byte_array()?, TimeValue::read_optional(input)?)) } else { None };
         let runtime_mappings = match input.read_generic()? {
             Generic::Map { entries, .. } => entries,
             other => return Err(StreamError(format!("runtime mappings as {other:?}")).into()),
@@ -2145,6 +2148,7 @@ impl SearchSource {
             rescorers,
             collapse,
             suggest,
+            pit,
         })
     }
 
@@ -2241,8 +2245,11 @@ impl SearchSource {
         }
         out.write_optional_int(self.track_total_hits_up_to);
         FieldAndFormat::write_list(self.fetch_fields.as_deref(), out);
-        // no point in time
-        out.write_bool(false);
+        out.write_bool(self.pit.is_some());
+        if let Some((id, keep_alive)) = &self.pit {
+            out.write_byte_array(id);
+            TimeValue::write_optional(keep_alive.as_ref(), out);
+        }
         // writeGenericMap of the runtime mappings (a HashMap)
         out.write_generic(&Generic::Map { linked: false, entries: self.runtime_mappings.clone() });
         // no knn searches, no rank builder
@@ -3129,6 +3136,17 @@ mod tests {
         let err = Rescorer::read_list(&mut StreamIn::new(&bytes), v9610006()).unwrap_err();
         assert!(format!("{err:?}").contains("the [learning_to_rank] rescorer"), "{err:?}");
         assert_eq!(out.into_bytes(), vec![0]);
+    }
+
+    #[test]
+    fn a_source_carries_its_point_in_time() {
+        for keep_alive in [None, Some(TimeValue { duration: 5, unit: 4 })] {
+            let source = SearchSource { pit: Some((b"pit-id".to_vec(), keep_alive)), ..Default::default() };
+            let mut out = StreamOut::new();
+            source.write(&mut out, v9610006());
+            let bytes = out.into_bytes();
+            assert_eq!(SearchSource::read(&mut StreamIn::new(&bytes), v9610006()).unwrap(), source);
+        }
     }
 
     #[test]

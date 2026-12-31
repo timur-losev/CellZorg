@@ -139,8 +139,19 @@ pub(crate) fn free(node: &Node, id: &ContextId) -> bool {
     let key = (id.session_id.clone(), id.id);
     let freed = contexts().lock().unwrap().remove(&key).is_some();
     let freed = dfs_contexts().lock().unwrap().remove(&key).is_some() || freed;
-    // a scroll's shard context
-    node.scrolls.free(&id.session_id, id.id) || freed
+    // a scroll's shard context, or a point in time's
+    let freed = node.scrolls.free(&id.session_id, id.id) || freed;
+    (id.session_id == node.scrolls.session_id() && node.pits.free(id.id)) || freed
+}
+
+/// The handler of a shard's opening of a point in time
+/// (indices:data/read/open_reader_context): the context's id
+pub fn open_reader_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let r = es_transport::search_phases::OpenReaderRequest::read_request(body, version).map_err(unreadable)?;
+        let c = node.open_shard_pit(&r.shard_id, r.keep_alive.millis()).map_err(|e| from_es_exception(&e))?;
+        Ok(es_transport::search_phases::write_open_reader_response(&ContextId { id: c.id, session_id: c.session_id, searcher_id: c.searcher_id }))
+    })
 }
 
 /// A scroll's step in a shard's query phase: none, the opening search
@@ -422,9 +433,14 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                         }
                         c.id
                     }
-                    None => node.scrolls.next_context_id(),
+                    None => match &r.shards[local].context_id {
+                        Some(c) => c.id,
+                        None => node.scrolls.next_context_id(),
+                    },
                 };
-                let cleared = !o.hits.is_empty() && !relevant[local] && !suggest_hits && !scroll;
+                // (a point in time's context stays too: isPartOfPIT)
+                let pit = r.shards[local].context_id.is_some();
+                let cleared = !o.hits.is_empty() && !relevant[local] && !suggest_hits && !scroll && !pit;
                 let kept_top_docs = (!has_top_docs).then(|| ShardTopDocs::empty(o.total, o.lower_bound, o.max_score));
                 // a collapse's formats: Sort.RELEVANCE's (RAW) when the
                 // request does not sort
@@ -809,6 +825,8 @@ fn shard_phase(
         None => o.sorted.is_some() && track_scores,
     };
     let context_id = match (&dfs, &o.scroll) {
+        // a point in time's: its context
+        _ if request.shards[0].context_id.is_some() => request.shards[0].context_id.clone().expect("a point in time context"),
         (Some((id, _)), _) => id.clone(),
         // a scroll's: its shard's scroll context, the request that opened
         // it kept for its later rounds
@@ -913,9 +931,6 @@ fn query_shard(
     statistics: Option<Arc<SearcherStatistics>>,
     step: &ScrollStep,
 ) -> Result<ShardOutcome, EsException> {
-    if shard.context_id.is_some() {
-        return Err(not_supported("a point in time search"));
-    }
     // the shard's index, by name and uuid (IndicesService.indexServiceSafe)
     crate::shard_get::index_service_safe(node, &shard.shard_id)?;
     let uuid = &shard.shard_id.index_uuid;
@@ -931,10 +946,31 @@ fn query_shard(
     }
     // the index boost the coordinator resolved for the shard
     source.index_boosts = if shard.boost == 1.0 { Vec::new() } else { vec![(shard.shard_id.index.clone(), shard.boost)] };
+    // a point in time's: the shard's context, which a point in time of its
+    // own names (the one the coordinator sent names every shard's), with
+    // the keep alive the search gives it
+    let pit = shard.context_id.as_ref().map(|c| {
+        let entry = crate::pit::PitShard {
+            index: shard.shard_id.index.clone(),
+            uuid: shard.shard_id.index_uuid.clone(),
+            shard: shard.shard_id.shard.max(0) as u32,
+            node: Some(node.local.id.clone()),
+            cluster_alias: None,
+            context: Some(crate::pit::ContextId { id: c.id, session_id: c.session_id.clone(), searcher_id: c.searcher_id.clone() }),
+        };
+        let keep_alive = source.pit.as_ref().and_then(|(_, k)| k.map(|t| t.millis()));
+        (crate::pit::encode_id(&[entry], &[shard.shard_id.index_uuid.clone()]), keep_alive)
+    });
+    source.pit = None;
     search.source = Some(source);
-    search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
-    search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
+    if pit.is_some() {
+        search.indices = Vec::new();
+        search.preference = None;
+    } else {
+        search.indices = vec![shard.shard_id.index.clone()];
+        search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
+    }
     let suggests = search.source.as_ref().is_some_and(|s| s.suggest.is_some());
     let run = match step {
         ScrollStep::Round { context, keep_alive_ms } => {
@@ -952,7 +988,7 @@ fn query_shard(
             crate::remote_search::ShardRun { scroll: Some(context.clone()), ..run }
         }
         ScrollStep::Open | ScrollStep::None => {
-            let run = crate::remote_search::run_shard(node, &search, statistics, filtering).map_err(one_shard_failure)?;
+            let run = crate::remote_search::run_shard(node, &search, statistics, filtering, pit, shard.shard_index.max(0) as usize).map_err(one_shard_failure)?;
             if matches!(step, ScrollStep::Open) {
                 let Some(c) = &run.scroll else {
                     return Err(EsException::internal("a scroll's shard search kept no context"));

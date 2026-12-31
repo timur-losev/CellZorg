@@ -944,6 +944,73 @@ pub const FETCH_ID_SCROLL_ACTION_NAME: &str = "indices:data/read/search[phase/fe
 /// all its scroll contexts (its request and response carry nothing more)
 pub const CLEAR_SCROLL_CONTEXTS_ACTION_NAME: &str = "indices:data/read/search[clear_scroll_contexts]";
 
+/// TransportOpenPointInTimeAction.OPEN_SHARD_READER_CONTEXT_NAME: a shard's
+/// point in time context opened
+pub const OPEN_READER_CONTEXT_ACTION_NAME: &str = "indices:data/read/open_reader_context";
+
+/// ShardOpenReaderRequest: the shard, the indices the request named, the
+/// keep alive and the split shard count summary
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenReaderRequest {
+    pub parent_task: ParentTask,
+    pub shard_id: ShardId,
+    pub original_indices: OriginalIndices,
+    pub keep_alive: TimeValue,
+    pub split_shard_count_summary: Option<i32>,
+}
+
+fn open_reader_split_version() -> TransportVersion {
+    TransportVersion::from_name("open_reader_split_shard_count_summary")
+}
+
+impl OpenReaderRequest {
+    /// ShardOpenReaderRequest(StreamInput)
+    pub fn read_request(body: &[u8], version: TransportVersion) -> Result<OpenReaderRequest> {
+        let mut input = StreamIn::new(body);
+        let parent_task = read_parent_task(&mut input)?;
+        let shard_id = ShardId::read(&mut input)?;
+        let original_indices = OriginalIndices::read(&mut input, version)?;
+        let keep_alive = TimeValue::read(&mut input)?;
+        let split_shard_count_summary = if version.supports(open_reader_split_version()) { Some(input.read_vint()?) } else { None };
+        expect_end(&input, OPEN_READER_CONTEXT_ACTION_NAME)?;
+        Ok(OpenReaderRequest { parent_task, shard_id, original_indices, keep_alive, split_shard_count_summary })
+    }
+
+    /// ShardOpenReaderRequest.writeTo
+    pub fn write_request(&self, version: TransportVersion) -> Vec<u8> {
+        let mut out = StreamOut::new();
+        crate::search::write_parent_task(&self.parent_task, &mut out);
+        self.shard_id.write(&mut out);
+        self.original_indices.write(&mut out, version);
+        self.keep_alive.write(&mut out);
+        if version.supports(open_reader_split_version()) {
+            out.write_vint(self.split_shard_count_summary.unwrap_or(0));
+        }
+        out.into_bytes()
+    }
+}
+
+/// ShardOpenReaderResponse: the context opened
+pub fn write_open_reader_response(context_id: &ContextId) -> Vec<u8> {
+    let mut out = StreamOut::new();
+    context_id.write(&mut out);
+    out.into_bytes()
+}
+
+/// ShardOpenReaderResponse(StreamInput)
+pub fn read_open_reader_response(body: &[u8]) -> Result<ContextId> {
+    let mut input = StreamIn::new(body);
+    let id = ContextId::read(&mut input)?;
+    if input.remaining() != 0 {
+        return Err(StreamError(format!(
+            "Message not fully read (response) for action [{OPEN_READER_CONTEXT_ACTION_NAME}], available [{}]",
+            input.remaining()
+        ))
+        .into());
+    }
+    Ok(id)
+}
+
 /// ClearScrollContextsRequest.writeTo: its parent task alone
 pub fn write_clear_scroll_contexts_request(parent_task: &ParentTask) -> Vec<u8> {
     let mut out = StreamOut::new();
@@ -2278,6 +2345,43 @@ mod tests {
                 (a, b) => assert_eq!(a, b),
             }
         }
+    }
+
+    #[test]
+    fn a_shard_reader_opening_reads_back_as_written() {
+        let options = IndicesOptions {
+            ignore_unavailable: false,
+            allow_no_indices: true,
+            match_open: true,
+            match_closed: false,
+            include_hidden: false,
+            allow_alias_to_multiple_indices: true,
+            allow_closed_indices: true,
+            allow_selectors: true,
+            include_failure_indices: false,
+            ignore_throttled: false,
+            ignore_aliases: false,
+            resolve_views: false,
+            resolve_datasets: false,
+            resolve_cross_project: false,
+        };
+        let r = OpenReaderRequest {
+            parent_task: Some(("n1".into(), 9)),
+            shard_id: ShardId { index: "zz".into(), index_uuid: "u1".into(), shard: 1 },
+            original_indices: OriginalIndices { indices: vec!["zz*".into()], options },
+            keep_alive: TimeValue { duration: 1, unit: 5 },
+            split_shard_count_summary: Some(0),
+        };
+        let version = TransportVersion::current();
+        let body = r.write_request(version);
+        assert_eq!(&body[..3], &[2, b'n', b'1']);
+        assert_eq!(OpenReaderRequest::read_request(&body, version).unwrap(), r);
+        // the response: the context opened, and nothing after it
+        let id = context(4).unwrap();
+        let mut response = write_open_reader_response(&id);
+        assert_eq!(read_open_reader_response(&response).unwrap(), id);
+        response.push(0);
+        assert!(read_open_reader_response(&response).is_err());
     }
 
     #[test]

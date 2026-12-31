@@ -241,6 +241,8 @@ impl ShardSlots {
             given: statistics,
             filtering,
             scroll: false,
+            pit: None,
+            shard_request_index: None,
         }
     }
 
@@ -306,10 +308,14 @@ pub(crate) fn run_shard(
     request: &SearchRequest,
     statistics: Option<Arc<SearcherStatistics>>,
     filtering: Option<Vec<String>>,
+    pit: Option<(String, Option<i64>)>,
+    shard_request_index: usize,
 ) -> Result<ShardRun, EsException> {
     let holders = ShardSlots::default();
     let mut slots = holders.slots(statistics, filtering);
     slots.scroll = request.scroll.is_some();
+    slots.pit = pit;
+    slots.shard_request_index = Some(shard_request_index);
     let printed = execute(node, request, slots)?;
     let suggests = request.source.as_ref().is_some_and(|s| s.suggest.is_some());
     holders.run(node, &printed, request.local_cluster_alias.as_deref(), suggests)
@@ -434,6 +440,12 @@ struct Slots {
     filtering: Option<Vec<String>>,
     /// the search may open a scroll (a joined node's query phase)
     scroll: bool,
+    /// a joined node's query phase over a point in time: the id of the
+    /// shard's context and the keep alive the search gives it
+    pit: Option<(String, Option<i64>)>,
+    /// a joined node's query phase: the shard's index among the
+    /// coordinator's shards
+    shard_request_index: Option<usize>,
 }
 
 /// The slots of a search, in its parameters
@@ -486,9 +498,24 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     if o.resolve_views || o.resolve_datasets || o.resolve_cross_project {
         return Err(not_supported("the views, datasets and cross-project modes of indices options"));
     }
-    let body = match &request.source {
-        Some(source) => source_json(source)?.to_string(),
-        None => String::new(),
+    if request.source.as_ref().is_some_and(|s| s.pit.is_some()) && slots.pit.is_none() {
+        return Err(not_supported("a point in time"));
+    }
+    let body = match (&request.source, &slots.pit) {
+        (Some(source), Some((id, keep_alive))) => {
+            let mut json = source_json(source)?;
+            let mut pit = Map::new();
+            pit.insert("id".into(), Value::String(id.clone()));
+            if let Some(ms) = keep_alive {
+                pit.insert("keep_alive".into(), Value::String(format!("{ms}ms")));
+            }
+            if let Value::Object(o) = &mut json {
+                o.insert("pit".into(), Value::Object(pit));
+            }
+            json.to_string()
+        }
+        (Some(source), None) => source_json(source)?.to_string(),
+        (None, _) => String::new(),
     };
     let index = (!request.indices.is_empty()).then(|| request.indices.join(","));
     // the indices as the route binds them (a name the path could not hold
@@ -505,6 +532,9 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     // coordinator prints them if its request asks
     params.named_queries_score = true;
     params.scroll = request.scroll.map(|t| t.millis());
+    // a point in time's shard: its context id answers, not the response's
+    params.hide_pit_id = slots.pit.is_some();
+    params.shard_request_index = slots.shard_request_index;
     apply_slots(&mut params, slots);
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
