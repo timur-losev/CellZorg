@@ -134,9 +134,9 @@ impl Completion {
     /// preserve_position_increments and max_input_length always
     /// (alwaysSerialize), the search analyzer when it differs from its
     /// default, in getParameters order (meta is written by the caller).
-    pub fn write_params(&self, put: &mut impl FnMut(&str, Value)) {
+    pub fn write_params(&self, include_defaults: bool, put: &mut impl FnMut(&str, Value)) {
         put("analyzer", self.analyzer_name().into());
-        if self.search_analyzer_name() != self.analyzer_name() {
+        if include_defaults || self.search_analyzer_name() != self.analyzer_name() {
             put("search_analyzer", self.search_analyzer_name().into());
         }
         put("preserve_separators", self.preserve_separators.into());

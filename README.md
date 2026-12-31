@@ -20,7 +20,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 > started (milestone M2): Elasticsearch nodes join it over the transport
 > protocol, and Elasticsearch clusters search it as a remote cluster.
 >
-> Elasticsearch YAML REST tests: 2,578 of 2,600 (99.2%) passed.
+> Elasticsearch YAML REST tests: 2,579 of 2,600 (99.2%) passed.
 > Code: 16 crates, about 550,000 lines of Rust.
 
 ## Milestones

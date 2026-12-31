@@ -36,6 +36,15 @@
 //     (getParameters order, serializer checks: mapping/dense_vector.rs)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (getParameters order: store
 //     against its default, meta, index_options)
+//   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (toXContent: hasNonDefaultParameters),
+//   ProvidedIdFieldMapper.java, CompletionFieldMapper.java (getParameters, alwaysSerialize),
+//   RangeFieldMapper.java (format and locale: neverSerialize but for date_range)
+//   modules/percolator/src/main/java/org/elasticsearch/percolator/PercolatorFieldMapper.java (getParameters: meta)
+//   plugins/mapper-annotated-text/src/main/java/org/elasticsearch/index/mapper/annotatedtext/AnnotatedTextFieldMapper.java,
+//   plugins/mapper-murmur3/src/main/java/org/elasticsearch/index/mapper/murmur3/Murmur3FieldMapper.java (getParameters)
+//
+// With include_defaults (GET field mapping) every parameter is written:
+// Parameter's default serializer check is includeDefaults || isConfigured.
 //
 // The mapping source Elasticsearch keeps in IndexMetadata (compressed) and
 // returns from the mapping APIs: `{"_doc": {...}}` with every object's
@@ -58,47 +67,9 @@ pub fn mapping_source(m: &Mapping) -> Value {
     }
     // the metadata mappers in name order, each with its configured
     // parameters
-    if m.metadata.data_stream_timestamp_enabled() {
-        body.insert("_data_stream_timestamp".into(), serde_json::json!({"enabled": true}));
-    }
-    // MetadataFieldMapper.toXContent: `_id` when its mode is not the
-    // default
-    if m.id_mode() != m.default_id_mode() {
-        body.insert("_id".into(), serde_json::json!({"mode": m.id_mode().name()}));
-    }
-    // RoutingFieldMapper: its parameters that differ from their defaults
-    let mut routing = Map::new();
-    if m.metadata.routing_required() {
-        routing.insert("required".into(), Value::Bool(true));
-    }
-    if m.routing_doc_values() != m.default_routing_doc_values() {
-        routing.insert("doc_values".into(), Value::Bool(m.routing_doc_values()));
-    }
-    if !routing.is_empty() {
-        body.insert("_routing".into(), Value::Object(routing));
-    }
-    // SizeFieldMapper (mapper-size): an explicit `enabled`
-    // (MetadataFieldMapper.toXContent: hasNonDefaultParameters)
-    if let Some(Some(enabled)) = m.metadata.size {
-        body.insert(crate::mapping::size::NAME.into(), serde_json::json!({"enabled": enabled}));
-    }
-    // SourceFieldMapper: an explicit `enabled`, then the includes and
-    // excludes when there are any (`mode` is a no-op, never written); the
-    // default mapper writes nothing
-    if let Some(p) = m.source_params() {
-        let mut source = Map::new();
-        if let Some(enabled) = p.enabled {
-            source.insert("enabled".into(), Value::Bool(enabled));
-        }
-        let strings = |v: &[String]| Value::Array(v.iter().map(|s| Value::String(s.clone())).collect());
-        if !p.includes.is_empty() {
-            source.insert("includes".into(), strings(&p.includes));
-        }
-        if !p.excludes.is_empty() {
-            source.insert("excludes".into(), strings(&p.excludes));
-        }
-        if !source.is_empty() {
-            body.insert("_source".into(), Value::Object(source));
+    for name in ["_data_stream_timestamp", "_id", "_routing", crate::mapping::size::NAME, "_source"] {
+        if let Some(v) = metadata_body(m, name, false) {
+            body.insert(name.into(), v);
         }
     }
     // RootObjectMapper.doXContent: the explicit dynamic templates, each a
@@ -148,6 +119,88 @@ pub fn mapping_source(m: &Mapping) -> Value {
     let mut root = Map::new();
     root.insert("_doc".into(), Value::Object(body));
     Value::Object(root)
+}
+
+/// MetadataFieldMapper.toXContent of one metadata mapper: nothing while
+/// every parameter has its default value (hasNonDefaultParameters), else
+/// its builder's parameters (Builder.toXContent), all of them with
+/// `include_defaults`. Only these mappers take parameters here.
+fn metadata_body(m: &Mapping, name: &str, d: bool) -> Option<Value> {
+    let mut out = Map::new();
+    match name {
+        // DataStreamTimestampFieldMapper: enabled
+        "_data_stream_timestamp" if m.metadata.data_stream_timestamp_enabled() => {
+            out.insert("enabled".into(), Value::Bool(true));
+        }
+        // ProvidedIdFieldMapper: mode
+        "_id" if m.id_mode() != m.default_id_mode() => {
+            out.insert("mode".into(), m.id_mode().name().into());
+        }
+        // RoutingFieldMapper: required, doc_values
+        "_routing" => {
+            let required = m.metadata.routing_required();
+            let doc_values = m.routing_doc_values();
+            let doc_values_configured = doc_values != m.default_routing_doc_values();
+            if !required && !doc_values_configured {
+                return None;
+            }
+            if d || required {
+                out.insert("required".into(), Value::Bool(required));
+            }
+            if d || doc_values_configured {
+                out.insert("doc_values".into(), Value::Bool(doc_values));
+            }
+        }
+        // SizeFieldMapper (mapper-size): an explicit `enabled`
+        n if n == crate::mapping::size::NAME => {
+            let Some(Some(enabled)) = m.metadata.size else { return None };
+            out.insert("enabled".into(), Value::Bool(enabled));
+        }
+        // SourceFieldMapper: an explicit `enabled` (its serializer check:
+        // explicit), then the includes and excludes when there are any or
+        // the defaults are asked for (`mode` is a no-op, never written);
+        // the default mapper writes nothing
+        "_source" => {
+            let p = m.source_params()?;
+            let strings = |v: &[String]| Value::Array(v.iter().map(|s| Value::String(s.clone())).collect());
+            if p.enabled.is_none() && p.includes.is_empty() && p.excludes.is_empty() {
+                return None;
+            }
+            if let Some(enabled) = p.enabled {
+                out.insert("enabled".into(), Value::Bool(enabled));
+            }
+            if d || !p.includes.is_empty() {
+                out.insert("includes".into(), strings(&p.includes));
+            }
+            if d || !p.excludes.is_empty() {
+                out.insert("excludes".into(), strings(&p.excludes));
+            }
+        }
+        _ => return None,
+    }
+    Some(Value::Object(out))
+}
+
+/// Mapper.toXContent of a metadata mapper (GET field mapping): `{}`, or
+/// `{name: parameters}` (with their defaults when `include_defaults`).
+pub fn metadata_xcontent(m: &Mapping, name: &str, include_defaults: bool) -> Value {
+    let mut out = Map::new();
+    if let Some(v) = metadata_body(m, name, include_defaults) {
+        out.insert(name.to_string(), v);
+    }
+    Value::Object(out)
+}
+
+/// FieldMapper.toXContent of one field mapper (GET field mapping):
+/// `{leaf: body}`, its parameters in the builder's order, every one of
+/// them with `include_defaults` (Parameter's default serializer check:
+/// includeDefaults || isConfigured), else the configured ones.
+pub fn field_xcontent(m: &Mapping, f: &FieldMapping, leaf: &str, include_defaults: bool) -> Value {
+    let mut body = Map::new();
+    field_body(m, f, include_defaults, &mut body);
+    let mut out = Map::new();
+    out.insert(leaf.to_string(), Value::Object(body));
+    Value::Object(out)
 }
 
 /// Compact JSON bytes of [`mapping_source`] (the uncompressed source).
@@ -238,7 +291,7 @@ fn serialize_mappers(m: &Mapping, o: &ObjectMapping, out: &mut Map<String, Value
                 object_header(child, &mut body, false);
                 serialize_mappers(m, child, &mut body);
             }
-            Mapper::Leaf(f) => field_body(m, f, &mut body),
+            Mapper::Leaf(f) => field_body(m, f, false, &mut body),
             // FieldAliasMapper.toXContent
             Mapper::Alias(a) => {
                 body.insert("type".into(), Value::String("alias".into()));
@@ -268,7 +321,7 @@ fn index_options_name(io: IndexOptionsParam) -> &'static str {
 }
 
 /// FieldMapper.doXContentBody: type, the builder's parameters, multi-fields.
-fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
+fn field_body(m: &Mapping, f: &FieldMapping, d: bool, out: &mut Map<String, Value>) {
     let e = &f.echo;
     let mut put = |k: &str, v: Value| {
         out.insert(k.to_string(), v);
@@ -285,6 +338,10 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         LeafKind::Percolator(_) => {
             out.clear();
             out.extend(crate::mapping::percolator::render());
+            // Builder.getParameters: meta, which its type parser never reads
+            if d {
+                out.insert("meta".into(), Value::Object(Map::new()));
+            }
             return;
         }
         // ParentIdFieldMapper: never rendered (an internal field of the
@@ -299,74 +356,82 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             skip_original_value,
             skip_original_value_default,
         } => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
             if let Some(n) = null_value {
                 put("null_value", n.clone().into());
+            } else if d {
+                put("null_value", Value::Null);
             }
-            if e.eager_global_ordinals {
-                put("eager_global_ordinals", true.into());
+            if d || e.eager_global_ordinals {
+                put("eager_global_ordinals", e.eager_global_ordinals.into());
             }
             // Parameter.intParam: serialized when other than its default,
             // the index's ignore_above
-            if let Some(n) = ignore_above {
-                if *n != m.param_defaults.ignore_above as usize {
-                    put("ignore_above", (*n as i64).into());
-                }
+            let default_above = m.param_defaults.ignore_above as i64;
+            let above = ignore_above.map_or(default_above, |n| n as i64);
+            if d || above != default_above {
+                put("ignore_above", above.into());
             }
-            if *index_options != IndexOptionsParam::Docs {
+            if d || *index_options != IndexOptionsParam::Docs {
                 put("index_options", index_options_name(*index_options).into());
             }
-            if *norms {
-                put("norms", true.into());
+            if d || *norms {
+                put("norms", (*norms).into());
             }
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
+            } else if d {
+                put("similarity", Value::Null);
             }
             if let Some(n) = normalizer {
                 put("normalizer", n.clone().into());
+            } else if d {
+                put("normalizer", Value::Null);
             }
-            if skip_original_value != skip_original_value_default {
+            if d || skip_original_value != skip_original_value_default {
                 put("normalizer_skip_store_original_value", (*skip_original_value).into());
             }
-            if e.split_queries_on_whitespace {
-                put("split_queries_on_whitespace", true.into());
+            if d || e.split_queries_on_whitespace {
+                put("split_queries_on_whitespace", e.split_queries_on_whitespace.into());
             }
-            put_script(f, &mut put);
-            meta(e, &mut put);
-            time_series(f, &mut put);
+            put_script(f, d, &mut put);
+            meta(e, d, &mut put);
+            time_series(f, d, true, false, &mut put);
         }
         // FieldMapper.doXContentBody: the parameters in the builder's
         // order (doc_values and max_shingle_size always), then the
         // multi-fields, copy_to and synthetic_source_keep
         LeafKind::SearchAsYouType { max_shingle_size, norms, index_options, term_vector } => {
-            put_index(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_index(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
             put("doc_values", false.into());
             put("max_shingle_size", (*max_shingle_size as i64).into());
-            put_text_analyzers(m, e, &mut put);
+            put_text_analyzers(m, e, d, &mut put);
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
+            } else if d {
+                put("similarity", Value::Null);
             }
-            if *index_options != IndexOptionsParam::Positions {
+            if d || *index_options != IndexOptionsParam::Positions {
                 put("index_options", index_options_name(*index_options).into());
             }
-            if !*norms {
-                put("norms", false.into());
+            if d || !*norms {
+                put("norms", (*norms).into());
             }
-            if *term_vector != "no" {
+            if d || *term_vector != "no" {
                 put("term_vector", (*term_vector).into());
             }
-            meta(e, &mut put);
-            if let Some(fields) = multi_fields(m, f) {
+            meta(e, d, &mut put);
+            if let Some(fields) = multi_fields(m, f, d) {
                 put("fields", fields);
             }
             if !f.copy_to.is_empty() {
@@ -380,27 +445,30 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         // parameters in Builder.getParameters order (defaults: positions,
         // norms, no term vectors), then multi-fields and copy_to
         LeafKind::Text { norms, index_options, term_vector, annotated: true, .. } => {
-            if f.store {
-                put("store", true.into());
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if *index_options != IndexOptionsParam::Positions {
+            if d || *index_options != IndexOptionsParam::Positions {
                 put("index_options", index_options_name(*index_options).into());
             }
-            if !*norms {
-                put("norms", false.into());
+            if d || !*norms {
+                put("norms", (*norms).into());
             }
-            if *term_vector != "no" {
+            if d || *term_vector != "no" {
                 put("term_vector", (*term_vector).into());
             }
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
+            } else if d {
+                put("similarity", Value::Null);
             }
-            put_text_analyzers(m, e, &mut put);
-            if let Some(g) = e.position_increment_gap {
-                put("position_increment_gap", (g as i64).into());
+            put_text_analyzers(m, e, d, &mut put);
+            // TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
+            if d || e.position_increment_gap.is_some() {
+                put("position_increment_gap", e.position_increment_gap.map_or(100, |g| g as i64).into());
             }
-            meta(e, &mut put);
-            if let Some(fields) = multi_fields(m, f) {
+            meta(e, d, &mut put);
+            if let Some(fields) = multi_fields(m, f, d) {
                 put("fields", fields);
             }
             if !f.copy_to.is_empty() {
@@ -413,17 +481,17 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         // TextFieldMapper.doXContentBody writes its own order: multi-fields
         // and meta come before the text parameters
         LeafKind::Text { norms, index_options, term_vector, .. } => {
-            put_index(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_index(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
             // DocValuesParameter: enabled by default in a strictly columnar
-            // index only
-            if f.doc_values != m.mode.columnar.is_some() {
+            // index only; doXContentBody writes the parameter alone, never
+            // its multi_value, nullability and on_failure
+            if d || f.doc_values != m.mode.columnar.is_some() {
                 put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if let Some(fields) = multi_fields(m, f) {
+            if let Some(fields) = multi_fields(m, f, d) {
                 put("fields", fields);
             }
             if !f.copy_to.is_empty() {
@@ -432,41 +500,43 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(keep) = f.source_keep {
                 put("synthetic_source_keep", keep.as_str().into());
             }
-            meta(e, &mut put);
-            if *index_options != m.default_text_index_options(e.position_increment_gap.is_some()) {
+            meta(e, d, &mut put);
+            if d || *index_options != m.default_text_index_options(e.position_increment_gap.is_some()) {
                 put("index_options", index_options_name(*index_options).into());
             }
-            if *term_vector != "no" {
+            if d || *term_vector != "no" {
                 put("term_vector", (*term_vector).into());
             }
             // Parameter.isConfigured: given, and not the mode's default
-            if *norms != m.default_text_norms() {
+            if d || *norms != m.default_text_norms() {
                 put("norms", (*norms).into());
             }
-            put_text_analyzers(m, e, &mut put);
+            put_text_analyzers(m, e, d, &mut put);
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
+            } else if d {
+                put("similarity", Value::Null);
             }
-            if e.eager_global_ordinals {
-                put("eager_global_ordinals", true.into());
+            if d || e.eager_global_ordinals {
+                put("eager_global_ordinals", e.eager_global_ordinals.into());
             }
-            if let Some(g) = e.position_increment_gap {
-                put("position_increment_gap", (g as i64).into());
+            // TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
+            if d || e.position_increment_gap.is_some() {
+                put("position_increment_gap", e.position_increment_gap.map_or(100, |g| g as i64).into());
             }
-            if e.fielddata {
-                put("fielddata", true.into());
+            if d || e.fielddata {
+                put("fielddata", e.fielddata.into());
             }
             // FielddataFrequencyFilter.toXContent, when not the default
             // (compared with Double.compare)
-            if let Some((min, max, segs)) = e.fielddata_frequency_filter {
-                let default = (0.0f64, i32::MAX as f64, 0);
-                if min.to_bits() != default.0.to_bits() || max.to_bits() != default.1.to_bits() || segs != default.2 {
-                    let mut filter = Map::new();
-                    filter.insert("min".into(), float_value(min));
-                    filter.insert("max".into(), float_value(max));
-                    filter.insert("min_segment_size".into(), segs.into());
-                    put("fielddata_frequency_filter", Value::Object(filter));
-                }
+            let default = (0.0f64, i32::MAX as f64, 0);
+            let (min, max, segs) = e.fielddata_frequency_filter.unwrap_or(default);
+            if d || min.to_bits() != default.0.to_bits() || max.to_bits() != default.1.to_bits() || segs != default.2 {
+                let mut filter = Map::new();
+                filter.insert("min".into(), float_value(min));
+                filter.insert("max".into(), float_value(max));
+                filter.insert("min_segment_size".into(), segs.into());
+                put("fielddata_frequency_filter", Value::Object(filter));
             }
             // PrefixConfig.toXContent; index_phrases when set
             if let Some((min, max)) = e.index_prefixes {
@@ -474,289 +544,317 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 prefixes.insert("min_chars".into(), min.into());
                 prefixes.insert("max_chars".into(), max.into());
                 put("index_prefixes", Value::Object(prefixes));
+            } else if d {
+                put("index_prefixes", Value::Null);
             }
-            if e.index_phrases {
-                put("index_phrases", true.into());
+            if d || e.index_phrases {
+                put("index_phrases", e.index_phrases.into());
             }
         }
         LeafKind::Number { coerce, ignore_malformed, null_value, index_terms, .. } => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if e.explicit_ignore_malformed {
+            if d || e.explicit_ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
-            if e.explicit_coerce {
+            if d || e.explicit_coerce {
                 put("coerce", (*coerce).into());
             }
             if let Some(n) = null_value {
                 put("null_value", (*n).into());
+            } else if d {
+                put("null_value", Value::Null);
             }
-            put_script(f, &mut put);
-            meta(e, &mut put);
-            time_series(f, &mut put);
-            if *index_terms {
-                put("index_terms", true.into());
+            put_script(f, d, &mut put);
+            meta(e, d, &mut put);
+            time_series(f, d, true, true, &mut put);
+            if d || *index_terms {
+                put("index_terms", (*index_terms).into());
             }
         }
         LeafKind::FloatingPoint { coerce, ignore_malformed, .. } => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if e.explicit_ignore_malformed {
+            if d || e.explicit_ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
-            if e.explicit_coerce {
+            if d || e.explicit_coerce {
                 put("coerce", (*coerce).into());
             }
-            put_script(f, &mut put);
-            meta(e, &mut put);
-            time_series(f, &mut put);
+            // a null_value is refused at parse (Java's float rendering is
+            // not ported), so its default, null
+            if d {
+                put("null_value", Value::Null);
+            }
+            put_script(f, d, &mut put);
+            meta(e, d, &mut put);
+            time_series(f, d, true, true, &mut put);
+            if d {
+                put("index_terms", false.into());
+            }
         }
         // ScaledFloatFieldMapper.Builder.getParameters order
         LeafKind::ScaledFloat(sf) => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if e.explicit_ignore_malformed {
+            if d || e.explicit_ignore_malformed {
                 put("ignore_malformed", sf.ignore_malformed.into());
             }
-            meta(e, &mut put);
+            meta(e, d, &mut put);
             put("scaling_factor", float_value(sf.scaling_factor));
-            if e.explicit_coerce {
+            if d || e.explicit_coerce {
                 put("coerce", sf.coerce.into());
             }
             if let Some(n) = sf.null_value {
                 put("null_value", float_value(n));
+            } else if d {
+                put("null_value", Value::Null);
             }
-            time_series(f, &mut put);
+            time_series(f, d, false, true, &mut put);
         }
         // TokenCountFieldMapper.Builder.getParameters order; the analyzer
         // by name (required, so always set)
         LeafKind::TokenCount(tc) => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
             if let Some(a) = &e.analyzer {
                 put("analyzer", a.clone().into());
             }
             if let Some(n) = tc.null_value {
                 put("null_value", n.into());
+            } else if d {
+                put("null_value", Value::Null);
             }
-            if !tc.enable_position_increments {
-                put("enable_position_increments", false.into());
+            if d || !tc.enable_position_increments {
+                put("enable_position_increments", tc.enable_position_increments.into());
             }
-            meta(e, &mut put);
+            meta(e, d, &mut put);
         }
         LeafKind::Date { resolution, ignore_malformed, format, locale, .. } => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if format != resolution.default_format() {
+            if d || format != resolution.default_format() {
                 put("format", format.clone().into());
             }
             // Locale.toString(), when not DEFAULT_LOCALE
-            if *locale != crate::java_time::Locale::English {
+            if d || *locale != crate::java_time::Locale::English {
                 put("locale", crate::date::locale_string(*locale).into());
             }
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());
+            } else if d {
+                put("null_value", Value::Null);
             }
             // Parameter.boolParam: serialized when other than its default,
             // index.mapping.ignore_malformed
-            if *ignore_malformed != m.param_defaults.ignore_malformed {
+            if d || *ignore_malformed != m.param_defaults.ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
-            put_script(f, &mut put);
-            meta(e, &mut put);
+            put_script(f, d, &mut put);
+            meta(e, d, &mut put);
         }
         LeafKind::Ip { ignore_malformed, .. } => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if *ignore_malformed != m.param_defaults.ignore_malformed {
+            if d || *ignore_malformed != m.param_defaults.ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());
+            } else if d {
+                put("null_value", Value::Null);
             }
-            put_script(f, &mut put);
-            meta(e, &mut put);
-            time_series(f, &mut put);
+            put_script(f, d, &mut put);
+            meta(e, d, &mut put);
+            time_series(f, d, true, false, &mut put);
         }
         LeafKind::GeoPoint { ignore_malformed, ignore_z_value, null_value } => {
-            if !f.doc_values {
-                put("doc_values", false.into());
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            put_index(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            put_index(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if e.explicit_ignore_malformed {
+            if d || e.explicit_ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
-            if e.explicit_ignore_z_value {
+            if d || e.explicit_ignore_z_value {
                 put("ignore_z_value", (*ignore_z_value).into());
             }
             // GeoPoint.toXContent: an object of lat and lon
             if let Some(p) = null_value {
                 put("null_value", serde_json::json!({"lat": p.lat, "lon": p.lon}));
+            } else if d {
+                put("null_value", Value::Null);
             }
-            put_script(f, &mut put);
-            meta(e, &mut put);
-            time_series(f, &mut put);
+            put_script(f, d, &mut put);
+            meta(e, d, &mut put);
+            time_series(f, d, true, true, &mut put);
         }
         // RangeFieldMapper.Builder: format and locale never serialized but
         // for a date_range
         LeafKind::Range { ty, coerce, format, locale, .. } => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if f.store {
-                put("store", true.into());
+            put_dv_attrs(m, f, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if e.explicit_coerce {
+            if d || e.explicit_coerce {
                 put("coerce", (*coerce).into());
             }
             if *ty == crate::range::RangeType::Date {
-                if format != crate::date::DEFAULT_FORMAT {
+                if d || format != crate::date::DEFAULT_FORMAT {
                     put("format", format.clone().into());
                 }
-                if *locale != crate::java_time::Locale::English {
+                if d || *locale != crate::java_time::Locale::English {
                     put("locale", crate::date::locale_string(*locale).into());
                 }
             }
-            meta(e, &mut put);
+            meta(e, d, &mut put);
         }
         // FieldMapper.Builder.toXContent: the configured parameters in
         // getParameters order
         LeafKind::MatchOnlyText => {
-            meta(e, &mut put);
+            meta(e, d, &mut put);
             // DocValuesParameter: enabled by default in a strictly columnar
             // index only
-            if f.doc_values != m.mode.columnar.is_some() {
+            if d || f.doc_values != m.mode.columnar.is_some() {
                 put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            put_index(m, f, &mut put);
+            put_dv_attrs(m, f, d, &mut put);
+            put_index(m, f, d, &mut put);
         }
         // Murmur3FieldMapper.Builder: store, meta
         LeafKind::Murmur3 => {
-            if f.store {
-                put("store", true.into());
+            if d || f.store {
+                put("store", f.store.into());
             }
-            meta(e, &mut put);
+            meta(e, d, &mut put);
         }
         LeafKind::Binary => {
-            meta(e, &mut put);
-            if f.store {
-                put("store", true.into());
+            meta(e, d, &mut put);
+            if d || f.store {
+                put("store", f.store.into());
             }
-            if f.doc_values {
-                put("doc_values", true.into());
+            if d || f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
         }
         LeafKind::DenseVector(dv) => {
-            dv.write_params(f.index, m.mode.vectordb, &mut put);
-            meta(e, &mut put);
+            dv.write_params(f.index, m.mode.vectordb, d, &mut put);
+            meta(e, d, &mut put);
         }
         // SparseVectorFieldMapper.Builder: store (when other than its
         // default, index.mapping.exclude_source_vectors), meta,
         // index_options
         LeafKind::SparseVector(sv) => {
-            if f.store != m.param_defaults.exclude_source_vectors {
+            if d || f.store != m.param_defaults.exclude_source_vectors {
                 put("store", f.store.into());
             }
-            meta(e, &mut put);
-            sv.write_params(&mut put);
+            meta(e, d, &mut put);
+            sv.write_params(d, &mut put);
         }
         LeafKind::Completion(c) => {
-            c.write_params(&mut put);
-            meta(e, &mut put);
+            c.write_params(d, &mut put);
+            meta(e, d, &mut put);
         }
         // RankFeatureFieldMapper.Builder: positive_score_impact (when other
         // than true), null_value (when given), meta
         LeafKind::RankFeature(rf) => {
-            if !rf.positive_score_impact {
-                put("positive_score_impact", false.into());
+            if d || !rf.positive_score_impact {
+                put("positive_score_impact", rf.positive_score_impact.into());
             }
             if let Some(n) = rf.null_value {
                 put("null_value", crate::mapping::float_param_value(n));
+            } else if d {
+                put("null_value", Value::Null);
             }
-            meta(e, &mut put);
+            meta(e, d, &mut put);
         }
         LeafKind::RankFeatures { positive_score_impact, .. } => {
-            if !positive_score_impact {
-                put("positive_score_impact", false.into());
+            if d || !positive_score_impact {
+                put("positive_score_impact", (*positive_score_impact).into());
             }
-            meta(e, &mut put);
+            meta(e, d, &mut put);
         }
         // FieldMapper.Builder.toXContent: the configured parameters in
         // getParameters order
+        // (doc_values: a plain boolean parameter)
         LeafKind::Flattened(fl) => {
-            put_index(m, f, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            put_index(m, f, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            if fl.depth_limit != crate::mapping::FLATTENED_DEPTH_LIMIT {
+            if d || fl.depth_limit != crate::mapping::FLATTENED_DEPTH_LIMIT {
                 put("depth_limit", fl.depth_limit.into());
             }
             if let Some(n) = &fl.null_value {
                 put("null_value", n.clone().into());
+            } else if d {
+                put("null_value", Value::Null);
             }
-            if e.eager_global_ordinals {
-                put("eager_global_ordinals", true.into());
+            if d || e.eager_global_ordinals {
+                put("eager_global_ordinals", e.eager_global_ordinals.into());
             }
-            if let Some(n) = fl.ignore_above {
-                if n != m.param_defaults.ignore_above as usize {
-                    put("ignore_above", (n as i64).into());
-                }
+            let default_above = m.param_defaults.ignore_above as i64;
+            let above = fl.ignore_above.map_or(default_above, |n| n as i64);
+            if d || above != default_above {
+                put("ignore_above", above.into());
             }
-            if fl.index_options != IndexOptionsParam::Docs {
+            if d || fl.index_options != IndexOptionsParam::Docs {
                 put("index_options", index_options_name(fl.index_options).into());
             }
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
+            } else if d {
+                put("similarity", Value::Null);
             }
-            if e.split_queries_on_whitespace {
-                put("split_queries_on_whitespace", true.into());
+            if d || e.split_queries_on_whitespace {
+                put("split_queries_on_whitespace", e.split_queries_on_whitespace.into());
             }
-            meta(e, &mut put);
-            if !fl.time_series_dimensions.is_empty() {
+            meta(e, d, &mut put);
+            if d || !fl.time_series_dimensions.is_empty() {
                 put("time_series_dimensions", fl.time_series_dimensions.iter().map(|d| Value::from(d.as_str())).collect());
             }
             // the map as given
@@ -764,35 +862,38 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("passthrough", Value::Object(given.clone()));
             }
             // its default: lossy unless the index keeps arrays or all of
-            // the source (index.mapping.synthetic_source_keep)
-            if let Some(exact) = fl.preserve_leaf_arrays_exact {
-                if exact != (m.source.keep != crate::mapping::SourceKeepMode::None) {
-                    put("preserve_leaf_arrays", if exact { "exact" } else { "lossy" }.into());
-                }
+            // the source (index.mapping.synthetic_source_keep) or is
+            // strictly columnar
+            let default_exact = m.source.keep != crate::mapping::SourceKeepMode::None || m.mode.columnar.is_some();
+            let exact = fl.preserve_leaf_arrays_exact.unwrap_or(default_exact);
+            if d || exact != default_exact {
+                put("preserve_leaf_arrays", if exact { "exact" } else { "lossy" }.into());
             }
         }
         LeafKind::Boolean { null_value, ignore_malformed } => {
-            meta(e, &mut put);
-            if !f.doc_values {
-                put("doc_values", false.into());
+            meta(e, d, &mut put);
+            if d || !f.doc_values {
+                put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, &mut put);
-            put_index(m, f, &mut put);
+            put_dv_attrs(m, f, d, &mut put);
+            put_index(m, f, d, &mut put);
             if let Some(b) = null_value {
                 put("null_value", (*b).into());
+            } else if d {
+                put("null_value", Value::Null);
             }
-            if f.store {
-                put("store", true.into());
+            if d || f.store {
+                put("store", f.store.into());
             }
-            put_script(f, &mut put);
-            if e.explicit_ignore_malformed {
+            put_script(f, d, &mut put);
+            if d || e.explicit_ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
-            time_series(f, &mut put);
+            time_series(f, d, true, false, &mut put);
         }
     }
     if !matches!(f.kind, LeafKind::Text { .. }) {
-        if let Some(fields) = multi_fields(m, f) {
+        if let Some(fields) = multi_fields(m, f, d) {
             out.insert("fields".into(), fields);
         }
         // FieldMapper.doXContentBody: copy_to (CopyTo.toXContent: an
@@ -812,7 +913,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             for sub in &fl.properties {
                 let key = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
                 let mut body = Map::new();
-                field_body(m, sub, &mut body);
+                field_body(m, sub, d, &mut body);
                 props.insert(key.to_string(), Value::Object(body));
             }
             out.insert("properties".into(), Value::Object(props));
@@ -821,63 +922,75 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
 }
 
 /// FieldMapper's script parameter (Script.toXContent) and on_script_error
-/// (written when continue, its default being fail)
-fn put_script(f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
-    if let Some(script) = &f.script {
-        put("script", script.to_json());
-        if script.on_error_continue {
-            put("on_script_error", "continue".into());
+/// (written when continue, its default being fail); with the defaults, a
+/// null script and fail.
+fn put_script(f: &FieldMapping, d: bool, put: &mut impl FnMut(&str, Value)) {
+    match &f.script {
+        Some(script) => {
+            put("script", script.to_json());
+            if d || script.on_error_continue {
+                put("on_script_error", if script.on_error_continue { "continue" } else { "fail" }.into());
+            }
         }
+        None if d => {
+            put("script", Value::Null);
+            put("on_script_error", "fail".into());
+        }
+        None => {}
     }
 }
 
-/// Parameter.toXContent of `index`: written when it differs from the
-/// default the index mode gives it (Mapping::default_index).
 /// DocValuesParameter's multi_value, nullability and on_failure: written
-/// (DOC_VALUES_TOP_LEVEL_ATTRIBUTES on) when the doc values are on and the
-/// value was given other than the index's default.
-fn put_dv_attrs(m: &Mapping, f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
+/// (DOC_VALUES_TOP_LEVEL_ATTRIBUTES on) when the doc values are on and
+/// the value differs from the index's default, or the defaults are asked
+/// for.
+fn put_dv_attrs(m: &Mapping, f: &FieldMapping, d: bool, put: &mut impl FnMut(&str, Value)) {
     let (Some(c), true) = (m.mode.columnar, f.doc_values) else { return };
     let a = &f.echo.dv_attrs;
-    if let Some(v) = a.multi_value.filter(|v| *v != c.multi_value) {
-        put("multi_value", v.into());
+    let multi_value = a.multi_value.unwrap_or(c.multi_value);
+    if d || multi_value != c.multi_value {
+        put("multi_value", multi_value.into());
     }
-    if let Some(v) = a.nullability.filter(|v| *v != c.nullability) {
-        put("nullability", v.into());
+    let nullability = a.nullability.unwrap_or(c.nullability);
+    if d || nullability != c.nullability {
+        put("nullability", nullability.into());
     }
-    if let Some(v) = a.on_failure.filter(|v| *v != c.on_failure) {
-        put("on_failure", v.name().into());
+    let on_failure = a.on_failure.unwrap_or(c.on_failure);
+    if d || on_failure != c.on_failure {
+        put("on_failure", on_failure.name().into());
     }
 }
 
 /// TextParams.Analyzers: each analyzer defaults to the one before it; the
 /// serializer checks also write a default value whenever a later analyzer
-/// differs from it.
-fn put_text_analyzers(m: &Mapping, e: &crate::mapping::Echo, put: &mut impl FnMut(&str, Value)) {
+/// differs from it, and every one with the defaults.
+fn put_text_analyzers(m: &Mapping, e: &crate::mapping::Echo, d: bool, put: &mut impl FnMut(&str, Value)) {
     let analysis = &m.analysis;
     let index = e.index_analyzer_name();
     let search = e.search_analyzer_name(analysis);
     let quote = e.search_quote_analyzer_name(analysis);
-    if e.index_analyzer_configured() || index != search || index != quote {
+    if d || e.index_analyzer_configured() || index != search || index != quote {
         put("analyzer", index.into());
     }
-    if e.search_analyzer_configured(analysis) || search != quote {
+    if d || e.search_analyzer_configured(analysis) || search != quote {
         put("search_analyzer", search.into());
     }
-    if e.search_quote_analyzer_configured(analysis) {
+    if d || e.search_quote_analyzer_configured(analysis) {
         put("search_quote_analyzer", quote.into());
     }
 }
 
-fn put_index(m: &Mapping, f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
-    if f.index != m.default_index(f) {
+/// Parameter.toXContent of `index`: written when it differs from the
+/// default the index mode gives it (Mapping::default_index).
+fn put_index(m: &Mapping, f: &FieldMapping, d: bool, put: &mut impl FnMut(&str, Value)) {
+    if d || f.index != m.default_index(f) {
         put("index", f.index.into());
     }
 }
 
 /// MultiFields.toXContent: the sub-fields by leaf name, in the order they
-/// are kept (sorted).
-fn multi_fields(m: &Mapping, f: &FieldMapping) -> Option<Value> {
+/// are kept (sorted), each with the same params.
+fn multi_fields(m: &Mapping, f: &FieldMapping, d: bool) -> Option<Value> {
     if f.multi_fields.is_empty() {
         return None;
     }
@@ -885,26 +998,31 @@ fn multi_fields(m: &Mapping, f: &FieldMapping) -> Option<Value> {
     for sub in &f.multi_fields {
         let leaf = sub.full_path.strip_prefix(&format!("{}.", f.full_path)).unwrap_or(&sub.full_path);
         let mut body = Map::new();
-        field_body(m, sub, &mut body);
+        field_body(m, sub, d, &mut body);
         fields.insert(leaf.to_string(), Value::Object(body));
     }
     Some(Value::Object(fields))
 }
 
-fn meta(e: &crate::mapping::Echo, put: &mut impl FnMut(&str, Value)) {
-    if let Some(m) = &e.meta {
-        put("meta", Value::Object(m.clone()));
+/// Parameter.metaParam: the map given, an empty one by default.
+fn meta(e: &crate::mapping::Echo, d: bool, put: &mut impl FnMut(&str, Value)) {
+    match &e.meta {
+        Some(m) => put("meta", Value::Object(m.clone())),
+        None if d => put("meta", Value::Object(Map::new())),
+        None => {}
     }
 }
 
 /// time_series_dimension and time_series_metric, when configured (true,
-/// or a metric): the last parameters of each type that has them.
-fn time_series(f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
-    if f.time_series_dimension {
-        put("time_series_dimension", true.into());
+/// or a metric), or with the defaults those of them the type has
+/// (`dimension`, `metric`): the last parameters of each type that has
+/// them.
+fn time_series(f: &FieldMapping, d: bool, dimension: bool, metric: bool, put: &mut impl FnMut(&str, Value)) {
+    if f.time_series_dimension || (d && dimension) {
+        put("time_series_dimension", f.time_series_dimension.into());
     }
-    if let Some(m) = f.time_series_metric {
-        put("time_series_metric", m.into());
+    if f.time_series_metric.is_some() || (d && metric) {
+        put("time_series_metric", f.time_series_metric.map_or(Value::Null, Value::from));
     }
 }
 
@@ -1026,5 +1144,55 @@ mod tests {
             LeafKind::Date { ignore_malformed, .. } => ignore_malformed,
             _ => unreachable!(),
         }), [false, false]);
+    }
+
+    /// GET field mapping with include_defaults, as Elasticsearch 9.6.0
+    /// answers it for these mappings (standard index mode).
+    #[test]
+    fn field_xcontent_with_defaults() {
+        let m = Mapping::parse(&json!({"_routing": {"required": true}, "_source": {"excludes": ["x"]}, "properties": {
+            "t": {"type": "text", "fields": {"raw": {"type": "keyword"}}},
+            "l": {"type": "long"},
+            "d": {"type": "double"},
+            "dv": {"type": "dense_vector", "dims": 3},
+            "fl": {"type": "flattened"}
+        }}))
+        .unwrap();
+        let x = |path: &str, leaf: &str| serde_json::to_string(&field_xcontent(&m, m.lookup(path).unwrap(), leaf, true)).unwrap();
+        let keyword = r#"{"type":"keyword","index":true,"doc_values":true,"store":false,"null_value":null,"eager_global_ordinals":false,"ignore_above":2147483647,"index_options":"docs","norms":false,"similarity":null,"normalizer":null,"normalizer_skip_store_original_value":false,"split_queries_on_whitespace":false,"script":null,"on_script_error":"fail","meta":{},"time_series_dimension":false}"#;
+        assert_eq!(x("t.raw", "raw"), format!(r#"{{"raw":{keyword}}}"#));
+        assert_eq!(
+            x("t", "t"),
+            format!(
+                r#"{{"t":{{"type":"text","index":true,"store":false,"doc_values":false,"fields":{{"raw":{keyword}}},"meta":{{}},"index_options":"positions","term_vector":"no","norms":true,"analyzer":"default","search_analyzer":"default","search_quote_analyzer":"default","similarity":null,"eager_global_ordinals":false,"position_increment_gap":100,"fielddata":false,"fielddata_frequency_filter":{{"min":0.0,"max":2147483647.0,"min_segment_size":0}},"index_prefixes":null,"index_phrases":false}}}}"#
+            )
+        );
+        assert_eq!(
+            x("l", "l"),
+            r#"{"l":{"type":"long","index":true,"doc_values":true,"store":false,"ignore_malformed":false,"coerce":true,"null_value":null,"script":null,"on_script_error":"fail","meta":{},"time_series_dimension":false,"time_series_metric":null,"index_terms":false}}"#
+        );
+        // a float's null_value and index_terms, which this port's model
+        // leaves out of the configured parameters
+        assert_eq!(
+            x("d", "d"),
+            r#"{"d":{"type":"double","index":true,"doc_values":true,"store":false,"ignore_malformed":false,"coerce":true,"null_value":null,"script":null,"on_script_error":"fail","meta":{},"time_series_dimension":false,"time_series_metric":null,"index_terms":false}}"#
+        );
+        assert_eq!(
+            x("dv", "dv"),
+            r#"{"dv":{"type":"dense_vector","element_type":"float","dims":3,"index":true,"similarity":"cosine","index_options":{"type":"int8_hnsw","m":16,"ef_construction":100},"meta":{}}}"#
+        );
+        assert_eq!(
+            x("fl", "fl"),
+            r#"{"fl":{"type":"flattened","index":true,"doc_values":true,"depth_limit":20,"null_value":null,"eager_global_ordinals":false,"ignore_above":2147483647,"index_options":"docs","similarity":null,"split_queries_on_whitespace":false,"meta":{},"time_series_dimensions":[],"preserve_leaf_arrays":"lossy"}}"#
+        );
+        // the configured parameters alone without the defaults
+        assert_eq!(serde_json::to_string(&field_xcontent(&m, m.lookup("l").unwrap(), "l", false)).unwrap(), r#"{"l":{"type":"long"}}"#);
+        // configured metadata mappers write every parameter; default ones nothing
+        let meta = |name: &str, d: bool| serde_json::to_string(&metadata_xcontent(&m, name, d)).unwrap();
+        assert_eq!(meta("_routing", true), r#"{"_routing":{"required":true,"doc_values":false}}"#);
+        assert_eq!(meta("_routing", false), r#"{"_routing":{"required":true}}"#);
+        assert_eq!(meta("_source", true), r#"{"_source":{"includes":[],"excludes":["x"]}}"#);
+        assert_eq!(meta("_data_stream_timestamp", true), "{}");
+        assert_eq!(meta("_ignored", true), "{}");
     }
 }

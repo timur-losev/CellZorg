@@ -5397,6 +5397,14 @@ fn parse_leaf(
             *position_increment_gap = a.position_increment_gap.max(0) as u32;
         }
     }
+    if let LeafKind::Text { index_options, .. } = f.kind {
+        // TextFieldMapper.Builder.build: buildFieldType first (an
+        // unindexed field has no index options)
+        let positions = matches!(index_options, IndexOptionsParam::Positions | IndexOptionsParam::Offsets);
+        if f.echo.position_increment_gap.is_some() && (!f.index || !positions) {
+            pending.build(iae(format!("Cannot set position_increment_gap on field [{name}] without positions enabled")));
+        }
+    }
     // TextFieldMapper.Builder.build: buildPhraseInfo, buildPrefixInfo and
     // the multi-field names the sub-fields reserve
     if let LeafKind::Text { index_options, .. } = &f.kind {
@@ -5495,14 +5503,6 @@ fn parse_leaf(
     }
     if ty == "geo_point" && in_multi_field {
         pending.unsupported(format!("a multi-field [{full}] of type [geo_point] is not supported yet"));
-    }
-    if let LeafKind::Text { index_options, .. } = f.kind {
-        // TextFieldMapper.Builder.buildFieldType (an unindexed field has no
-        // index options)
-        let positions = matches!(index_options, IndexOptionsParam::Positions | IndexOptionsParam::Offsets);
-        if f.echo.position_increment_gap.is_some() && (!f.index || !positions) {
-            pending.build(iae(format!("Cannot set position_increment_gap on field [{name}] without positions enabled")));
-        }
     }
     if matches!(f.kind, LeafKind::Text { .. }) && !f.index && f.echo.fielddata {
         // TextFieldMapper's constructor check
@@ -6077,6 +6077,11 @@ mod tests {
             (json!({"type": "text", "index": false, "index_prefixes": {}}), "Cannot set index_prefixes on unindexed field [t]"),
             (json!({"type": "text", "index": false, "index_phrases": true}), "Cannot set index_phrases on unindexed field [t]"),
             (json!({"type": "text", "index_options": "freqs", "index_phrases": true}), "Cannot set index_phrases on field [t] if positions are not enabled"),
+            // buildFieldType comes before buildPhraseInfo
+            (
+                json!({"type": "text", "index_options": "freqs", "index_phrases": true, "position_increment_gap": 5}),
+                "Cannot set position_increment_gap on field [t] without positions enabled",
+            ),
             (json!({"type": "text", "fields": {"_index_prefix": {"type": "keyword"}}}), "Cannot use reserved field name [t._index_prefix]"),
         ] {
             let r = reason(def);

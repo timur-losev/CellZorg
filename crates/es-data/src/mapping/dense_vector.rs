@@ -380,10 +380,12 @@ impl DenseVector {
     /// The mapping source parameters (Builder.toXContent): element_type
     /// unless float (always in a vectordb index mode), dims once set, index always (alwaysSerialize),
     /// similarity and index_options whenever not null.
-    pub fn write_params(&self, index: bool, vectordb: bool, put: &mut impl FnMut(&str, Value)) {
+    pub fn write_params(&self, index: bool, vectordb: bool, include_defaults: bool, put: &mut impl FnMut(&str, Value)) {
         // the builder's default is bfloat16 in a vectordb index mode, where
-        // element_type is always written (alwaysSerialize)
-        if vectordb || self.element_type != ElementType::Float {
+        // element_type is always written (alwaysSerialize); dims,
+        // similarity and index_options only when set (their serializer
+        // checks: not null), with the defaults too
+        if vectordb || include_defaults || self.element_type != ElementType::Float {
             put("element_type", self.element_type.name().into());
         }
         if let Some(d) = self.dims {

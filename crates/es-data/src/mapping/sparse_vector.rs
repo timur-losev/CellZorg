@@ -131,8 +131,9 @@ impl SparseVector {
     /// FieldMapper.Builder.toXContent in getParameters order after `store`
     /// and `meta`, which the caller writes: `index_options` when not the
     /// default (indexOptionsSerializerCheck).
-    pub fn write_params(&self, put: &mut impl FnMut(&str, Value)) {
-        if self.index_options != SparseVectorIndexOptions::default_options() {
+    pub fn write_params(&self, include_defaults: bool, put: &mut impl FnMut(&str, Value)) {
+        // Builder.indexOptionsSerializerCheck
+        if include_defaults || self.index_options != SparseVectorIndexOptions::default_options() {
             put("index_options", self.index_options.to_json());
         }
     }
