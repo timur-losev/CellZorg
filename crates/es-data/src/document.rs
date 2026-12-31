@@ -6466,10 +6466,12 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             // NumberFieldMapper.indexValue's _field_names entry is not
             // reached: the mapper adds the fields itself
         }
-        LeafKind::FloatingPoint { ty, coerce, ignore_malformed } => {
+        LeafKind::FloatingPoint { ty, coerce, ignore_malformed, null_value } => {
+            // NumberFieldMapper.parseCreateField: a null, or an empty
+            // string with coerce, takes the null_value
             let parsed: Result<Option<f64>, DocError> = match &node.val {
-                JVal::Null => Ok(None),
-                JVal::Str(s) if *coerce && s.is_empty() => Ok(None),
+                JVal::Null => Ok(*null_value),
+                JVal::Str(s) if *coerce && s.is_empty() => Ok(*null_value),
                 JVal::Obj(_) => Err(DocError::iae("Cannot parse object as number")),
                 JVal::Str(s) => floating_from_string(s, *coerce, *ty).map(Some),
                 JVal::Num { raw, .. } => Ok(Some(floating_from_number(raw, *ty))),

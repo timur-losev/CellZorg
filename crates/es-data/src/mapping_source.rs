@@ -203,9 +203,50 @@ pub fn field_xcontent(m: &Mapping, f: &FieldMapping, leaf: &str, include_default
     Value::Object(out)
 }
 
-/// Compact JSON bytes of [`mapping_source`] (the uncompressed source).
+/// Compact JSON bytes of [`mapping_source`] (the uncompressed source),
+/// as XContent writes them: Jackson's string escapes, and a double by
+/// Double.toString (`1.0E20`, `2.147483647E9`), the bytes the index
+/// metadata keeps and its mappings hash covers.
 pub fn mapping_source_bytes(m: &Mapping) -> Vec<u8> {
-    serde_json::to_vec(&mapping_source(m)).expect("a JSON value always serializes")
+    let mut out = String::new();
+    write_json(&mapping_source(m), &mut out);
+    out.into_bytes()
+}
+
+fn write_json(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
+            (Some(i), _, _) => out.push_str(&i.to_string()),
+            (_, Some(u), _) => out.push_str(&u.to_string()),
+            (_, _, Some(f)) => out.push_str(&crate::java_fmt::java_double(f)),
+            _ => out.push_str(&n.to_string()),
+        },
+        Value::String(s) => out.push_str(&crate::json::string(s)),
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(members) => {
+            out.push('{');
+            for (i, (k, item)) in members.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&crate::json::string(k));
+                out.push(':');
+                write_json(item, out);
+            }
+            out.push('}');
+        }
+    }
 }
 
 /// A double as a JSON float (rendered with Double.toString); NaN and the
@@ -578,7 +619,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, d: bool, out: &mut Map<String, Valu
                 put("index_terms", (*index_terms).into());
             }
         }
-        LeafKind::FloatingPoint { coerce, ignore_malformed, .. } => {
+        LeafKind::FloatingPoint { ty, coerce, ignore_malformed, null_value } => {
             put_index(m, f, d, &mut put);
             if d || !f.doc_values {
                 put("doc_values", f.doc_values.into());
@@ -593,10 +634,12 @@ fn field_body(m: &Mapping, f: &FieldMapping, d: bool, out: &mut Map<String, Valu
             if d || e.explicit_coerce {
                 put("coerce", (*coerce).into());
             }
-            // a null_value is refused at parse (Java's float rendering is
-            // not ported), so its default, null
-            if d {
-                put("null_value", Value::Null);
+            // XContentBuilder.field of its Double or Float
+            match (null_value, ty) {
+                (Some(n), crate::mapping::FloatType::Double) => put("null_value", float_value(*n)),
+                (Some(n), _) => put("null_value", crate::mapping::float_param_value(*n as f32)),
+                (None, _) if d => put("null_value", Value::Null),
+                (None, _) => {}
             }
             put_script(f, d, &mut put);
             meta(e, d, &mut put);

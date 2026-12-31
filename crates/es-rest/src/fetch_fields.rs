@@ -234,7 +234,9 @@ enum SourceParse {
     /// NumberType.parse(value, coerce) of the integer types ("" is the
     /// null value)
     Integer { ty: NumberType, coerce: bool, null_value: Option<i64> },
-    Floating(FloatType),
+    /// NumberType.parse of the floating-point types; "" is the null value
+    /// (the second field: NumberFieldType's, None for a rank_feature)
+    Floating(FloatType, Option<f64>),
     /// ScaledFloatFieldType.sourceValueFetcher: objectToDouble ("" the
     /// null value), then adjustSourceValue with the scaling factor
     Scaled { factor: f64, null_value: Option<f64> },
@@ -972,7 +974,7 @@ fn value_fetcher(
         LeafKind::RankFeature(rf) => {
             no_format(true)?;
             let nv = rf.null_value.map(|n| Value::Double(f64::from(n)));
-            source(nv, SourceParse::Floating(FloatType::Float))
+            source(nv, SourceParse::Floating(FloatType::Float, None))
         }
         LeafKind::Keyword { ignore_above, null_value, normalizer, .. } => {
             no_format(true)?;
@@ -986,9 +988,9 @@ fn value_fetcher(
             let nv = null_value.map(|n| Value::Integer(n.to_string()));
             source(nv, SourceParse::Integer { ty: *nt, coerce: *coerce, null_value: *null_value })
         }
-        LeafKind::FloatingPoint { ty: ft, .. } => {
+        LeafKind::FloatingPoint { ty: ft, null_value, .. } => {
             no_format(true)?;
-            source(None, SourceParse::Floating(*ft))
+            source(null_value.map(Value::Double), SourceParse::Floating(*ft, *null_value))
         }
         // TokenCountFieldType.valueFetcher: nothing without doc values,
         // else a DocValueFetcher in docValueFormat(format)
@@ -1458,9 +1460,12 @@ impl SourceParse {
                 }
                 Fetched::Long(parse_integer(v, *ty, *coerce)?)
             }
-            SourceParse::Floating(ty) => {
+            SourceParse::Floating(ty, null_value) => {
                 if matches!(v, Value::Str(s) if s.is_empty()) {
-                    return Ok(None);
+                    return Ok(null_value.map(|n| match ty {
+                        FloatType::Double => Fetched::Double(n),
+                        _ => Fetched::Float(n as f32),
+                    }));
                 }
                 match ty {
                     FloatType::Double => {

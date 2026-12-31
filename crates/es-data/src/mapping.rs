@@ -285,7 +285,9 @@ pub enum LeafKind {
     /// index_terms: the values indexed as sortable-bytes terms of an
     /// inverted index in place of points (integer and long only)
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64>, index_terms: bool },
-    FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
+    /// null_value: the value parsed in the field's type (a float's or
+    /// half_float's Float widened)
+    FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool, null_value: Option<f64> },
     /// ScaledFloatFieldMapper (mapper-extras): each value indexed, kept in
     /// doc values and stored as the long Math.round(value * scaling_factor)
     ScaledFloat(scaled_float::ScaledFloat),
@@ -712,6 +714,7 @@ impl FieldMapping {
         match &self.kind {
             LeafKind::Keyword { null_value, .. } => null_value.is_some(),
             LeafKind::Number { null_value, .. } | LeafKind::Date { null_value, .. } => null_value.is_some(),
+            LeafKind::FloatingPoint { null_value, .. } => null_value.is_some(),
             LeafKind::Boolean { null_value, .. } => null_value.is_some(),
             LeafKind::ScaledFloat(s) => s.null_value.is_some(),
             LeafKind::TokenCount(t) => t.null_value.is_some(),
@@ -4687,6 +4690,7 @@ fn parse_leaf(
                 },
                 coerce: true,
                 ignore_malformed: false,
+                null_value: None,
             },
             "scaled_float" => LeafKind::ScaledFloat(scaled_float::ScaledFloat {
                 scaling_factor: f64::NAN,
@@ -5109,12 +5113,10 @@ fn parse_leaf(
             ("enable_position_increments", LeafKind::TokenCount(t)) => {
                 t.enable_position_increments = bool_param(v, k)?;
             }
-            ("null_value", LeafKind::FloatingPoint { ty, .. }) => {
+            ("null_value", LeafKind::FloatingPoint { ty, null_value, .. }) => {
                 if !v.is_null() {
-                    floating_null_value(v, *ty)?;
+                    *null_value = Some(floating_null_value(v, *ty)?);
                     configured.push("null_value");
-                    // the mapping source would need Java's float rendering of the value
-                    pending.unsupported(unsupported(k));
                 }
             }
             ("ignore_malformed", LeafKind::Ip { ignore_malformed, .. }) => {
@@ -5809,7 +5811,7 @@ fn number_null_value(v: &Value, ty: NumberType) -> Result<i64, MappingError> {
 
 /// NumberType.parse(value, coerce=false) for double and float: the parsed
 /// value must be finite.
-fn floating_null_value(v: &Value, ty: FloatType) -> Result<(), MappingError> {
+fn floating_null_value(v: &Value, ty: FloatType) -> Result<f64, MappingError> {
     let text = java_text(v);
     match ty {
         FloatType::Double => {
@@ -5820,6 +5822,7 @@ fn floating_null_value(v: &Value, ty: FloatType) -> Result<(), MappingError> {
             if !d.is_finite() {
                 return Err(iae(format!("[double] supports only finite values, but got [{}]", crate::java_fmt::java_double(d))));
             }
+            Ok(d)
         }
         FloatType::Float | FloatType::HalfFloat => {
             let f = match v {
@@ -5827,19 +5830,22 @@ fn floating_null_value(v: &Value, ty: FloatType) -> Result<(), MappingError> {
                 _ => crate::document::java_parse_float(&text).map_err(from_doc_error)?,
             };
             if ty == FloatType::HalfFloat {
-                // HALF_FLOAT.validateFiniteValue: finite once rounded
-                if !core_codec_lucene::half_float::round_to_half_float(f).is_finite() {
+                // HALF_FLOAT.parse: the value rounded to a half float,
+                // finite once rounded (validateFiniteValue)
+                let h = core_codec_lucene::half_float::round_to_half_float(f);
+                if !h.is_finite() {
                     return Err(iae(format!(
                         "[half_float] supports only finite values, but got [{}]",
                         crate::java_fmt::java_float(f)
                     )));
                 }
+                return Ok(f64::from(h));
             } else if !f.is_finite() {
                 return Err(iae(format!("[float] supports only finite values, but got [{}]", crate::java_fmt::java_float(f))));
             }
+            Ok(f64::from(f))
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -6053,7 +6059,7 @@ mod tests {
         let m = Mapping::parse(&json!({"properties": {"a.": {"type": "keyword"}, "e": []}})).unwrap();
         assert!(m.lookup("a").is_some() && m.lookup("e").is_none());
         assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "wildcard"}}})).unwrap_err().error_type, "feature_not_supported");
-        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
+        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_ok());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "es"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "thai"}}})).is_err());
     }

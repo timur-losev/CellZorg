@@ -170,6 +170,15 @@ fn doc_values_params(f: &FieldMapping, high_cardinality: bool) -> [Param; 4] {
     ]
 }
 
+/// Objects.toString of a parsed floating-point value: a double's
+/// Double.toString, a float's or half_float's Float.toString.
+fn floating_text(ty: crate::mapping::FloatType, n: f64) -> String {
+    match ty {
+        crate::mapping::FloatType::Double => crate::java_fmt::java_double(n),
+        _ => crate::java_fmt::java_float(n as f32),
+    }
+}
+
 fn index_options_name(io: IndexOptionsParam) -> &'static str {
     match io {
         IndexOptionsParam::Docs => "docs",
@@ -289,12 +298,14 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             // not updateable
             Param::flag("index_terms", Equal, *index_terms),
         ],
-        LeafKind::FloatingPoint { .. } => vec![
+        // null_value printed with Objects.toString of its Double or Float
+        LeafKind::FloatingPoint { ty, null_value, .. } => vec![
             index,
             doc_values(false),
             store,
             Param::updateable("ignore_malformed"),
             Param::updateable("coerce"),
+            Param::nullable("null_value", null_value.map(|n| floating_text(*ty, n))),
             script.clone(),
             on_script_error.clone(),
             Param::updateable("meta"),
@@ -1087,6 +1098,30 @@ mod tests {
         assert_eq!(
             iae(json!({"properties": {"t": {"type": "text", "norms": false}}}), json!({"properties": {"t": {"type": "text"}}})),
             "Mapper for [t] conflicts with existing mapper:\n\tCannot update parameter [norms] from [false] to [true]"
+        );
+    }
+
+    /// A floating-point null_value: parsed in the field's type, written
+    /// with Double.toString or Float.toString, not updateable (as
+    /// Elasticsearch 9.6.0 answers).
+    #[test]
+    fn floating_null_values() {
+        assert_eq!(
+            merged(
+                json!({"properties": {"d": {"type": "double", "null_value": 1e20}, "f": {"type": "float", "null_value": 0.1},
+                    "h": {"type": "half_float", "null_value": 0.1}, "h2": {"type": "half_float", "null_value": "2.5"}}}),
+                json!({"properties": {"f": {"type": "float", "null_value": 0.1}}})
+            )
+            .unwrap(),
+            r#"{"_doc":{"properties":{"d":{"type":"double","null_value":1.0E20},"f":{"type":"float","null_value":0.1},"h":{"type":"half_float","null_value":0.099975586},"h2":{"type":"half_float","null_value":2.5}}}}"#
+        );
+        assert_eq!(
+            iae(json!({"properties": {"f": {"type": "float", "null_value": 0.1}}}), json!({"properties": {"f": {"type": "float", "null_value": 0.2}}})),
+            "Mapper for [f] conflicts with existing mapper:\n\tCannot update parameter [null_value] from [0.1] to [0.2]"
+        );
+        assert_eq!(
+            iae(json!({"properties": {"d": {"type": "double", "null_value": 1e20}}}), json!({"properties": {"d": {"type": "double"}}})),
+            "Mapper for [d] conflicts with existing mapper:\n\tCannot update parameter [null_value] from [1.0E20] to [null]"
         );
     }
 
