@@ -2589,7 +2589,15 @@ impl Node {
                 }
                 shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
                 if !chosen.is_empty() {
-                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, &targets, &shards, chosen, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
+                    // TransportSearchAction.resolveIndexBoosts, once the
+                    // shards are known: each shard request's boost
+                    let boosts = if is_search {
+                        let options = indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
+                        self.resolve_index_boosts(&request.body, project.as_ref(), options)?
+                    } else {
+                        HashMap::new()
+                    };
+                    return self.coordinate_on_copies(req, is_search, index.clone(), &outer_params, &targets, &shards, chosen, &boosts, profile_indices, allow_partial_search_results, started, is_scroll || pit_run.is_some() || dfs_requested);
                 }
                 slots.extend(0..shards.len());
             }
@@ -4267,6 +4275,7 @@ impl Node {
         targets: &[Target<'_>],
         shards: &[(u32, usize)],
         chosen: Vec<((u32, usize), crate::node_fanout::Follower)>,
+        boosts: &HashMap<String, f32>,
         original_indices: Vec<String>,
         allow_partial: Option<bool>,
         started: Instant,
@@ -4295,6 +4304,7 @@ impl Node {
                 uuid: targets[t].uuid(),
                 shard: s,
                 index_shards: targets[t].number_of_shards(),
+                boost: boosts.get(&targets[t].name).copied().unwrap_or(1.0),
                 on: chosen.iter().find(|(k, _)| *k == (s, t)).map(|(_, f)| f.clone()),
             })
             .collect();

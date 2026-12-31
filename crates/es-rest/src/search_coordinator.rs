@@ -53,10 +53,10 @@
 // with a collapse, its groups' top documents merged as TopFieldGroups.
 // merge merges them and its inner hits searched per hit
 // (ExpandSearchPhase, the caller's group searches); with term
-// suggestions, reduced as this node reduces its own; a source asking for
-// more (composite sources' scripts, phrase and completion suggesters), an
-// index boost,
-// or an alias filter is refused as not supported.
+// suggestions, reduced as this node reduces its own; with index boosts,
+// each shard request carrying its index's; a source asking for more
+// (composite sources' scripts, phrase and completion suggesters) or an
+// alias filter is refused as not supported.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -91,6 +91,8 @@ pub(crate) struct CoordinatedShard {
     pub shard: u32,
     /// the index's number of shards
     pub index_shards: u32,
+    /// the index's boost (TransportSearchAction.resolveIndexBoosts; 1)
+    pub boost: f32,
     pub on: Option<(DiscoveryNode, Arc<Connection>)>,
 }
 
@@ -169,7 +171,7 @@ impl Plan<'_> {
             number_of_shards: self.shards.len() as i32,
             source: self.search.source.clone(),
             alias_filter: AliasFilter { aliases: Vec::new(), filter: None },
-            index_boost: 1.0,
+            index_boost: s.boost,
             now_in_millis: self.absolute_start_millis,
             request_cache: self.search.request_cache,
             cluster_alias: None,
@@ -239,7 +241,7 @@ impl Plan<'_> {
                 .map(|&i| {
                     let (s, _) = &self.shards[i];
                     ShardToQuery {
-                        boost: 1.0,
+                        boost: s.boost,
                         original_indices: self.original.indices.clone(),
                         shard_index: i as i32,
                         shard_id: ShardId { index: s.index.clone(), index_uuid: s.uuid.clone(), shard: s.shard as i32 },
@@ -529,9 +531,6 @@ pub(crate) fn search(
         }
         e
     })?;
-    if !source.index_boosts.is_empty() {
-        return Err(not_supported("an index boost"));
-    }
     let seq_no_asked = source.seq_no_primary_term == Some(true);
     // the aggregations, as this node reduces them
     let mut agg_request = crate::search::body_aggs(&params.body).map_err(crate::action::dsl_exception)?.unwrap_or_default();
