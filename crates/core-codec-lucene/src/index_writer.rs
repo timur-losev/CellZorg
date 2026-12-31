@@ -1028,6 +1028,12 @@ impl IndexWriter {
         self.buffer.max_doc()
     }
 
+    /// IndexWriter.ramBytesUsed: the bytes the buffered documents hold,
+    /// with the buffered documents an update soft-deleted
+    pub fn ram_bytes_used(&self) -> i64 {
+        self.buffer.ram_bytes_used() + (self.buffer_soft_deletes.len() * size_of::<i32>()) as i64
+    }
+
     pub fn version(&self) -> i64 {
         self.version
     }
@@ -2079,6 +2085,27 @@ mod tests {
             },
         ));
         vec![f]
+    }
+
+    #[test]
+    fn the_buffer_counts_its_bytes_until_flushed() {
+        let dir = std::env::temp_dir().join(format!("cz-ram-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = WriterConfig { soft_deletes_field: None, retention_field: None, index_sort: Vec::new(), parent_field: None, keep_commits: false };
+        let norm = |_: &str, o: IndexOptions, st: &InvertState| crate::indexing_chain::compute_norm(o, st);
+        let mut w = IndexWriter::create(&dir, Box::new(crate::lucene104_codec::Lucene104Codec { compound: false }), config).unwrap();
+        assert_eq!(w.ram_bytes_used(), 0);
+        w.add_document(&text_doc("alpha"), &norm).unwrap();
+        let one = w.ram_bytes_used();
+        assert!(one > "alpha".len() as i64, "{one}");
+        // the same term again: a posting, no new term
+        w.add_document(&text_doc("alpha"), &norm).unwrap();
+        let two = w.ram_bytes_used();
+        assert!(two > one && two - one < one, "{one} {two}");
+        w.commit(Vec::new(), &mut || 0).unwrap();
+        assert_eq!(w.ram_bytes_used(), 0);
+        drop(w);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

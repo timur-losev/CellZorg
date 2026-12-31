@@ -584,6 +584,9 @@ pub struct IndexingChain {
     /// filled in empty)
     term_vectors: Option<Vec<crate::term_vectors::TvDoc>>,
     term_vectors_after: usize,
+    /// the bytes the buffered documents hold (DocumentsWriterPerThread's
+    /// bytesUsed): what each committed document added to the structures
+    bytes_used: i64,
 }
 
 impl Default for IndexingChain {
@@ -640,6 +643,7 @@ impl IndexingChain {
             parent: None,
             term_vectors: None,
             term_vectors_after: 0,
+            bytes_used: 0,
         };
         if let Some(name) = parent_field {
             // the constructor's getOrAddPerField: in the hash, no number yet
@@ -714,6 +718,17 @@ impl IndexingChain {
             }
         }
         self.field_hash = table;
+    }
+
+    /// DocumentsWriterPerThread.ramBytesUsed: the bytes the buffered
+    /// documents hold. Lucene adds up the sizes of the pool blocks and
+    /// arrays it allocates for them (sized for the JVM's objects); this
+    /// buffer keeps them in its own structures, and adds up what each
+    /// document put there: the terms new to the buffer, each posting with
+    /// its positions, offsets and payloads, the norms, doc values, points,
+    /// vectors, term vectors and stored fields.
+    pub fn ram_bytes_used(&self) -> i64 {
+        self.bytes_used
     }
 
     /// processDocument of a document on its own (the last of its block).
@@ -973,8 +988,10 @@ impl IndexingChain {
             self.term_vectors = Some(vec![Vec::new(); doc_id as usize]);
             self.term_vectors_after = self.vector_order.len();
         }
+        let mut added = 0usize;
         if self.term_vectors.is_some() {
             let doc_tv = document_term_vectors(&self.fields, &order, &states);
+            added += size_of::<crate::term_vectors::TvDoc>() + doc_tv.len() * size_of::<crate::term_vectors::TvField>();
             self.term_vectors.as_mut().expect("started").push(doc_tv);
         }
         for fi in order {
@@ -993,6 +1010,7 @@ impl IndexingChain {
                 };
                 if !fd.omit_norms {
                     fd.norms.push((doc_id, norm_value));
+                    added += size_of::<(i32, i64)>();
                 }
                 let posting_norm = if fd.omit_norms { 1 } else { norm_value };
                 for term in st.term_order {
@@ -1007,42 +1025,55 @@ impl IndexingChain {
                         payloads.resize(positions.len(), Vec::new());
                     }
                     let freq = st.custom_freqs.get(&term).map_or(positions.len() as i32, |&f| f as i32);
-                    fd.postings.entry(term.clone()).or_default().push(Posting {
-                        doc: doc_id,
-                        freq,
-                        positions: if with_pos { positions.clone() } else { Vec::new() },
-                        offsets,
-                        norm: posting_norm,
-                        payloads,
-                    });
+                    let positions = if with_pos { positions.clone() } else { Vec::new() };
+                    added += size_of::<Posting>()
+                        + positions.len() * size_of::<i32>()
+                        + offsets.len() * size_of::<(i32, i32)>()
+                        + payloads.iter().map(|p| size_of::<Vec<u8>>() + p.len()).sum::<usize>();
+                    let postings = match fd.postings.get_mut(&term) {
+                        Some(postings) => postings,
+                        None => {
+                            // a term new to the buffer: its bytes and its entry
+                            added += term.len() + size_of::<(Vec<u8>, Vec<Posting>)>();
+                            fd.postings.entry(term.clone()).or_default()
+                        }
+                    };
+                    postings.push(Posting { doc: doc_id, freq, positions, offsets, norm: posting_norm, payloads });
                 }
             }
             if !st.dv_numbers.is_empty() {
                 let mut vs = st.dv_numbers;
                 vs.sort_unstable(); // SortedNumericDocValuesWriter sorts each doc's values
+                added += size_of::<i32>() + size_of::<usize>() + vs.len() * size_of::<i64>();
                 fd.dv_numbers.push(doc_id, &vs);
             }
             if let Some(b) = st.dv_binary {
+                added += size_of::<(i32, Vec<u8>)>() + b.len();
                 fd.dv_binary.push((doc_id, b));
             }
             if !st.dv_terms.is_empty() {
                 let mut ts = st.dv_terms;
                 ts.sort();
                 ts.dedup(); // SortedSetDocValuesWriter keeps each term once per doc
+                added += size_of::<(i32, Vec<Vec<u8>>)>() + ts.iter().map(|t| size_of::<Vec<u8>>() + t.len()).sum::<usize>();
                 fd.dv_terms.push((doc_id, ts));
             }
             if let Some(v) = st.vector {
+                added += size_of::<(i32, Vec<u8>)>() + v.len();
                 fd.vectors.push((doc_id, v));
             }
         }
         for f in doc {
             if let Some(p) = &f.point {
                 let fi = self.by_name[&f.name];
+                added += size_of::<(Vec<u8>, i32)>() + p.len();
                 self.fields[fi].points.push((p.clone(), doc_id));
             }
         }
         let blob = crate::segment_writer::encode_stored_doc(&stored);
+        added += size_of::<(Vec<u8>, u32)>() + blob.len();
         self.stored.push((blob, stored.len() as u32));
+        self.bytes_used += added as i64;
         self.max_doc += 1;
         Ok(())
     }

@@ -218,6 +218,7 @@ fn main() {
     es_rest::index_time_scripts::install();
     es_rest::percolator::install();
     es_index::indexing_pressure::install(settings.indexing_pressure);
+    es_index::indexing_memory::install(settings.indexing_memory);
     eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
     let node = if args[0] == "--data" {
         let data = args.get(1).expect("--data <path.data>");

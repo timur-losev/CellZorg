@@ -19,7 +19,6 @@
 //   server/src/main/java/org/elasticsearch/index/engine/NoOpEngine.java (trimUnreferencedTranslogFiles),
 //   server/src/main/java/org/elasticsearch/index/engine/ReadOnlyEngine.java (translogStats,
 //     getHistoryUUID, getMaxSeqNoOfUpdatesOrDeletes): closed shards
-//   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (shard_inactive_time)
 //   server/src/main/java/org/elasticsearch/index/seqno/RetentionLeaseBackgroundSyncAction.java (a
 //     replication action: the global checkpoint updated after the sync)
 //   server/src/main/java/org/elasticsearch/index/shard/InternalIndexingStats.java (postIndex on a failed IndexResult)
@@ -82,8 +81,6 @@ fn record_write(metrics: &ShardMetrics, delete: bool, took: Duration, result: Re
 pub const SEARCH_IDLE_AFTER: Duration = Duration::from_secs(30);
 /// index.soft_deletes.retention_lease.period default
 pub const RETENTION_LEASE_PERIOD_MS: i64 = 12 * 60 * 60 * 1000;
-/// indices.memory.shard_inactive_time default
-pub const SHARD_INACTIVE_TIME: Duration = Duration::from_secs(5 * 60);
 pub use crate::replication_tracker::{peer_recovery_lease_id, PEER_RECOVERY_RETENTION_LEASE_SOURCE};
 use crate::errors::EsException;
 pub use crate::replication_tracker::{AssignedCopy, InSync, ReplicationTracker};

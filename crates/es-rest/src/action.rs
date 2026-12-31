@@ -240,6 +240,8 @@ pub struct NodeSettings {
     /// the indexing_pressure.memory.* limits (IndexingPressure), against
     /// the heap the breakers also share out
     pub indexing_pressure: es_index::indexing_pressure::Limits,
+    /// the indices.memory.* settings (IndexingMemoryController)
+    pub indexing_memory: es_index::indexing_memory::Config,
     /// reindex.remote.whitelist and reindex.remote.blocklist
     /// (TransportReindexAction): the remote hosts a reindex may read from
     pub reindex_remote_whitelist: Vec<String>,
@@ -265,6 +267,7 @@ impl NodeSettings {
         let mut repo_dirs = Vec::new();
         let mut home = None;
         let mut indexing_pressure: Vec<(&str, &str)> = Vec::new();
+        let mut indexing_memory: Vec<(&str, &str)> = Vec::new();
         let mut reindex_remote_whitelist = Vec::new();
         let mut reindex_remote_blocklist = Vec::new();
         let mut processors = None;
@@ -307,6 +310,7 @@ impl NodeSettings {
                     disk_watermarks.set(k, v)?
                 }
                 _ if es_index::indexing_pressure::SETTINGS.contains(&k) => indexing_pressure.push((k, v)),
+                _ if es_index::indexing_memory::SETTINGS.contains(&k) => indexing_memory.push((k, v)),
                 // Setting.stringListSetting: a comma separated value
                 crate::remote_reindex::WHITELIST_KEY => reindex_remote_whitelist = crate::remote_reindex::parse_list_setting(v),
                 crate::remote_reindex::BLOCKLIST_KEY => reindex_remote_blocklist = crate::remote_reindex::parse_list_setting(v),
@@ -341,6 +345,11 @@ impl NodeSettings {
         let indexing_pressure =
             es_index::indexing_pressure::Limits::parse(&get, es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total))
                 .map_err(|e| e.reason)?;
+        // IndexingMemoryController's constructor
+        let get = |key: &str| indexing_memory.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v.to_string());
+        let indexing_memory =
+            es_index::indexing_memory::Config::parse(&get, es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total))
+                .map_err(|e| e.reason)?;
         let host = || std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME")).unwrap_or_else(|_| "unknown".into());
         Ok(NodeSettings {
             node_name: node_name.unwrap_or_else(host),
@@ -355,6 +364,7 @@ impl NodeSettings {
             repo_dirs,
             home,
             indexing_pressure,
+            indexing_memory,
             reindex_remote_whitelist,
             reindex_remote_blocklist,
             processors,

@@ -35,8 +35,8 @@
 //   processors (crate::thread_pool; DIVERGENCES D-0069).
 // - transport: the transport layer's addresses (crate::network).
 // - jvm: this process's own figures in place of a JVM's (local_jvm_info).
-// There is no total_indexing_buffer: the node has no indexing buffer
-// controller yet (DIVERGENCES D-0034).
+// - total_indexing_buffer (the indices metric): the indexing memory
+//   controller's buffer (es_index::indexing_memory).
 
 use es_index::errors::EsException;
 
@@ -728,6 +728,19 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
         format!(r#""build_type":{}"#, string(crate::root::BUILD_TYPE)),
         format!(r#""build_hash":{}"#, string(crate::root::BUILD_HASH)),
     ];
+    if wants("indices") {
+        // IndicesService.getTotalIndexingBufferBytes, as humanReadableField
+        // given the names the other way round (sic): the bytes under
+        // total_indexing_buffer, the readable size under
+        // total_indexing_buffer_in_bytes
+        let buffer = es_index::indexing_memory::controller().indexing_buffer_size();
+        let mut b = XContentBuilder::new(human);
+        b.start_object(None);
+        b.human_readable_bytes("total_indexing_buffer", "total_indexing_buffer_in_bytes", buffer);
+        b.end_object();
+        let rendered = b.into_string();
+        f.push(rendered[1..rendered.len() - 1].to_string());
+    }
     let roles: Vec<String> = local.roles.iter().map(|r| string(r)).collect();
     f.push(format!(r#""roles":[{}]"#, roles.join(",")));
     if !local.attributes.is_empty() {
@@ -993,7 +1006,8 @@ pub(crate) fn wire_node_info(
         // no plugin declares a component version
         component_versions: Vec::new(),
         build,
-        total_indexing_buffer: None,
+        // IndicesService.getTotalIndexingBufferBytes
+        total_indexing_buffer: wants("indices").then(|| es_index::indexing_memory::controller().indexing_buffer_size()),
         settings: wants("settings").then(|| node.settings.given.clone()),
         os,
         process,

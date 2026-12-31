@@ -18,6 +18,7 @@ pub mod data_stream_mappings;
 pub mod data_stream_settings;
 pub mod blocks;
 pub mod breaker;
+pub mod indexing_memory;
 pub mod indexing_pressure;
 pub mod byte_size;
 pub mod cluster_settings;

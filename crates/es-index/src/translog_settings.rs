@@ -50,7 +50,7 @@ pub const TRANSLOG_SETTINGS: [&str; 7] = [
 /// the UUID with its length (4 + 22), the primary term (8) and the
 /// header checksum (4). An empty translog occupies this much; a threshold
 /// at or below it would flush or roll forever, so the minimum is one more.
-const DEFAULT_HEADER_SIZE_IN_BYTES: i64 = 55;
+pub(crate) const DEFAULT_HEADER_SIZE_IN_BYTES: i64 = 55;
 
 /// Translog.Durability
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

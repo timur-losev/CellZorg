@@ -352,7 +352,14 @@ struct SafeAccess {
     /// ids of the index entries in the current VersionLookup (what
     /// Elasticsearch's map holds; this engine's map keeps every live id)
     current_ids: HashSet<String>,
+    /// VersionLookup.ramBytesUsed: the bytes of those entries
+    current_bytes: i64,
 }
+
+/// The bytes a version map entry holds besides its id: the id's string,
+/// the entry, its hash slot (LiveVersionMap counts the JVM's objects for
+/// the same: BASE_BYTES_PER_CHM_ENTRY, the BytesRef, the VersionValue)
+const VERSION_ENTRY_BYTES: i64 = (size_of::<String>() + size_of::<VersionValue>() + size_of::<u64>()) as i64;
 
 impl SafeAccess {
     /// Maps.isSafeAccessMode
@@ -379,6 +386,19 @@ impl SafeAccess {
         self.needs = false;
         self.current_unsafe = false;
         self.current_ids.clear();
+        self.current_bytes = 0;
+    }
+
+    fn put_current(&mut self, id: &str) {
+        if self.current_ids.insert(id.to_string()) {
+            self.current_bytes += id.len() as i64 + VERSION_ENTRY_BYTES;
+        }
+    }
+
+    fn remove_current(&mut self, id: &str) {
+        if self.current_ids.remove(id) {
+            self.current_bytes -= id.len() as i64 + VERSION_ENTRY_BYTES;
+        }
     }
 }
 
@@ -792,6 +812,12 @@ pub struct Engine {
 
     versions: HashMap<String, VersionValue>,
     vm: SafeAccess,
+    /// IndexThrottle: the requests to throttle indexing (the indexing
+    /// memory controller's), since when it is throttled, and the millis it
+    /// was throttled before
+    throttle_requests: u32,
+    throttled_since: Option<Instant>,
+    throttled_millis: i64,
     /// InternalEngine.trackTranslogLocation: switched on by the first
     /// realtime get that finds its id in the map without a location
     track_translog_location: bool,
@@ -1112,6 +1138,9 @@ impl Engine {
             remote_copies_floor: RemoteCopiesFloor::None,
             internal_view: view.clone(),
             external_view: view,
+            throttle_requests: 0,
+            throttled_since: None,
+            throttled_millis: 0,
             last_refreshed_checkpoint: local_checkpoint,
             external_refreshed_checkpoint: local_checkpoint,
             versions: HashMap::new(),
@@ -1392,7 +1421,7 @@ impl Engine {
     /// the map turns unsafe. This engine keeps the entry either way.
     fn put_index(&mut self, id: String, v: VersionValue) {
         if self.vm.safe_access_mode() {
-            self.vm.current_ids.insert(id.clone());
+            self.vm.put_current(&id);
         } else {
             self.vm.current_unsafe = true;
         }
@@ -1626,7 +1655,7 @@ impl Engine {
     /// current lookup
     fn put_delete(&mut self, id: String, version: i64, seq_no: i64, term: i64) {
         let time = self.now_ms();
-        self.vm.current_ids.remove(&id);
+        self.vm.remove_current(&id);
         self.versions.insert(id, VersionValue { version, seq_no, term, loc: None, nested: 0, time, tlog: None });
         self.min_unrefreshed_delete_time = self.min_unrefreshed_delete_time.min(time);
     }
@@ -1967,14 +1996,89 @@ impl Engine {
 
     /// InternalEngine.shouldPeriodicallyFlush
     pub fn should_periodically_flush(&self) -> bool {
+        self.should_periodically_flush_at(self.settings.flush_threshold_size, self.settings.flush_threshold_age_ms)
+    }
+
+    /// shouldPeriodicallyFlush(flushThresholdSizeInBytes, flushThresholdAgeInNanos)
+    fn should_periodically_flush_at(&self, size_threshold: i64, age_threshold_ms: u64) -> bool {
         let gen_of_last_commit = self.translog.min_generation_for_seq_no(self.committed_local_checkpoint + 1);
-        if self.translog.size_in_bytes_by_min_gen(gen_of_last_commit) < self.settings.flush_threshold_size
-            && (self.last_flush.elapsed().as_millis() as u64) < self.settings.flush_threshold_age_ms
+        if self.translog.size_in_bytes_by_min_gen(gen_of_last_commit) < size_threshold
+            && (self.last_flush.elapsed().as_millis() as u64) < age_threshold_ms
         {
             return false;
         }
         let gen_of_new_commit = self.translog.min_generation_for_seq_no(self.processed_checkpoint + 1);
         gen_of_last_commit < gen_of_new_commit || self.processed_checkpoint == self.max_seq_no
+    }
+
+    /// InternalEngine.getIndexBufferRAMBytesUsed: the writer's buffered
+    /// documents and the version map's entries since the last refresh
+    pub fn index_buffer_ram_bytes_used(&self) -> i64 {
+        self.writer.ram_bytes_used() + self.vm.current_bytes
+    }
+
+    /// IndexWriter.ramBytesUsed (the segments statistics)
+    pub fn index_writer_ram_bytes_used(&self) -> i64 {
+        self.writer.ram_bytes_used()
+    }
+
+    /// LiveVersionMap.ramBytesUsed (the segments statistics): the entries
+    /// since the last refresh and the tombstones
+    pub fn version_map_ram_bytes_used(&self) -> i64 {
+        let tombstones: i64 =
+            self.versions.iter().filter(|(_, v)| v.is_delete()).map(|(id, _)| id.len() as i64 + VERSION_ENTRY_BYTES).sum();
+        self.vm.current_bytes + tombstones
+    }
+
+    /// InternalEngine.writeIndexingBuffer: when the version map holds as
+    /// much as the writer's buffer, reclaimVersionMapMemory (a flush when
+    /// half the flush thresholds are reached, else a refresh of the
+    /// internal reader); else Lucene writes its largest buffer as a
+    /// segment, which here is the one buffer, written by the same refresh
+    /// of the internal reader (DIVERGENCES D-0145).
+    pub fn write_indexing_buffer(&mut self) -> Result<(), EngineError> {
+        let reclaimable = self.vm.current_bytes;
+        if reclaimable >= self.writer.ram_bytes_used() {
+            // Translog.DEFAULT_HEADER_SIZE_IN_BYTES + 1 at the least
+            let size = (crate::translog_settings::DEFAULT_HEADER_SIZE_IN_BYTES + 1).max(self.settings.flush_threshold_size / 2);
+            if self.should_periodically_flush_at(size, self.settings.flush_threshold_age_ms / 2) {
+                self.flush(false)?;
+                return Ok(());
+            }
+        }
+        self.refresh(Scope::Internal)?;
+        Ok(())
+    }
+
+    /// Engine.activateThrottling: the first request throttles indexing
+    pub fn activate_throttling(&mut self) {
+        self.throttle_requests += 1;
+        if self.throttle_requests == 1 {
+            self.throttled_since = Some(Instant::now());
+        }
+    }
+
+    /// Engine.deactivateThrottling: the last request ends it, adding the
+    /// time it lasted
+    pub fn deactivate_throttling(&mut self) {
+        debug_assert!(self.throttle_requests > 0, "throttling deactivated but not active");
+        self.throttle_requests = self.throttle_requests.saturating_sub(1);
+        if self.throttle_requests == 0 {
+            if let Some(since) = self.throttled_since.take() {
+                self.throttled_millis += since.elapsed().as_millis() as i64;
+            }
+        }
+    }
+
+    /// IndexThrottle.isThrottled
+    pub fn is_throttled(&self) -> bool {
+        self.throttled_since.is_some()
+    }
+
+    /// IndexThrottle.getThrottleTimeInMillis: the time throttled so far,
+    /// the current throttling included
+    pub fn throttle_time_millis(&self) -> i64 {
+        self.throttled_millis + self.throttled_since.map_or(0, |s| s.elapsed().as_millis() as i64)
     }
 
     /// IndexShard.shouldRollTranslogGeneration
@@ -3340,6 +3444,32 @@ mod tests {
         }
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("3").unwrap().unwrap().source, br#"{"n":3}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn writing_the_indexing_buffer_empties_it() {
+        let shard = temp_shard("membuf");
+        let m = serde_json::json!({"properties": {"a": {"type": "long"}, "t": {"type": "keyword"}}});
+        let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&m).unwrap()), EngineSettings::default()).unwrap();
+        assert_eq!(e.index_buffer_ram_bytes_used(), 0);
+        e.index(&op("1", br#"{"a": 1, "t": "x"}"#)).unwrap();
+        e.index(&op("2", br#"{"a": 2, "t": "y"}"#)).unwrap();
+        let used = e.index_buffer_ram_bytes_used();
+        assert!(used > e.index_writer_ram_bytes_used() && e.index_writer_ram_bytes_used() > 0, "{used}");
+        e.write_indexing_buffer().unwrap();
+        assert_eq!(e.index_buffer_ram_bytes_used(), 0);
+        // the documents left the buffer for a segment of the internal reader
+        assert_eq!(segments_on_disk(&shard).len(), 1);
+        e.activate_throttling();
+        e.activate_throttling();
+        assert!(e.is_throttled());
+        e.deactivate_throttling();
+        assert!(e.is_throttled());
+        e.deactivate_throttling();
+        assert!(!e.is_throttled());
+        assert!(e.throttle_time_millis() >= 0);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

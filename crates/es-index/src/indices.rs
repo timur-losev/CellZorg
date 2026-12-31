@@ -140,7 +140,7 @@ pub use resize::ResizeRequest;
 pub use rollover::{RolloverOutcome, RolloverRequest};
 pub use update_settings::SettingsUpdate;
 pub use unassigned::{enable_allows_primary, MAX_RETRIES};
-use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
+use crate::shard::{now_millis, ClosedShard, IndexShard};
 use crate::recovery_state::SnapshotSource;
 use crate::shard_metrics::ShardMetrics;
 use crate::node_stats::{IndexShards, NodeIndicesStats, OldShardsStats};
@@ -157,8 +157,6 @@ pub const MAX_REFRESH_LISTENERS: usize = 1000;
 pub const VERIFIED_BEFORE_CLOSE: &str = "index.verified_before_close";
 /// IndexService.RETENTION_LEASE_SYNC_INTERVAL_SETTING default
 const RETENTION_LEASE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
-/// IndexingMemoryController.SHARD_INACTIVE_INTERVAL_TIME_SETTING default
-const SHARD_INACTIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// index.translog.retention.check_interval default
 const TRANSLOG_RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 /// IndexService.GLOBAL_CHECKPOINT_SYNC_INTERVAL_SETTING default (the
@@ -413,7 +411,6 @@ struct Timers {
     explicit_refresh: bool,
     next_refresh: Option<Instant>,
     next_lease_sync: Instant,
-    next_idle_check: Instant,
     next_trim: Instant,
     /// index.translog.durability async: the AsyncTranslogFSync task on
     /// index.translog.sync_interval (None: request durability, no task)
@@ -759,7 +756,6 @@ impl IndexService {
                 explicit_refresh,
                 next_refresh: refresh_interval.map(|d| now + d),
                 next_lease_sync: now + RETENTION_LEASE_SYNC_INTERVAL,
-                next_idle_check: now + SHARD_INACTIVE_INTERVAL,
                 next_trim: now + TRANSLOG_RETENTION_CHECK_INTERVAL,
                 sync_interval,
                 next_fsync: (translog.durability == crate::translog_settings::Durability::Async)
@@ -1780,7 +1776,6 @@ impl IndexService {
             _ => false,
         };
         let lease_due = due(&mut timers.next_lease_sync, RETENTION_LEASE_SYNC_INTERVAL);
-        let idle_due = due(&mut timers.next_idle_check, SHARD_INACTIVE_INTERVAL);
         let trim_due = due(&mut timers.next_trim, TRANSLOG_RETENTION_CHECK_INTERVAL);
         let sync_interval = timers.sync_interval;
         let fsync_due = match timers.next_fsync.as_mut() {
@@ -1790,7 +1785,7 @@ impl IndexService {
         let gcp_due = due(&mut timers.next_global_checkpoint_sync, GLOBAL_CHECKPOINT_SYNC_INTERVAL);
         drop(timers);
         let mut replica_syncs = Vec::new();
-        if !(refresh_due || lease_due || idle_due || trim_due || fsync_due || gcp_due) {
+        if !(refresh_due || lease_due || trim_due || fsync_due || gcp_due) {
             return replica_syncs;
         }
         if self.is_closed() {
@@ -1830,11 +1825,6 @@ impl IndexService {
                 }
                 if copies_elsewhere {
                     replica_syncs.push((id, ReplicaSync::RetentionLeases));
-                }
-            }
-            if idle_due {
-                if let Err(e) = shard.flush_on_idle(SHARD_INACTIVE_TIME) {
-                    report("flush on idle", &e);
                 }
             }
             if trim_due {
@@ -3767,7 +3757,25 @@ impl IndicesService {
         shard_id: u32,
         ops: &[WriteOp],
     ) -> Result<Vec<Result<WriteResult, EsException>>, EsException> {
-        svc.write(shard_id, ops, &|svc, update| self.update_mapping(svc, update))
+        let results = svc.write(shard_id, ops, &|svc, update| self.update_mapping(svc, update))?;
+        self.indexing_bytes_written(ops, results.iter());
+        Ok(results)
+    }
+
+    /// IndexingMemoryController.postIndex and postDelete for the
+    /// operations of a shard request that succeeded (their
+    /// estimatedSizeInBytes), once the copy is released
+    fn indexing_bytes_written<'r>(&self, ops: &[WriteOp], results: impl Iterator<Item = &'r Result<WriteResult, EsException>>) {
+        let bytes: i64 = ops
+            .iter()
+            .zip(results)
+            .map(|(op, r)| match (op, r) {
+                (WriteOp::Index(op), Ok(w)) => crate::indexing_memory::estimated_index_bytes(&w.id, op.source),
+                (WriteOp::Delete(op), Ok(_)) => crate::indexing_memory::estimated_delete_bytes(op.id),
+                _ => 0,
+            })
+            .sum();
+        crate::indexing_memory::controller().bytes_written(bytes, self);
     }
 
     /// `write` in steps: operations of the shard request, as many calls
@@ -3789,7 +3797,9 @@ impl IndicesService {
         shard_id: u32,
         ops: &[WriteOp],
     ) -> Result<Vec<(Result<WriteResult, EsException>, Option<String>)>, EsException> {
-        svc.write_ops(shard_id, ops, &|svc, update| self.update_mapping(svc, update))
+        let results = svc.write_ops(shard_id, ops, &|svc, update| self.update_mapping(svc, update))?;
+        self.indexing_bytes_written(ops, results.iter().map(|(r, _)| r));
+        Ok(results)
     }
 
     /// The translog fsync and after-write check ending a shard request run
@@ -4294,6 +4304,10 @@ impl IndicesService {
         // UpdateTimeSeriesRangeService.onMaster: once at once, then with a
         // fixed delay of the poll interval
         let mut next_range_update = Instant::now();
+        // IndexingMemoryController's status checker, with a fixed delay of
+        // its interval
+        let memory = crate::indexing_memory::controller();
+        let mut next_memory_check = Instant::now() + memory.interval();
         std::thread::Builder::new()
             .name("cz-scheduler".into())
             .spawn(move || loop {
@@ -4312,6 +4326,10 @@ impl IndicesService {
                             hook(&idx, shard, sync);
                         }
                     }
+                }
+                if now >= next_memory_check {
+                    memory.run(&svc);
+                    next_memory_check = Instant::now() + memory.interval();
                 }
                 if now >= next_range_update {
                     if let Err(e) = svc.update_time_series_ranges(crate::shard::now_millis()) {

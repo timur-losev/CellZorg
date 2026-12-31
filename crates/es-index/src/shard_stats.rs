@@ -121,19 +121,19 @@ fn fill_segment_stats(dir: &Path, segments: &[&SegmentFigures], include_file_siz
 
 /// InternalEngine.segmentsStats and IndexShard.segmentStats: the segments
 /// of the internal reader, then those only the external reader still
-/// holds. The version map's and the index writer's memory and the bitset
-/// cache's are JVM heap estimates this node does not keep (DIVERGENCES
-/// D-0040): none is added.
-fn segments_stats(dir: &Path, internal: &View, external: &View, include_file_sizes: bool, max_unsafe: i64) -> SegmentsStats {
+/// holds. The version map's and the index writer's memory are the bytes
+/// their structures hold here; the bitset cache's is a JVM heap estimate
+/// this node does not keep (DIVERGENCES D-0040): none is added.
+fn segments_stats(dir: &Path, engine: &Engine, internal: &View, external: &View, include_file_sizes: bool) -> SegmentsStats {
     let mut stats = SegmentsStats::default();
     let internal_segments: Vec<&SegmentFigures> = internal.segment_figures.iter().collect();
     fill_segment_stats(dir, &internal_segments, include_file_sizes, &mut stats);
     let external_only: Vec<&SegmentFigures> =
         external.segment_figures.iter().filter(|s| !internal.segment_figures.iter().any(|i| i.name == s.name)).collect();
     fill_segment_stats(dir, &external_only, include_file_sizes, &mut stats);
-    stats.add_version_map_memory_in_bytes(0);
-    stats.add_index_writer_memory_in_bytes(0);
-    stats.update_max_unsafe_auto_id_timestamp(max_unsafe);
+    stats.add_version_map_memory_in_bytes(engine.version_map_ram_bytes_used());
+    stats.add_index_writer_memory_in_bytes(engine.index_writer_ram_bytes_used());
+    stats.update_max_unsafe_auto_id_timestamp(engine.max_unsafe_auto_id_timestamp());
     stats.add_bitset_memory_in_bytes(0);
     stats
 }
@@ -386,8 +386,8 @@ fn root_path(shard_path: &Path) -> String {
 // --------------------------------------------------------------- counters
 
 /// InternalIndexingStats.StatsHolder.stats with IndexShard.indexingStats'
-/// arguments (no throttling: indexing is never throttled here).
-fn indexing_stats(m: &ShardMetrics) -> IndexingStats {
+/// arguments (the engine's throttling).
+fn indexing_stats(m: &ShardMetrics, engine: &Engine) -> IndexingStats {
     let now = ShardMetrics::now_nanos();
     // IndexShard keeps 0 (and a time since start of 0) until it starts
     let (before, before_execution, since_started, load_at_start) = match m.started() {
@@ -417,8 +417,8 @@ fn indexing_stats(m: &ShardMetrics) -> IndexingStats {
             delete_time_in_millis: millis(i.delete.sum()),
             delete_current: i.delete_current.count(),
             noop_update_count: i.noop_updates.count(),
-            throttle_time_in_millis: 0,
-            is_throttled: false,
+            throttle_time_in_millis: engine.throttle_time_millis(),
+            is_throttled: engine.is_throttled(),
             total_indexing_time_since_shard_started_in_nanos: total_indexing_time - before,
             total_indexing_execution_time_since_shard_started_in_nanos: total_execution_time - before_execution,
             total_active_time_in_nanos: since_started,
@@ -607,7 +607,7 @@ pub fn shard_level_stats(
         match flag {
             Flag::Docs => stats.docs = Some(docs_stats(index_dir, &internal.segment_figures)),
             Flag::Store => stats.store = Some(store_stats(store_size, index_dir)),
-            Flag::Indexing => stats.indexing = Some(indexing_stats(m)),
+            Flag::Indexing => stats.indexing = Some(indexing_stats(m, engine)),
             Flag::Get => stats.get = Some(get_stats(m)),
             Flag::Search => stats.search = Some(search_stats(m, &flags.groups)),
             Flag::Merge => stats.merge = Some(merge_stats(m, engine.auto_throttle())),
@@ -621,13 +621,7 @@ pub fn shard_level_stats(
             // default (external) scope
             Flag::Completion => stats.completion = Some(completion_stats(&view_segments(index_dir, external)?, flags)?),
             Flag::Segments => {
-                stats.segments = Some(segments_stats(
-                    index_dir,
-                    internal,
-                    external,
-                    flags.include_segment_file_sizes,
-                    engine.max_unsafe_auto_id_timestamp(),
-                ))
+                stats.segments = Some(segments_stats(index_dir, engine, internal, external, flags.include_segment_file_sizes))
             }
             Flag::Translog => stats.translog = Some(translog_stats(engine.translog_stats())?),
             Flag::RequestCache => stats.request_cache = Some(m.request_cache.stats()),
