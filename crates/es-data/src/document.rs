@@ -6391,16 +6391,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
                 // the prefix field: the root's index options, no norms, no
                 // term vectors
-                let max = *max_shingle_size as usize;
-                let mut trailing = analyzed.clone();
-                trailing.final_position_increment = (max - 1) as u32;
-                let shingles = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&trailing, max, " ", "");
-                let prefixes = core_analysis_lucene::ngram::edge_ngram_filter(
-                    shingles,
-                    crate::mapping::SAYT_MIN_GRAM,
-                    crate::mapping::SAYT_MAX_GRAM,
-                    true,
-                );
+                let prefixes = crate::mapping::sayt_prefix_tokens(&analyzed, *max_shingle_size as usize);
                 ctx.fields.push(invert(crate::mapping::prefix_field_name(name), prefixes, true, TermVectorOptions::default()));
             }
             if !norms {

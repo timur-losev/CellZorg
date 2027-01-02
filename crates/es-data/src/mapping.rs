@@ -4715,6 +4715,53 @@ pub fn shingle_field_name(parent: &str, shingle_size: usize) -> String {
 pub fn prefix_field_name(parent: &str) -> String {
     format!("{parent}._index_prefix")
 }
+
+/// SearchAsYouTypeAnalyzer.withShingleAndPrefix over the root's tokens: the
+/// positions TrailingShingleTokenFilter ends the stream with (the shingle
+/// size less one, in place of the stream's own), the shingles of the
+/// largest size and their edge n-grams, the originals kept: the prefix
+/// sub-field's terms.
+pub fn sayt_prefix_tokens(analyzed: &core_analysis_lucene::Analyzed, max_shingle_size: usize) -> core_analysis_lucene::Analyzed {
+    let mut trailing = analyzed.clone();
+    trailing.final_position_increment = (max_shingle_size - 1) as u32;
+    let shingles = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&trailing, max_shingle_size, " ", "");
+    core_analysis_lucene::ngram::edge_ngram_filter(shingles, SAYT_MIN_GRAM, SAYT_MAX_GRAM, true)
+}
+
+/// The prefix sub-field's index analyzer (the entry Builder.build puts in
+/// the index analyzers for it): the root's index analyzer through
+/// withShingleAndPrefix.
+pub fn sayt_prefix_analyzer(root: &core_analysis_lucene::Analyzer, max_shingle_size: usize) -> core_analysis_lucene::Analyzer {
+    core_analysis_lucene::Analyzer::Components(
+        Arc::new(root.clone()),
+        core_analysis_lucene::ComponentsWrapperRef(Arc::new(SaytPrefixWrapper {
+            name: format!("search_as_you_type_prefix_{max_shingle_size}"),
+            max_shingle_size,
+        })),
+    )
+}
+
+/// SearchAsYouTypeAnalyzer with shingles and prefixes (named by its
+/// shingle size, which decides its equality)
+#[derive(Debug)]
+struct SaytPrefixWrapper {
+    name: String,
+    max_shingle_size: usize,
+}
+
+impl core_analysis_lucene::ComponentsWrapper for SaytPrefixWrapper {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn analyze(
+        &self,
+        wrapped: &core_analysis_lucene::Analyzer,
+        filtered: &core_analysis_lucene::char_filter::Filtered,
+    ) -> core_analysis_lucene::Analyzed {
+        sayt_prefix_tokens(&wrapped.analyze_filtered(filtered), self.max_shingle_size)
+    }
+}
 const GEO_POINT_PARAMS: &[&str] = &[
     "doc_values", "index", "store", "ignore_malformed", "ignore_z_value", "null_value", "script", "on_script_error", "meta",
     "time_series_dimension", "time_series_metric",
@@ -5996,6 +6043,21 @@ fn floating_null_value(v: &Value, ty: FloatType) -> Result<f64, MappingError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sayt_prefix_analyzer_gives_the_prefix_field_terms() {
+        let root = core_analysis_lucene::Analyzer::Standard;
+        let analyzer = sayt_prefix_analyzer(&root, 2);
+        let got = analyzer.analyze("Quick fox");
+        assert_eq!(got.tokens, sayt_prefix_tokens(&root.analyze("Quick fox"), 2).tokens);
+        let terms: Vec<(&str, usize, usize)> = got.tokens.iter().map(|t| (t.term.as_str(), t.start_offset, t.end_offset)).collect();
+        // the shingles of two, the trailing one alone, each with its edge
+        // n-grams (the shingle's offsets)
+        assert_eq!(terms[..3], [("q", 0, 9), ("qu", 0, 9), ("qui", 0, 9)]);
+        assert!(terms.contains(&("quick fox", 0, 9)) && terms.contains(&("fox", 6, 9)));
+        // the shingle size names the wrapper
+        assert_ne!(analyzer, sayt_prefix_analyzer(&root, 3));
+    }
 
     #[test]
     fn pass_through_dimensions_are_inherited() {

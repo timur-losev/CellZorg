@@ -765,8 +765,11 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds
                     f.full_path == parent
                         && matches!(f.kind, LeafKind::SearchAsYouType { max_shingle_size, .. } if size.is_none_or(|s| s <= max_shingle_size as usize))
                 });
-                if let Some(&(fm, source_path)) = found {
-                    matching.push((pattern.as_str(), fm, source_path));
+                // (FieldTypeLookup.sourcePaths resolves one level: a
+                // search_as_you_type multi-field's subfields read the
+                // multi-field's own path, which the source does not hold)
+                if let Some(&(fm, _)) = found {
+                    matching.push((pattern.as_str(), fm, fm.full_path.as_str()));
                     subfield = Some(size);
                 }
             }
@@ -834,8 +837,15 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds
                     );
                     name = key.to_string();
                 }
+                // the prefix field: the root's analyzer with trailing
+                // shingles of the largest size and their edge n-grams
                 Some(None) => {
-                    return Err(EsException::not_supported(format!("highlighting the [prefix] field [{key}] is not supported yet")));
+                    let LeafKind::SearchAsYouType { max_shingle_size, .. } = &fm.kind else {
+                        return Err(EsException::not_supported(format!("highlighting the [prefix] field [{key}] is not supported yet")));
+                    };
+                    let max = *max_shingle_size as usize;
+                    analyzer = es_data::mapping::sayt_prefix_analyzer(&analyzer, max);
+                    name = key.to_string();
                 }
                 None => {}
             }
