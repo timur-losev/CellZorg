@@ -994,18 +994,12 @@ impl Ctx<'_> {
     /// (FallbackPostMapper.capture: the field's failure column in a
     /// strictly columnar index, else IgnoreMalformedStoredValues). A single
     /// value is copied whole (copyCurrentStructure); an object or an array
-    /// through CopyingXContentParser, up to where the parse failed, which
-    /// this node does not model yet.
+    /// through CopyingXContentParser, event by event as GenericPointParser
+    /// reads them, and its XContentSubParser, closed however the parse
+    /// ends, reads the structure to its end: the whole of it is copied.
     fn add_malformed_geo(&mut self, name: &str, node: &Node) {
         self.add_ignored(name);
         if !self.synthetic {
-            return;
-        }
-        if matches!(node.val, JVal::Obj(_) | JVal::Arr(_)) {
-            if self.unsupported.is_none() {
-                self.unsupported =
-                    Some(format!("ignoring a malformed object value of field [{name}] under synthetic _source is not supported yet"));
-            }
             return;
         }
         let mut text = String::new();
@@ -4443,16 +4437,43 @@ fn parse_geo_point(
             };
             let x = number(0).expect("a number first");
             // parser.doubleValue() of the next token: a string's text
-            // through Double.parseDouble (the parser's coercion)
-            let coerced = match items.get(1).map(|n| &n.val) {
-                Some(JVal::Str(s)) => java_parse_double(s).ok(),
-                _ => None,
-            };
-            let Some(y) = number(1).or(coerced) else {
-                return Err(DocError::new(
-                    "feature_not_supported",
-                    format!("a [geo_point] array whose second value is not a number is not supported yet [{}]", node.location()),
-                ));
+            // through Double.parseDouble (the parser's coercion). Its
+            // failure escapes PointParser.parse, past the malformed value
+            // handler, so ignore_malformed does not keep the document:
+            // DocumentParser wraps it as `failed to parse` where the
+            // parser stands (Jackson's message located at the token's
+            // start, D-0001)
+            let y = match items.get(1) {
+                Some(Node { val: JVal::Num { raw, .. }, .. }) => raw.parse::<f64>().expect("a JSON number"),
+                Some(second @ Node { val: JVal::Str(s), .. }) => match java_parse_double(s) {
+                    Ok(y) => y,
+                    Err(e) if e.error_type == "feature_not_supported" => return Err(e),
+                    Err(e) => return Err(failed_to_parse(&second.location(), e)),
+                },
+                second => {
+                    // the token, where it starts, and its length: Jackson
+                    // reports its own failure just after the token
+                    let (at, (line, column), token, len) = match second {
+                        Some(n) => {
+                            let (token, len) = match &n.val {
+                                JVal::Bool(true) => ("VALUE_TRUE", 4),
+                                JVal::Bool(false) => ("VALUE_FALSE", 5),
+                                JVal::Null => ("VALUE_NULL", 4),
+                                v => (v.token_name(), 1),
+                            };
+                            (n.location(), (n.line, n.column), token, len)
+                        }
+                        None => (node.end_location(), node.end, "END_ARRAY", 1),
+                    };
+                    let e = DocError::new(
+                        "x_content_parse_exception",
+                        format!(
+                            "[{line}:{}] Current token ({token}) not numeric, can not use numeric value accessors",
+                            column + len
+                        ),
+                    );
+                    return Err(failed_to_parse(&at, e));
+                }
             };
             // the token the parser stands on when the point is complete
             let mut at = node.end_location();
@@ -7059,9 +7080,48 @@ mod tests {
         assert!(matches!(dv("g._on_failure"), Some(DocValue::Binary(b)) if b == expected));
         assert!(matches!(dv("g._on_failure.counts"), Some(DocValue::Numeric(2))));
         assert!(dv("g._ignore_malformed").is_none());
-        // an object is not copied yet: refused
-        let e = parse_document(&m, "2", br#"{"g": {"lat": "x", "lon": 1}}"#, &SEQ).unwrap_err();
-        assert_eq!(e.error_type, "feature_not_supported");
+        // an object or an inner array: the whole structure, as
+        // CopyingXContentParser copied it while its sub-parser read it out
+        let parsed = parse_document(&m, "2", br#"{"g": [{"lat": {"a": [1]}, "lon": 1}, [1, "x"]]}"#, &SEQ).unwrap();
+        let dv = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        let mut expected = Vec::new();
+        for v in [r#"{"lat":{"a":[1]},"lon":1}"#, r#"[1,"x"]"#] {
+            let e = crate::xcontent_data::encode_json(v);
+            expected.push(e.len() as u8);
+            expected.extend(e);
+        }
+        assert!(matches!(dv("g._on_failure"), Some(DocValue::Binary(b)) if b == expected));
+        assert!(matches!(dv("g._on_failure.counts"), Some(DocValue::Numeric(2))));
+    }
+
+    #[test]
+    fn geo_point_array_second_value_errors() {
+        // PointParser.parse reads [x, y] itself: a y that is no number
+        // fails the document, ignore_malformed or not
+        let m = mapping(json!({"properties": {"g": {"type": "geo_point", "ignore_malformed": true}}}));
+        let fails = |doc: &str| {
+            let e = parse_document(&m, "1", doc.as_bytes(), &SEQ).unwrap_err();
+            let cause = e.caused_by.expect("a cause");
+            (e.error_type, e.reason, cause.error_type, cause.reason)
+        };
+        let jackson = |at: &str, token: &str| format!("[{at}] Current token ({token}) not numeric, can not use numeric value accessors");
+        let cases = [
+            (r#"{"g":[1,"a"]}"#, "1:9", "number_format_exception", "For input string: \"a\"".to_string()),
+            (r#"{"g":[1,""]}"#, "1:9", "number_format_exception", "empty String".to_string()),
+            (r#"{"g":[1,true]}"#, "1:9", "x_content_parse_exception", jackson("1:13", "VALUE_TRUE")),
+            (r#"{"g":[1,false]}"#, "1:9", "x_content_parse_exception", jackson("1:14", "VALUE_FALSE")),
+            (r#"{"g":[1,null]}"#, "1:9", "x_content_parse_exception", jackson("1:13", "VALUE_NULL")),
+            (r#"{"g":[1]}"#, "1:8", "x_content_parse_exception", jackson("1:9", "END_ARRAY")),
+            (r#"{"g":[1,{"a":1}]}"#, "1:9", "x_content_parse_exception", jackson("1:10", "START_OBJECT")),
+        ];
+        for (doc, at, cause_type, cause) in cases {
+            let (t, reason, ct, cr) = fails(doc);
+            assert_eq!(t, "document_parsing_exception", "{doc}");
+            assert_eq!(reason, format!("[{at}] failed to parse: {cause}"), "{doc}");
+            assert_eq!((ct.as_str(), cr), (cause_type, cause), "{doc}");
+        }
+        // a string y is coerced through Double.parseDouble
+        assert!(parse_document(&m, "1", br#"{"g":[1," 2 "]}"#, &SEQ).is_ok());
     }
 
     #[test]
