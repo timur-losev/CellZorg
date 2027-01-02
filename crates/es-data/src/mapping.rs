@@ -2202,7 +2202,7 @@ impl Mapping {
             }
             // ScaledFloatFieldMapper.Builder: no time series skippers
             LeafKind::ScaledFloat(_) => !disabled && !(time_series && matches!(f.time_series_metric, Some("counter" | "gauge"))),
-            LeafKind::GeoPoint { .. } => !(time_series && f.time_series_metric == Some("position")),
+            LeafKind::GeoPoint { .. } => !disabled && !(time_series && f.time_series_metric == Some("position")),
             // FlattenedFieldMapper.Builder: indexed unless the index
             // disables it by default
             LeafKind::Flattened(_) => !disabled,
@@ -4231,7 +4231,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector", "sparse_vector"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector", "sparse_vector", "geo_point"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.

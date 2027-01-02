@@ -33,6 +33,8 @@
 //     parseFormat, VectorFormat; the elements' fielddataBuilder), index/mapper/vectors/
 //     {VectorIndexFieldData,VectorDVLeafFieldData}.java (getFormattedValues: ByteDocValues,
 //     FloatDocValues, BFloat16DocValues)
+//   index/fielddata/plain/LeafGeoPointFieldData.java (getBytesValues), index/fielddata/FieldData.java
+//     (toString of MultiGeoPointValues), index/fielddata/SortingBinaryDocValues.java
 //
 // The `stored_fields` and `docvalue_fields` options of a search: stored
 // fields are read from the hit's stored document and shown through their
@@ -232,6 +234,9 @@ enum DocValue {
     /// the inverse of the scaling factor (RAW, as a double, or formatted)
     Scaled(String, f64, Option<&'static DecimalFormat>),
     Boolean(String),
+    /// a geo_point's SORTED_NUMERIC encoded points, each printed as
+    /// GeoPoint.toString ("lat, lon")
+    GeoPoint(String),
     /// a date: its values in the field's resolution
     /// (NanoSecondFieldData.getFormattedValues: withNanosecondResolution)
     Date { field: String, printer: DateFormatter, resolution: Resolution },
@@ -276,6 +281,7 @@ impl DocValue {
             | DocValue::Floating(field, ..)
             | DocValue::Scaled(field, ..)
             | DocValue::Boolean(field)
+            | DocValue::GeoPoint(field)
             | DocValue::Date { field, .. }
             | DocValue::Binary(field)
             | DocValue::Tsid(field)
@@ -456,7 +462,7 @@ impl DocFieldsPlan {
                     if let Some(f) = dv.read_field() {
                         let integral = matches!(
                             dv,
-                            DocValue::Long(..) | DocValue::Scaled(..) | DocValue::Boolean(_) | DocValue::Date { .. }
+                            DocValue::Long(..) | DocValue::Scaled(..) | DocValue::Boolean(_) | DocValue::GeoPoint(_) | DocValue::Date { .. }
                         );
                         crate::field_usage::typed_field_data_calls(seg, f, integral, &mut calls);
                     }
@@ -485,6 +491,7 @@ impl DocFieldsPlan {
                     | DocValue::Floating(field, ..)
                     | DocValue::Scaled(field, ..)
                     | DocValue::Boolean(field)
+                    | DocValue::GeoPoint(field)
                     | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
@@ -788,9 +795,6 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
-    if matches!(fm.kind, LeafKind::GeoPoint { .. }) {
-        return Err(unsupported());
-    }
     // DenseVectorFieldType.docValueFormat (VectorFormat.fromString), then
     // the element's fielddataBuilder (VectorIndexFieldData, whatever the
     // doc values: the vector index or the binary doc values)
@@ -896,6 +900,9 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Join(_) | LeafKind::ParentId { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
         LeafKind::Number { .. } | LeafKind::TokenCount(_) => DocValue::Long(field, decimal),
+        // LatLonPointIndexFieldData: LeafGeoPointFieldData.getBytesValues,
+        // each point's GeoPoint.toString under DocValueFormat.RAW
+        LeafKind::GeoPoint { .. } => DocValue::GeoPoint(field),
         // Murmur3FieldType: DocValueFormat.RAW over the hashes
         LeafKind::Murmur3 => DocValue::Long(field, None),
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty, decimal),
@@ -1000,6 +1007,21 @@ impl DocValue {
                             .collect()
                     }
                     DocValue::Boolean(_) => values.iter().map(|&v| Fetched::Bool(v != 0)).collect(),
+                    // FieldData.toString(MultiGeoPointValues): the strings
+                    // of a document's points, sorted as bytes
+                    // (SortingBinaryDocValues), not in the encoded order
+                    DocValue::GeoPoint(_) => {
+                        let mut points: Vec<String> = values
+                            .iter()
+                            .map(|&v| {
+                                let lat = core_codec_lucene::geo_encoding::decode_latitude((v >> 32) as i32);
+                                let lon = core_codec_lucene::geo_encoding::decode_longitude(v as i32);
+                                format!("{}, {}", es_data::java_fmt::java_double(lat), es_data::java_fmt::java_double(lon))
+                            })
+                            .collect();
+                        points.sort_unstable();
+                        points.into_iter().map(Fetched::Str).collect()
+                    }
                     // DocValueFormat.DateTime.format: Long.MIN_VALUE and
                     // Long.MAX_VALUE (the sort's missing values) print null
                     DocValue::Date { printer, resolution, .. } => values

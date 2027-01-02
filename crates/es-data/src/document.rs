@@ -82,7 +82,8 @@
 //   server/src/main/java/org/elasticsearch/index/similarity/NonZeroNormSimilarity.java
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java (coercion)
 //   server/src/main/java/org/elasticsearch/index/mapper/{GeoPointFieldMapper,AbstractPointGeometryFieldMapper,
-//   AbstractGeometryFieldMapper}.java (geo_point: PointParser.parse, parseAndConsumeFromObject, index)
+//   AbstractGeometryFieldMapper}.java (geo_point: PointParser.parse, parseAndConsumeFromObject, index;
+//     GeoPointParser's copy of a malformed value, onMalformedValue), XContentDataHelper.java (encodeXContentBuilder)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (removeSyntheticVectorFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java (parse,
@@ -987,15 +988,34 @@ impl Ctx<'_> {
         }
     }
 
-    /// A malformed geo_point value: under synthetic source Elasticsearch
-    /// keeps what its parser consumed of the value (CopyingXContentParser),
-    /// which this node does not model yet.
-    fn add_malformed_geo(&mut self, name: &str) {
-        if self.synthetic && self.unsupported.is_none() {
-            self.unsupported =
-                Some(format!("ignoring a malformed value of field [{name}] under synthetic _source is not supported yet"));
-        }
+    /// A malformed geo_point value (GeoPointParser.parseAndConsumeFromObject,
+    /// then onMalformedValue): under synthetic source Elasticsearch keeps
+    /// what its parser consumed of the value, in a JSON builder
+    /// (FallbackPostMapper.capture: the field's failure column in a
+    /// strictly columnar index, else IgnoreMalformedStoredValues). A single
+    /// value is copied whole (copyCurrentStructure); an object or an array
+    /// through CopyingXContentParser, up to where the parse failed, which
+    /// this node does not model yet.
+    fn add_malformed_geo(&mut self, name: &str, node: &Node) {
         self.add_ignored(name);
+        if !self.synthetic {
+            return;
+        }
+        if matches!(node.val, JVal::Obj(_) | JVal::Arr(_)) {
+            if self.unsupported.is_none() {
+                self.unsupported =
+                    Some(format!("ignoring a malformed object value of field [{name}] under synthetic _source is not supported yet"));
+            }
+            return;
+        }
+        let mut text = String::new();
+        crate::json::copy_structure(node, &mut text);
+        let encoded = xcontent_data::encode_json(&text);
+        if self.mapping.mode.columnar.is_some() {
+            self.add_separate_count_value_ordered(&format!("{name}{}", crate::synthetic::ON_FAILURE_SUFFIX), encoded, ValueOrdering::Unsorted);
+        } else {
+            self.add_separate_count_value(&format!("{name}{}", crate::synthetic::IGNORE_MALFORMED_SUFFIX), encoded);
+        }
     }
 
     /// SeparateCount.addToDoc: the first value adds the binary field and
@@ -4512,7 +4532,7 @@ fn consume_geo_value(
         Ok(()) => Ok(()),
         Err(e) if e.error_type == "feature_not_supported" => Err(e),
         Err(_) if ignore_malformed => {
-            ctx.add_malformed_geo(&f.full_path);
+            ctx.add_malformed_geo(&f.full_path, node);
             Ok(())
         }
         Err(cause) => {
@@ -6982,6 +7002,26 @@ mod tests {
         // a malformed value goes there too, not to ._ignore_malformed
         assert!(matches!(dv("n._on_failure"), Some(DocValue::Binary(b)) if b == enc(r#""x""#)));
         assert!(dv("n._ignore_malformed").is_none());
+    }
+
+    #[test]
+    fn columnar_malformed_geo_point() {
+        let m = columnar_mapping(json!({"properties": {"g": {"type": "geo_point", "ignore_malformed": true}}}));
+        let parsed = parse_document(&m, "1", br#"{"g": ["bad", [1, 2], 91.5]}"#, &SEQ).unwrap();
+        let dv = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        // each malformed value as a JSON builder copied it, in arrival order
+        let mut expected = Vec::new();
+        for v in [r#""bad""#, "91.5"] {
+            let e = crate::xcontent_data::encode_json(v);
+            expected.push(e.len() as u8);
+            expected.extend(e);
+        }
+        assert!(matches!(dv("g._on_failure"), Some(DocValue::Binary(b)) if b == expected));
+        assert!(matches!(dv("g._on_failure.counts"), Some(DocValue::Numeric(2))));
+        assert!(dv("g._ignore_malformed").is_none());
+        // an object is not copied yet: refused
+        let e = parse_document(&m, "2", br#"{"g": {"lat": "x", "lon": 1}}"#, &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
     }
 
     #[test]
