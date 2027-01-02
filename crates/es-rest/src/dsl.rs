@@ -258,6 +258,9 @@ pub struct MappedField {
     pub search_named: Option<Arc<NamedAnalyzer>>,
     pub indexed: bool,
     pub doc_values: bool,
+    /// the field's doc values keep a skip index (IndexType.skippers:
+    /// DateFieldType.hasDocValuesSkipper)
+    pub dv_skipper: bool,
     pub type_name: &'static str,
     /// TextSearchInfo.hasPositions: a text field indexes positions (its
     /// index_options are positions or offsets)
@@ -368,6 +371,7 @@ impl MappedField {
             indexed: true,
             doc_values: true,
             type_name: "",
+            dv_skipper: false,
             has_positions: true,
             similarity: false,
             text_fielddata: None,
@@ -1305,6 +1309,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             if let es_data::mapping::LeafKind::RankFeature(rf) = &m.kind {
                 f.positive_score_impact = rf.positive_score_impact;
             }
+            f.dv_skipper = mapping.doc_values_skip_index(m);
             // BinaryFieldType: its doc values as the index's source mode
             // and mode default them (FieldExistsQuery), else the
             // _field_names term

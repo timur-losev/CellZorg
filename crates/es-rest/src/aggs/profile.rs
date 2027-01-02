@@ -3,8 +3,9 @@
 //   apache/lucene 10.5.2 lucene/core/src/java/org/apache/lucene/search/
 //   {Weight,TermQuery,MatchAllDocsQuery,MatchNoDocsQuery,ConstantScoreQuery,
 //   FieldExistsQuery,PointRangeQuery,IndexOrDocValuesQuery}.java and
-//   document/SortedNumericDocValuesRangeQuery.java (Weight.count;
-//   Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
+//   document/SortedNumericDocValuesRangeQuery.java (Weight.count), index/
+//   {DocValuesSkipper,DocValues}.java (globalMinValue, globalMaxValue,
+//   unwrapSingleton; Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/search/:
@@ -1348,8 +1349,8 @@ fn auto_date_histogram(spec: &AggSpec, r: &Resolved) -> Result<Desc, DslError> {
 /// CoreValuesSourceType.DATE's prepareDateRounding, then
 /// Rounding.prepare(min, max).fixedRoundingPoints (es-data's
 /// fixed_rounding_points): the rounding points from the field's lowest
-/// value to its highest, if there are at most 128. The bounds are the field's points over the shard (millis of a nanos
-/// field), narrowed by the ranges on the field the query requires of every
+/// value to its highest, if there are at most 128. The bounds are the field's points over the shard, else its doc
+/// values skippers' (millis of a nanos field), narrowed by the ranges on the field the query requires of every
 /// match, unless the aggregation is under a global one or the field holds
 /// several values in a segment. None: no fixed points (no bounds, bounds
 /// that cross, or too many points).
@@ -1369,20 +1370,30 @@ fn fixed_rounding_points(
             lo = millis(sortable_bytes_to_long(&min));
             hi = millis(sortable_bytes_to_long(&max));
         }
-    } else {
-        for leaf in &cx.reader.leaves {
-            if leaf.seg.dv_skipper(field).map_err(super::internal)?.is_some() {
-                return Err(refused("a [date_histogram] aggregation of a field with a doc values skipper".into()));
-            }
+    } else if cx.types.mapped(field).is_some_and(|m| m.dv_skipper) {
+        // DateFieldType.hasDocValuesSkipper: DocValuesSkipper
+        // .globalMinValue and globalMaxValue, rounded down to millis
+        let (min, max) = skipper_bounds(cx, field)?;
+        // (DateUtils.toMilliSeconds refuses nanoseconds before the epoch,
+        // the Long.MIN_VALUE of a shard without values included)
+        if nanos && (min < 0 || max < 0) {
+            return Err(refused("a [date_histogram] aggregation of a date_nanos field whose doc values skipper has no bounds".into()));
         }
+        lo = millis(min);
+        hi = millis(max);
     }
     if let (false, Some(query)) = (parent.under_global, cx.query) {
         let mut multi = false;
-        if indexed {
-            for leaf in &cx.reader.leaves {
+        let doc_values = cx.types.mapped(field).is_some_and(|m| m.doc_values);
+        for leaf in &cx.reader.leaves {
+            if indexed {
                 if let Some(m) = leaf.seg.point_meta(field).map_err(super::internal)? {
                     multi |= m.point_count != m.doc_count as u64;
                 }
+            } else if doc_values {
+                // DocValues.unwrapSingleton of the sorted numeric doc
+                // values (a segment without them: an empty singleton)
+                multi |= !numeric_dv_singleton(&leaf.seg, field)?;
             }
         }
         if !multi {
@@ -1396,6 +1407,40 @@ fn fixed_rounding_points(
         return Ok(None);
     }
     rounding.fixed_rounding_points(lo, hi).map_err(|m| super::internal(m.into()))
+}
+
+/// DocValuesSkipper.globalMinValue and globalMaxValue over the segments
+/// holding the field: Long.MIN_VALUE and MAX_VALUE once a segment holding
+/// the field has no skipper; Long.MAX_VALUE and MIN_VALUE (bounds that
+/// cross) when no segment holds it.
+fn skipper_bounds(cx: &Cx, field: &str) -> Result<(i64, i64), DslError> {
+    let (mut min, mut max) = (i64::MAX, i64::MIN);
+    for leaf in &cx.reader.leaves {
+        if leaf.seg.field(field).is_none() {
+            continue;
+        }
+        match leaf.seg.dv_skipper(field).map_err(super::internal)? {
+            Some(e) => {
+                min = min.min(e.min_value);
+                max = max.max(e.max_value);
+            }
+            None => return Ok((i64::MIN, i64::MAX)),
+        }
+    }
+    Ok((min, max))
+}
+
+/// Whether a segment's numeric doc values of a field hold at most one
+/// value a document (DocValues.unwrapSingleton finds a NumericDocValues;
+/// the formats write addresses only when some document holds several).
+fn numeric_dv_singleton(seg: &core_codec_lucene::reader::SegmentHandle, field: &str) -> Result<bool, DslError> {
+    if let Some(singleton) = seg.numeric_dv_singleton(field).map_err(super::internal)? {
+        return Ok(singleton);
+    }
+    Ok(match seg.numeric_dv_by_doc(field).map_err(super::internal)? {
+        Some(per_doc) => per_doc.iter().all(|v| v.len() <= 1),
+        None => true,
+    })
 }
 
 /// Query.visit with prepareDateRounding's visitor: the point ranges on the
