@@ -1259,6 +1259,20 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         .collect();
     fields.columnar_default_fields = mapping.mode.columnar.map(|_| indexed);
     fields.aliases = mapping.field_type_alias_paths();
+    // the shingle and prefix subfields of the unindexed search_as_you_type
+    // fields (cloned from their root)
+    let unindexed_sayt = |path: &str| {
+        mapping
+            .lookup(path)
+            .is_some_and(|m| m.full_path == path && matches!(m.kind, es_data::mapping::LeafKind::SearchAsYouType { .. }) && !m.index)
+    };
+    let unindexed_sayt_subfields: Vec<String> =
+        fields.subfield_parents.iter().filter(|(_, parent)| unindexed_sayt(parent)).map(|(sub, _)| sub.clone()).collect();
+    for sub in &unindexed_sayt_subfields {
+        if let Some(f) = fields.get_mut(sub) {
+            f.kind = FieldKind::Unsupported;
+        }
+    }
     for (path, f) in fields.iter_mut() {
         if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
             // a script's field API reads a field without doc values from
@@ -1276,6 +1290,12 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             if matches!(m.kind, es_data::mapping::LeafKind::Binary) {
                 f.doc_values = m.doc_values;
                 f.exists = if m.doc_values { ExistsVia::FieldExists } else { ExistsVia::FieldNames };
+            }
+            // a search_as_you_type field the index mode leaves unindexed
+            // by default (its mapping source shows no `index`): as an
+            // unindexed one in any mode
+            if matches!(m.kind, es_data::mapping::LeafKind::SearchAsYouType { .. }) && !m.index {
+                f.kind = FieldKind::Unsupported;
             }
             if let es_data::mapping::LeafKind::DenseVector(dv) = &m.kind {
                 f.dense_vector =

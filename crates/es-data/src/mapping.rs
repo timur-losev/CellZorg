@@ -5718,10 +5718,6 @@ fn parse_multi_fields(
             return Err(rank_feature::not_in_multi_fields(sub));
         }
         let sub_full = format!("{full}.{sub}");
-        if let Some(c) = pending.columnar.filter(|_| ty != "keyword") {
-            // the columns of other multi-field types are not written here yet
-            pending.unsupported(format!("multi-field [{sub_full}] of type [{ty}] in a [{}] index is not supported yet", c.mode_name));
-        }
         if ty == "completion" {
             out.push(completion::parse(&sub_full, sub, def, true, pending)?);
         } else if ty == rank_feature::RANK_FEATURE {
@@ -6577,7 +6573,6 @@ mod tests {
         assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
         // the field types and features not written here yet
         for v in [
-            json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "long"}}}}}),
             json!({"prefix_properties": {"o": {"passthrough": 1}}}),
         ] {
             assert_eq!(fails(v).error_type, "feature_not_supported");

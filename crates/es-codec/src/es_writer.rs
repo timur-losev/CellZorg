@@ -206,10 +206,13 @@ fn push_group(
     max_doc: i32,
 ) {
     if format == crate::es812_postings::CODEC_NAME {
-        let g = crate::es812_postings::write_group(seg_id, suffix, max_doc, fields, has_prox);
+        let g = crate::es812_postings::write_group(seg_id, suffix, max_doc, fields, has_prox, has_offsets);
         files.push((format!("{seg}_{suffix}.doc"), g.doc));
         if let Some(pos) = g.pos {
             files.push((format!("{seg}_{suffix}.pos"), pos));
+        }
+        if let Some(pay) = g.pay {
+            files.push((format!("{seg}_{suffix}.pay"), pay));
         }
         files.push((format!("{seg}_{suffix}.tim"), g.tim));
         files.push((format!("{seg}_{suffix}.tip"), g.tip));
@@ -856,7 +859,7 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
 /// points, the vector formats' files (`vector_files`, field number
 /// order), term vectors (.tvx when they finish), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 66] = [
+    const ORDER: [&str; 67] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -871,6 +874,7 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_Lucene104_0.tmd",
         "_ES812Postings_0.doc",
         "_ES812Postings_0.pos",
+        "_ES812Postings_0.pay",
         "_ES812Postings_0.tim",
         "_ES812Postings_0.tip",
         "_ES812Postings_0.tmd",
@@ -977,7 +981,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 66] = [
+        const SORTED_ORDER: [&str; 67] = [
             ".nvd",
             ".nvm",
             "_DV0.0",
@@ -1022,6 +1026,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
             "_Lucene104_0.tmd",
             "_ES812Postings_0.doc",
             "_ES812Postings_0.pos",
+            "_ES812Postings_0.pay",
             "_ES812Postings_0.tim",
             "_ES812Postings_0.tip",
             "_ES812Postings_0.tmd",
@@ -1064,7 +1069,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
     }
     let skip = |rank: usize| rank + indexing.len();
     // then those the flush writes
-    const ORDER: [&str; 62] = [
+    const ORDER: [&str; 63] = [
         ".nvd",
         ".nvm",
         "_DV0.0",
@@ -1105,6 +1110,7 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         "_Lucene104_0.tmd",
         "_ES812Postings_0.doc",
         "_ES812Postings_0.pos",
+        "_ES812Postings_0.pay",
         "_ES812Postings_0.tim",
         "_ES812Postings_0.tip",
         "_ES812Postings_0.tmd",

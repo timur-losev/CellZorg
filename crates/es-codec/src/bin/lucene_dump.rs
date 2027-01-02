@@ -721,7 +721,8 @@ fn dump_es812_group(
         }
         rebuilt.push((info.number, FieldPostingsIn { opts, payloads: info.store_payloads, terms }));
     }
-    let group = es812_postings::write_group(id, suffix, max_doc, &rebuilt, has_prox);
+    let has_pay = fields.iter().any(|f| f.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets || f.store_payloads);
+    let group = es812_postings::write_group(id, suffix, max_doc, &rebuilt, has_prox, has_pay);
     let mut files: Vec<(&str, &[u8], &[u8])> = vec![("doc", &doc, &group.doc), ("tim", &tim, &group.tim), ("tip", &tip, &group.tip), ("tmd", &tmd, &group.tmd)];
     if let (Some(p), Some(g)) = (&pos, &group.pos) {
         files.push(("pos", p, g));

@@ -464,6 +464,10 @@ impl TermEncoder {
 pub struct PostingsGroup {
     pub doc: Vec<u8>,
     pub pos: Option<Vec<u8>>,
+    /// .pay: a segment with positions whose fields (any format's) have
+    /// offsets or payloads; the fields written here have neither, so it
+    /// holds its header and footer only
+    pub pay: Option<Vec<u8>>,
     pub tim: Vec<u8>,
     pub tip: Vec<u8>,
     pub tmd: Vec<u8>,
@@ -472,19 +476,28 @@ pub struct PostingsGroup {
 /// ES812PostingsFormat.fieldsConsumer over the fields of a segment suffix
 /// (field-name order; only fields with terms reach it), `segment_has_prox`
 /// telling whether any field of the segment has positions (the .pos file
-/// exists then).
+/// exists then), `segment_has_pay` whether any has offsets or payloads
+/// (state.fieldInfos.hasPayloads() || hasOffsets(): the .pay file exists
+/// then, the segment-wide FieldInfos deciding, as a completion field in
+/// its own format does).
 pub fn write_group(
     seg_id: &[u8; ID_LENGTH],
     suffix: &str,
     max_doc: i32,
     fields: &[(i32, FieldPostingsIn)],
     segment_has_prox: bool,
+    segment_has_pay: bool,
 ) -> PostingsGroup {
     let mut doc_out = Output::new();
     doc_out.write_index_header(DOC_CODEC, VERSION_CURRENT, seg_id, suffix);
     let mut pos_out = segment_has_prox.then(|| {
         let mut p = Output::new();
         p.write_index_header(POS_CODEC, VERSION_CURRENT, seg_id, suffix);
+        p
+    });
+    let mut pay_out = (segment_has_prox && segment_has_pay).then(|| {
+        let mut p = Output::new();
+        p.write_index_header(PAY_CODEC, VERSION_CURRENT, seg_id, suffix);
         p
     });
     let mut terms_writer = crate::lucene90_terms_writer::BlockTreeTermsWriter::new(seg_id, suffix, &|meta| {
@@ -495,6 +508,10 @@ pub fn write_group(
     {
         let mut postings_writer = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), max_doc);
         for (field, input) in fields.iter().filter(|(_, input)| !input.terms.is_empty()) {
+            // the documents of the index modes writing ES812 refuse offsets
+            // and stored payloads on its fields (the .pay data is not
+            // written)
+            debug_assert!(!input.payloads, "ES812 postings with payloads are refused when a document is parsed");
             postings_writer.set_field(input.opts);
             let mut terms = Vec::with_capacity(input.terms.len());
             let mut docs_seen = std::collections::BTreeSet::new();
@@ -520,8 +537,11 @@ pub fn write_group(
     if let Some(p) = pos_out.as_mut() {
         p.write_footer();
     }
+    if let Some(p) = pay_out.as_mut() {
+        p.write_footer();
+    }
     let (tim, tip, tmd) = terms_writer.finish();
-    PostingsGroup { doc: doc_out.buf, pos: pos_out.map(|p| p.buf), tim, tip, tmd }
+    PostingsGroup { doc: doc_out.buf, pos: pos_out.map(|p| p.buf), pay: pay_out.map(|p| p.buf), tim, tip, tmd }
 }
 
 // ---------------- ES812PostingsReader ----------------
@@ -819,7 +839,7 @@ mod tests {
             terms.insert(format!("rare{t:03}").into_bytes(), vec![Posting { doc, freq: 1, positions: vec![t % 4], offsets: Vec::new(), norm: 2, payloads: Vec::new() }]);
         }
         let fields = vec![(0, FieldPostingsIn { opts: IndexOpts::Positions, payloads: false, terms: terms.clone() })];
-        let g = write_group(&id, "ES812Postings_0", 1000, &fields, true);
+        let g = write_group(&id, "ES812Postings_0", 1000, &fields, true, false);
         let fi = info("body", 0, IndexOptions::DocsAndFreqsAndPositions);
         let lookup = |_: i32| Some(IndexOptions::DocsAndFreqsAndPositions);
         let (field, entries) = read_terms(&g.tmd, &g.tim, &g.tip, &id, "ES812Postings_0", 1000, &fi, &lookup).unwrap().unwrap();
@@ -841,6 +861,16 @@ mod tests {
         let common = entries.iter().find(|e| e.term == b"common").unwrap();
         assert!(common.state.skip_offset > 0);
         assert!(common.state.last_pos_block_offset > 0);
+        // a segment whose other fields store payloads (a completion field)
+        // adds an empty .pay; the group's own files do not change
+        assert!(g.pay.is_none());
+        let with_pay = write_group(&id, "ES812Postings_0", 1000, &fields, true, true);
+        assert_eq!((&with_pay.doc, &with_pay.pos, &with_pay.tim, &with_pay.tip, &with_pay.tmd), (&g.doc, &g.pos, &g.tim, &g.tip, &g.tmd));
+        let pay = with_pay.pay.unwrap();
+        check_file(&pay, PAY_CODEC, &id, "ES812Postings_0").unwrap();
+        let mut header = Output::new();
+        header.write_index_header(PAY_CODEC, VERSION_CURRENT, &id, "ES812Postings_0");
+        assert_eq!(pay.len(), header.buf.len() + 16);
     }
 
     #[test]
@@ -850,7 +880,7 @@ mod tests {
         terms.insert(b"a".to_vec(), (0..300).map(|d| Posting { doc: d, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1, payloads: Vec::new() }).collect());
         terms.insert(b"b".to_vec(), vec![Posting { doc: 5, freq: 1, positions: vec![], offsets: Vec::new(), norm: 1, payloads: Vec::new() }]);
         let fields = vec![(2, FieldPostingsIn { opts: IndexOpts::Docs, payloads: false, terms: terms.clone() })];
-        let g = write_group(&id, "s", 300, &fields, false);
+        let g = write_group(&id, "s", 300, &fields, false, false);
         assert!(g.pos.is_none());
         let fi = info("id", 2, IndexOptions::Docs);
         let lookup = |_: i32| Some(IndexOptions::Docs);

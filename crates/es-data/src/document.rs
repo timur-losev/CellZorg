@@ -6101,7 +6101,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     }
                     let analyzed = analyzer.analyze(&value);
                     let sub_analyzed = (f.echo.index_prefixes.is_some() || f.echo.index_phrases).then(|| analyzed.clone());
-                    let tokens = analyzed
+                    let tokens: Vec<InvertToken> = analyzed
                         .tokens
                         .into_iter()
                         .map(|t| InvertToken {
@@ -6126,6 +6126,18 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         }
                         IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
                     };
+                    // a positional token's payload is stored
+                    // (FieldInfo.setStorePayloads), which the ES812 writer
+                    // here does not write yet
+                    if ctx.mapping.mode.es812_postings
+                        && opts >= IndexOptions::DocsAndFreqsAndPositions
+                        && tokens.iter().any(|t| t.payload.as_ref().is_some_and(|p| !p.is_empty()))
+                    {
+                        return Err(DocError::new(
+                            "feature_not_supported",
+                            format!("token payloads on field [{name}] are not supported yet in an index whose postings format is ES812Postings"),
+                        ));
+                    }
                     field.invert = Some((
                         opts,
                         !norms,
@@ -6202,7 +6214,8 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     sub_fields_out.push(s);
                 }
                 ctx.fields.push(field);
-                if !norms {
+                // omitNorms without doc values of its own
+                if !norms && !f.doc_values {
                     ctx.add_to_field_names(name);
                 }
                 ctx.fields.append(&mut sub_fields_out);
@@ -6254,6 +6267,18 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             };
             let analyzer = f.index_analyzer(&ctx.mapping.analysis);
             let analyzed = analyzer.analyze(&value);
+            // as a text field's: stored payloads are not written by the
+            // ES812 writer here yet
+            if f.index
+                && ctx.mapping.mode.es812_postings
+                && opts >= IndexOptions::DocsAndFreqsAndPositions
+                && analyzed.tokens.iter().any(|t| t.payload.as_ref().is_some_and(|p| !p.is_empty()))
+            {
+                return Err(DocError::new(
+                    "feature_not_supported",
+                    format!("token payloads on field [{name}] are not supported yet in an index whose postings format is ES812Postings"),
+                ));
+            }
             let invert = |field_name: String, analyzed: core_analysis_lucene::Analyzed, omit_norms: bool, term_vectors: TermVectorOptions| {
                 let mut field = DocField::new(field_name);
                 let tokens = analyzed
@@ -7030,6 +7055,33 @@ mod tests {
         // patched back; not the ones on_failure ignore sets aside
         m.source.mode = crate::mapping::SourceMode::ColumnarStored;
         assert_eq!(m.synthetic_vector_field_list(), vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn columnar_multi_fields() {
+        let m = columnar_mapping(json!({"properties": {
+            "k": {"type": "keyword", "fields": {"l": {"type": "long"}, "c": {"type": "completion"}}},
+            "t": {"type": "text", "fields": {"tc": {"type": "token_count", "analyzer": "standard"}}},
+        }}));
+        let parsed = parse_document(&m, "1", br#"{"k": ["3", "1", "3"], "t": "a b c"}"#, &SEQ).unwrap();
+        let has = |name: &str| parsed.fields.iter().any(|f| f.name == name);
+        // a multi-valued multi-field records its own offsets (the columnar
+        // arm of getOffsetsFieldName lets multi-fields through)
+        assert!(has("k.l") && has("k.l.offsets") && has("k.c") && has("t.tc"));
+        // _field_names: the completion field, not a text field with doc
+        // values of its own
+        let mut names: Vec<&[u8]> = parsed
+            .fields
+            .iter()
+            .filter(|f| f.name == "_field_names")
+            .filter_map(|f| match &f.invert {
+                Some((_, _, InvertValue::Term(t))) => Some(t.as_slice()),
+                _ => None,
+            })
+            .collect();
+        // one term per value (a document's postings keep it once)
+        names.dedup();
+        assert_eq!(names, vec![b"k.c".as_slice()]);
     }
 
     #[test]
