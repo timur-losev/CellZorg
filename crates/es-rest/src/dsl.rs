@@ -616,6 +616,8 @@ impl FieldMap {
     /// here the field first, then its sources in mapping order, as
     /// DIVERGENCES D-0057 records); any other field its own path.
     pub fn source_paths(&self, field: &str) -> Vec<String> {
+        // (one level: a search_as_you_type multi-field's own subfields
+        // read the multi-field's path, which the source does not hold)
         let resolved = self.subfield_parents.get(field).map_or(field, String::as_str);
         let mut paths = vec![resolved.to_string()];
         if let Some(sources) = self.copied_from.get(resolved) {
@@ -1278,11 +1280,18 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             .lookup(path)
             .is_some_and(|m| m.full_path == path && matches!(m.kind, es_data::mapping::LeafKind::SearchAsYouType { .. }) && !m.index)
     };
+    // (PrefixFieldType and ShingleFieldType: IndexType.terms(true, ...)
+    // whatever the root's index options, so their queries run and find
+    // no terms; their TextSearchInfo copies the root's index options, so
+    // spans refuse them for want of positions, while a shingle field's
+    // phrases check none)
     let unindexed_sayt_subfields: Vec<String> =
         fields.subfield_parents.iter().filter(|(_, parent)| unindexed_sayt(parent)).map(|(sub, _)| sub.clone()).collect();
     for sub in &unindexed_sayt_subfields {
-        if let Some(f) = fields.get_mut(sub) {
-            f.kind = FieldKind::Unsupported;
+        if let Some(f) = fields.get_mut(sub).filter(|f| f.sayt.is_some()) {
+            f.kind = FieldKind::Text;
+            f.indexed = true;
+            f.has_positions = false;
         }
     }
     for (path, f) in fields.iter_mut() {
@@ -1303,11 +1312,17 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                 f.doc_values = m.doc_values;
                 f.exists = if m.doc_values { ExistsVia::FieldExists } else { ExistsVia::FieldNames };
             }
-            // a search_as_you_type field the index mode leaves unindexed
-            // by default (its mapping source shows no `index`): as an
-            // unindexed one in any mode
+            // a search_as_you_type field that indexes no terms (also one
+            // the index mode leaves unindexed by default, its mapping
+            // source showing no `index`): SearchAsYouTypeFieldType, a
+            // StringFieldType without doc values whose term queries fail
+            // in failIfNotIndexed and whose phrases fail for want of
+            // positions
             if matches!(m.kind, es_data::mapping::LeafKind::SearchAsYouType { .. }) && !m.index {
-                f.kind = FieldKind::Unsupported;
+                f.kind = FieldKind::Text;
+                f.indexed = false;
+                f.doc_values = false;
+                f.has_positions = false;
             }
             if let es_data::mapping::LeafKind::DenseVector(dv) = &m.kind {
                 f.dense_vector =
@@ -1698,8 +1713,15 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
         if let Some(multi) = def.get("fields").and_then(Value::as_object) {
             for (sub, sdef) in multi {
                 if let Some(ty) = sdef.get("type").and_then(Value::as_str) {
-                    out.subfield_parents.insert(format!("{path}.{sub}"), path.clone());
-                    out.insert(format!("{path}.{sub}"), field(ty, sdef));
+                    let sub_path = format!("{path}.{sub}");
+                    let mut f = field(ty, sdef);
+                    // a search_as_you_type multi-field builds its own
+                    // subfields under its path
+                    if ty == es_data::mapping::SEARCH_AS_YOU_TYPE {
+                        sayt_fields(&sub_path, sdef, &mut f, out);
+                    }
+                    out.subfield_parents.insert(sub_path.clone(), path.clone());
+                    out.insert(sub_path, f);
                 }
             }
         }
@@ -4539,6 +4561,45 @@ mod tests {
         };
         assert_eq!(reason(json!({"match_phrase": {"mu": "quick brown"}})), phrases("phrase queries"));
         assert_eq!(reason(json!({"match_phrase_prefix": {"mu": "quick br"}})), phrases("phrase prefix queries"));
+    }
+
+    #[test]
+    fn unindexed_search_as_you_type_fields_fail_as_string_fields() {
+        let mapping = json!({"properties": {"s": {"type": "search_as_you_type", "index": false}}});
+        let mut m = kinds_from_mapping(&mapping);
+        index_flags_from(&mut m, &es_data::mapping::Mapping::parse(&mapping).unwrap());
+        let types = FieldTypes::Mapping(&m);
+        let reason = |v: Value| {
+            let e = parse_query(&v, &types).unwrap_err();
+            assert_eq!(e.kind, "query_shard_exception", "{v}");
+            e.reason.strip_prefix("failed to create query: ").expect("wrapped").to_string()
+        };
+        // StringFieldType's failIfNotIndexed: no doc values fallback
+        let not_indexed = "Cannot search on field [s] since it is not indexed.";
+        for q in [
+            json!({"term": {"s": "quick"}}),
+            json!({"match": {"s": "quick"}}),
+            json!({"wildcard": {"s": "qu*"}}),
+            json!({"range": {"s": {"gte": "a"}}}),
+            json!({"fuzzy": {"s": "quack"}}),
+        ] {
+            assert_eq!(reason(q), not_indexed);
+        }
+        // SearchAsYouTypeFieldType.checkForPositions
+        let positions = "field:[s] was indexed without position data; cannot run PhraseQuery";
+        assert_eq!(reason(json!({"match_phrase": {"s": "quick brown"}})), positions);
+        assert_eq!(reason(json!({"match_phrase_prefix": {"s": "quick br"}})), positions);
+        // the subfields search their (absent) terms; spans want positions
+        assert!(parse_query(&json!({"match": {"s._2gram": "quick brown"}}), &types).is_ok());
+        assert!(parse_query(&json!({"prefix": {"s": "qu"}}), &types).is_ok());
+        assert_eq!(
+            reason(json!({"span_multi": {"match": {"prefix": {"s._2gram": "qu"}}}})),
+            "Span multi term query requires position data, but field s._2gram was indexed without position data"
+        );
+        assert_eq!(
+            reason(json!({"combined_fields": {"query": "quick", "fields": ["s"]}})),
+            "Field [s] of type [search_as_you_type] does not support [combined_fields] queries"
+        );
     }
 
     #[test]

@@ -314,7 +314,9 @@ pub(crate) fn field_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, Ds
     match types.mapped(field) {
         // a flattened root has no doc values of its own without terms:
         // StringFieldType's failIfNotIndexed
-        Some(m) if m.type_name == "flattened" && !m.indexed => {
+        // and a search_as_you_type structure's root (StringFieldType's
+        // failIfNotIndexed: no doc values fallback)
+        Some(m) if (m.type_name == "flattened" || m.sayt.is_some()) && !m.indexed => {
             Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")))
         }
         // TextFamilyFieldType.*QueryFromValues: the query built over the

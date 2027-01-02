@@ -372,10 +372,12 @@ impl CombinedFields {
 }
 
 /// The search analyzer of a field of a text family (its
-/// TextSearchInfo.searchAnalyzer); any other type is refused.
+/// TextSearchInfo.searchAnalyzer); any other type is refused, the fields
+/// of a search_as_you_type structure too (their family is their own).
 fn text_search_analyzer(name: &str, ft: &MappedType, types: &FieldTypes) -> Result<Arc<NamedAnalyzer>, DslError> {
     let search_named = types.mapped(name).and_then(|m| m.search_named.clone());
-    if ft.is_text() || is_unindexed_text(name, types) {
+    let sayt = types.mapped(name).is_some_and(|m| m.sayt.is_some());
+    if (ft.is_text() || is_unindexed_text(name, types)) && !sayt {
         if let Some(a) = search_named {
             return Ok(a);
         }
