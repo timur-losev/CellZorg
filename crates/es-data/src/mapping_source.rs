@@ -779,7 +779,6 @@ fn field_body(m: &Mapping, f: &FieldMapping, d: bool, out: &mut Map<String, Valu
             if d || !f.doc_values {
                 put("doc_values", f.doc_values.into());
             }
-            put_dv_attrs(m, f, d, &mut put);
             if d || f.store {
                 put("store", f.store.into());
             }

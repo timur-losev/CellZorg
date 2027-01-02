@@ -4255,8 +4255,11 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
-const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector", "sparse_vector", "geo_point", "binary"];
+const COLUMNAR_LEAF_TYPES: &[&str] = &[
+    "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text",
+    "match_only_text", "flattened", "dense_vector", "sparse_vector", "geo_point", "binary", "scaled_float", "integer_range",
+    "long_range", "float_range", "double_range", "date_range", "ip_range",
+];
 
 /// Types whose synthetic source is FieldMapper's fallback: outside
 /// multi-fields a strictly columnar index refuses them once the mapping is
@@ -4610,10 +4613,9 @@ const IP_PARAMS: &[&str] = &[
     "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "null_value", "script",
     "on_script_error", "meta", "time_series_dimension",
 ];
-/// RangeFieldMapper.Builder.getParameters
-const RANGE_PARAMS: &[&str] = &[
-    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "coerce", "format", "locale", "meta",
-];
+/// RangeFieldMapper.Builder.getParameters (a plain doc_values parameter,
+/// Parameter.docValuesParam: no multi_value, nullability or on_failure)
+const RANGE_PARAMS: &[&str] = &["index", "doc_values", "store", "coerce", "format", "locale", "meta"];
 const BINARY_PARAMS: &[&str] = &["meta", "store", "doc_values", "multi_value", "nullability", "on_failure"];
 /// FlattenedFieldMapper.Builder.getParameters
 const FLATTENED_PARAMS: &[&str] = &[
@@ -4884,6 +4886,9 @@ fn parse_leaf(
                     return Err(iae(format!("[store] cannot be enabled on field [{name}] in [{}] index mode", c.mode_name)));
                 }
             }
+            // RangeFieldMapper: Parameter.docValuesParam, a plain boolean
+            // (nodeBooleanValue)
+            ("doc_values", LeafKind::Range { .. }) => f.doc_values = bool_param(v, k)?,
             ("doc_values", kind) => {
                 // DocValuesParameter.parse: the object form is columnar only
                 if let Value::Object(sub) = v {
@@ -6552,6 +6557,18 @@ mod tests {
             reason(json!({"properties": {"k": {"type": "keyword", "doc_values": false, "multi_value": false}}})),
             "Failed to parse mapping: parameters [multi_value], [nullability], and [on_failure] cannot be set when [doc_values] is disabled"
         );
+        // a range field's doc_values is a plain boolean: no sub-parameters
+        assert_eq!(
+            reason(json!({"properties": {"r": {"type": "long_range", "multi_value": false}}})),
+            "Failed to parse mapping: unknown parameter [multi_value] on mapper [r] of type [long_range]"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"r": {"type": "ip_range", "doc_values": {"multi_value": false}}}})),
+            "Failed to parse mapping: Failed to parse value [{multi_value=false}] as only [true] or [false] are allowed."
+        );
+        let m = columnar(json!({"properties": {"r": {"type": "date_range"}, "s": {"type": "scaled_float", "scaling_factor": 10}}})).unwrap();
+        assert!(m.lookup("r").unwrap().index);
+        assert!(!m.lookup("s").unwrap().index);
         // build failures: the root may not be disabled, nor runtime fields mapped
         let e = fails(json!({"enabled": false}));
         assert_eq!((e.error_type, e.cause_type), ("mapper_parsing_exception", ""));
@@ -6560,7 +6577,6 @@ mod tests {
         assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
         // the field types and features not written here yet
         for v in [
-            json!({"properties": {"b": {"type": "long_range"}}}),
             json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "long"}}}}}),
             json!({"prefix_properties": {"o": {"passthrough": 1}}}),
         ] {
