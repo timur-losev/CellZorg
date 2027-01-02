@@ -1375,7 +1375,17 @@ pub const INDEX_ANALYSIS_PREFIX: &str = "index.analysis.";
 /// Whether this node takes an index setting at index creation (others
 /// fail as feature_not_supported, D-0004).
 pub fn is_supported_index_setting(key: &str) -> bool {
-    SUPPORTED_INDEX_SETTINGS.contains(&key) || key.starts_with(INDEX_ANALYSIS_PREFIX)
+    SUPPORTED_INDEX_SETTINGS.contains(&key) || is_analysis_group_setting(key)
+}
+
+/// IndexModule.SIMILARITY_SETTINGS_PREFIX, with its dot.
+pub const INDEX_SIMILARITY_PREFIX: &str = es_data::similarity::SIMILARITY_SETTINGS_PREFIX;
+
+/// A setting of the `index.analysis.` or `index.similarity.` group
+/// settings: the index's analyzers and similarities are built from them,
+/// which validates them.
+pub fn is_analysis_group_setting(key: &str) -> bool {
+    key.starts_with(INDEX_ANALYSIS_PREFIX) || key.starts_with(INDEX_SIMILARITY_PREFIX)
 }
 
 /// AnalysisRegistry.build over an index's settings: its analyzers (the
@@ -1385,7 +1395,7 @@ pub fn index_analyzers(
     index: &str,
 ) -> Result<std::sync::Arc<es_data::analysis::IndexAnalyzers>, EsException> {
     use es_data::analysis::IndexAnalyzers;
-    if !settings.keys().any(|k| k.starts_with(INDEX_ANALYSIS_PREFIX)) {
+    if !settings.keys().any(|k| is_analysis_group_setting(k)) {
         return Ok(IndexAnalyzers::none());
     }
     IndexAnalyzers::build(settings, index).map(std::sync::Arc::new).map_err(analysis_exception)
@@ -1825,7 +1835,7 @@ fn accepted_setting(key: &str) -> bool {
         || key == crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES
         || key == crate::ingest::DEFAULT_PIPELINE_SETTING
         || key == crate::ingest::FINAL_PIPELINE_SETTING
-        || key.starts_with(INDEX_ANALYSIS_PREFIX)
+        || is_analysis_group_setting(key)
         || crate::allocation_filters::is_filter_setting(key)
 }
 
@@ -2194,8 +2204,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     out.sort_settings.push((key.clone(), raw.clone()));
                 }
                 // a group setting: its components validate as the index's
-                // analyzers are built
-                k if k.starts_with(INDEX_ANALYSIS_PREFIX) => out.analysis_settings.push((key.clone(), raw.clone())),
+                // analyzers and similarities are built
+                k if is_analysis_group_setting(k) => out.analysis_settings.push((key.clone(), raw.clone())),
                 k if crate::allocation_filters::is_filter_setting(k) => {
                     let values = match raw {
                         SettingRaw::List(l) => l.clone(),

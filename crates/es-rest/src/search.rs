@@ -599,6 +599,15 @@ impl Target<'_> {
                 let mut reader = IndexReader::open(dir, Some("__soft_deletes")).map_err(internal)?;
                 reader.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
                 reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
+                reader.similarity = match &e.similarity {
+                    Ok(s) => s.clone(),
+                    Err(why) => {
+                        return Err(EsException::not_supported(format!(
+                            "searching read-only index [{}] is not supported yet: the similarity of its fields is not known ({why})",
+                            self.name
+                        )))
+                    }
+                };
                 // the ReadOnlyEngine's leaf sorter (a time-based index's);
                 // where it is not known, only a reader its sort would leave
                 // in segment order is served
@@ -4143,7 +4152,7 @@ impl Node {
         })?;
 
         // the scroll's contexts keep the readers and the last emitted docs
-        let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default() });
+        let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default(), similarity: None });
         let scroll_json = match &mut phase {
             // SearchResponse: the point in time's id follows the scroll id
             ScrollPhase::None => match pit_run.as_mut() {

@@ -2578,7 +2578,7 @@ mod tests {
 
     #[test]
     fn filters_unite_with_the_top_level_query_as_lucene_rewrites_them() {
-        let mut reader = IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default() };
+        let mut reader = IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default(), similarity: None };
         let term = |v: &str| Query::Term { field: "k".into(), term: v.as_bytes().to_vec() };
         let range = |f: &str| Query::LongRange { field: f.into(), lo: 2, hi: i64::MAX };
         let mut unite = |filter: Query, top: Query| {

@@ -91,14 +91,14 @@ use std::time::Instant;
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::index_writer::{self, DocAddress, IndexWriter, MergeRemap, SegmentCodec, View, WriterConfig};
 use core_codec_lucene::merge::{MergedSegment, NotSupported};
-use core_codec_lucene::indexing_chain::{DocField, DocValue, InvertValue, InvertedSegment};
+use core_codec_lucene::indexing_chain::{DocField, DocValue, IndexOptions, InvertState, InvertValue, InvertedSegment};
 use core_codec_lucene::java_hash::hash_map_order;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle, SegmentRef};
 use core_codec_lucene::segment_writer::{long_to_sortable_bytes, StoredW};
 use core_codec_lucene::stored_fields::StoredValue;
 use es_codec::translog_ops::{Operation, NO_OPS_PERFORMED, UNASSIGNED_SEQ_NO, UNSET_AUTO_GENERATED_TIMESTAMP};
 use es_data::document::{
-    delete_tombstone_in, es_norm, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
+    delete_tombstone_in, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
     SeqNos,
 };
 use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
@@ -581,7 +581,8 @@ fn codec_options_for(options: es_codec::es_writer::CodecOptions, mapping: &Mappi
 pub fn document_segment(mapping: &Mapping, fields: &[DocField]) -> Result<SegmentHandle, String> {
     es_codec::register_formats();
     let mut chain = core_codec_lucene::indexing_chain::IndexingChain::new();
-    chain.add_document(fields, &es_data::document::es_norm)?;
+    let similarity = mapping.similarity();
+    chain.add_document(fields, &|f, o, st| es_data::document::similarity_norm(similarity.as_ref(), f, o, st))?;
     let inverted = chain.finish();
     let name = "_0";
     let id = core_codec_lucene::segment_writer::new_segment_id(0x23);
@@ -764,6 +765,10 @@ pub struct Engine {
     mapping: Arc<Mapping>,
     /// the mapping the codec sees (set_mapping keeps it current)
     codec_mapping: Arc<RwLock<Arc<Mapping>>>,
+    /// the mapping's per-field similarity (Mapping::similarity): the norms
+    /// the indexing chain writes, and the similarity of the searchers of
+    /// its readers (EngineConfig.getSimilarity)
+    similarity: Option<Arc<core_codec_lucene::search::PerFieldSimilarity>>,
     settings: EngineSettings,
     primary_term: i64,
     translog: Translog,
@@ -1116,6 +1121,7 @@ impl Engine {
         let mut engine = Engine {
             shard_path: shard_path.to_path_buf(),
             index_dir,
+            similarity: mapping.similarity().map(Arc::new),
             mapping,
             codec_mapping,
             settings,
@@ -1234,8 +1240,8 @@ impl Engine {
                     // each one is compared against the document in safe access
                     self.vm.enforce();
                     let addr = match self.versions.get(&id).copied() {
-                        Some(v) => self.writer.soft_update_documents(v.prior(), &block, &es_norm)?,
-                        None => self.writer.add_documents(&block, &es_norm)?,
+                        Some(v) => self.writer.soft_update_documents(v.prior(), &block, &self.norms())?,
+                        None => self.writer.add_documents(&block, &self.norms())?,
                     };
                     self.put_index(
                         id,
@@ -1253,8 +1259,8 @@ impl Engine {
                     fields.push(soft_deletes_field());
                     self.vm.enforce();
                     match self.versions.get(&id).copied() {
-                        Some(v) => self.writer.soft_update_documents(v.prior(), &[fields], &es_norm)?,
-                        None => self.writer.add_document(&fields, &es_norm)?,
+                        Some(v) => self.writer.soft_update_documents(v.prior(), &[fields], &self.norms())?,
+                        None => self.writer.add_document(&fields, &self.norms())?,
                     };
                     self.put_delete(id, version, seq_no, primary_term);
                 }
@@ -1383,6 +1389,7 @@ impl Engine {
         }
         reader.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
         reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
+        reader.similarity = self.similarity.clone();
         Ok(reader)
     }
 
@@ -1452,7 +1459,14 @@ impl Engine {
     /// a mapping update).
     pub fn set_mapping(&mut self, mapping: Arc<Mapping>) {
         *self.codec_mapping.write().unwrap_or_else(|e| e.into_inner()) = mapping.clone();
+        self.similarity = mapping.similarity().map(Arc::new);
         self.mapping = mapping;
+    }
+
+    /// The norms of the documents it indexes: each field's similarity's.
+    fn norms(&self) -> impl Fn(&str, IndexOptions, &InvertState) -> i64 + 'static {
+        let similarity = self.similarity.clone();
+        move |field, options, state| es_data::document::similarity_norm(similarity.as_deref(), field, options, state)
     }
 
     /// InternalEngine.index for an operation on the primary.
@@ -1548,9 +1562,9 @@ impl Engine {
         }
         // useLuceneUpdateDocument = !currentNotFoundOrDeleted
         let added = if not_found_or_deleted {
-            self.writer.add_documents(&block, &es_norm)
+            self.writer.add_documents(&block, &self.norms())
         } else {
-            self.writer.soft_update_documents(current.and_then(VersionValue::prior), &block, &es_norm)
+            self.writer.soft_update_documents(current.and_then(VersionValue::prior), &block, &self.norms())
         };
         let addr = match added {
             Ok(a) => a,
@@ -1629,9 +1643,9 @@ impl Engine {
             .map_err(EngineError::Document)?;
         fields.push(soft_deletes_field());
         let added = if currently_deleted {
-            self.writer.add_document(&fields, &es_norm)
+            self.writer.add_document(&fields, &self.norms())
         } else {
-            self.writer.soft_update_documents(current.and_then(VersionValue::prior), &[fields], &es_norm)
+            self.writer.soft_update_documents(current.and_then(VersionValue::prior), &[fields], &self.norms())
         };
         added.map_err(|e| {
             EngineError::Internal(format!(
@@ -1665,7 +1679,7 @@ impl Engine {
         let mut fields = noop_tombstone(&self.mapping, reason, seq_no, primary_term);
         fields.push(soft_deletes_field());
         self.writer
-            .add_document(&fields, &es_norm)
+            .add_document(&fields, &self.norms())
             .map_err(|e| EngineError::Internal(format!("no-op seq#[{seq_no}] failed at document level: {e}")))?;
         Ok(())
     }

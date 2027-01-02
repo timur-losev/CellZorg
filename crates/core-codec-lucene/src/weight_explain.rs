@@ -40,7 +40,7 @@ use crate::explain::{java_float, Explanation};
 use crate::reader::{BoxErr, IndexReader, SegmentHandle};
 use crate::search::{
     build_scorers, eval_leaf, marked_key, multi_phrase_freqs, multi_phrase_key, phrase_freqs, phrase_key,
-    searcher_rewrite, term_states_key, Bm25Scorer, PhraseFreqs, Query, ScoreMode, ScorerMap, Similarity,
+    searcher_rewrite, term_states_key, SimScorer, PhraseFreqs, Query, ScoreMode, ScorerMap, Similarity,
     SYNONYM_KEY_MARK,
 };
 
@@ -219,7 +219,7 @@ fn phrase_explanation(
     q: &Query,
     field: &str,
     freqs: Option<PhraseFreqs>,
-    scorer: Option<&Bm25Scorer>,
+    scorer: Option<&SimScorer>,
     at: LeafDoc,
     cx: &ExplainContext,
 ) -> Result<Explanation, BoxErr> {

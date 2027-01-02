@@ -837,7 +837,7 @@ mod index_tests {
     use crate::lucene104_codec::Lucene104Codec;
     use crate::norms::length_norm;
     use crate::reader::IndexReader;
-    use crate::search::{self, Bm25Scorer, Query, Similarity};
+    use crate::search::{self, SimScorer, Query, Similarity};
 
     use RewriteMethod::*;
 
@@ -971,7 +971,7 @@ mod index_tests {
             let sum_ttf: u64 = self.terms.iter().map(|t| t.len() as u64).sum();
             let freq = self.terms[doc].iter().filter(|t| *t == term).count();
             let norm = length_norm(self.terms[doc].len() as i32);
-            Bm25Scorer::new(boost, doc_freq, doc_count, sum_ttf).score(freq as f32, norm)
+            SimScorer::new(boost, doc_freq, doc_count, sum_ttf).score(freq as f32, norm)
         }
 
         /// A BooleanQuery's sum (f64, in clause order) of the scores of

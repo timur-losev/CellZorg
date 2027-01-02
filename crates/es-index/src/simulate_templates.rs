@@ -248,7 +248,7 @@ impl IndicesService {
                     let analysis_settings = template_settings
                         .iter()
                         .filter(|(k, _)| {
-                            k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX)
+                            crate::settings::is_analysis_group_setting(k)
                                 || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
                                 || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF
                                 || *k == crate::settings::INDEX_ANALYZE_MAX_TOKEN_COUNT
@@ -348,7 +348,7 @@ fn resolve_template(
     // withTempIndexService: the simulated index builds its analyzers
     let analysis_settings = template_settings
         .iter()
-        .filter(|(k, _)| k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX) || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
+        .filter(|(k, _)| crate::settings::is_analysis_group_setting(k) || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
             || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF
             || *k == crate::settings::INDEX_ANALYZE_MAX_TOKEN_COUNT)
         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))

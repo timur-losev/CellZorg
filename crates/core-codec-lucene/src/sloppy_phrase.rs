@@ -762,7 +762,7 @@ pub(crate) mod tests {
     use crate::indexing_chain::{compute_norm, DocField, IndexOptions as Opts, InvertToken, InvertValue};
     use crate::lucene104_codec::Lucene104Codec;
     use crate::reader::IndexReader;
-    use crate::search::{self, Bm25Scorer, Query};
+    use crate::search::{self, SimScorer, Query};
 
     // ---- a written index for the tests (here and in search.rs) ----
 
@@ -1159,8 +1159,8 @@ pub(crate) mod tests {
         let mut ix = index("phrase-slop-scoring", vec![docs.iter().map(|d| vec![text("field", d)]).collect()], 0);
         let hits = ix.hits(&pq("field", "firstname lastname", i32::MAX));
         // the closer the terms, the higher the score: freqs 1, 1/2, 1/3
-        let idf = (Bm25Scorer::idf(3, 3) as f64 + Bm25Scorer::idf(3, 3) as f64) as f32;
-        let scorer = Bm25Scorer::with_idf(1.0, idf, 3, 15);
+        let idf = (SimScorer::idf(3, 3) as f64 + SimScorer::idf(3, 3) as f64) as f32;
+        let scorer = SimScorer::with_idf(1.0, idf, 3, 15);
         let norm = crate::norms::length_norm;
         let expected = [
             (0, scorer.score(1.0, norm(4))),
@@ -1350,15 +1350,15 @@ pub(crate) mod tests {
         let mut ix = index("sloppy-scores", vec![vec![vec![text("f", "x a b a y")], vec![text("f", "a c c b")]]], 0);
         let hits = ix.hits(&pq("f", "a b", 2));
         let (df_a, df_b, doc_count, sum_ttf) = (2, 2, 2, 9);
-        let idf = (Bm25Scorer::idf(df_a, doc_count) as f64 + Bm25Scorer::idf(df_b, doc_count) as f64) as f32;
-        let scorer = Bm25Scorer::with_idf(1.0, idf, doc_count, sum_ttf);
+        let idf = (SimScorer::idf(df_a, doc_count) as f64 + SimScorer::idf(df_b, doc_count) as f64) as f32;
+        let scorer = SimScorer::with_idf(1.0, idf, doc_count, sum_ttf);
         let norm = crate::norms::length_norm;
         // doc 0: "a b" (distance 0) and "b a" (distance 2); doc 1: distance 2
         let expected = [(0, scorer.score(1.0 + 1.0 / 3.0, norm(5))), (1, scorer.score(1.0 / 3.0, norm(4)))];
         assert_eq!(hits, expected);
         // a boost multiplies the weight
         let boosted = ix.hits(&Query::Boost { query: Box::new(pq("f", "a b", 2)), boost: 2.0 });
-        let scorer = Bm25Scorer::with_idf(2.0, idf, doc_count, sum_ttf);
+        let scorer = SimScorer::with_idf(2.0, idf, doc_count, sum_ttf);
         assert_eq!(boosted, [(0, scorer.score(1.0 + 1.0 / 3.0, norm(5))), (1, scorer.score(1.0 / 3.0, norm(4)))]);
     }
 }

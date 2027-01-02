@@ -186,7 +186,7 @@ fn set_string(names: &[String]) -> String {
 }
 
 impl AnalysisError {
-    fn iae(reason: impl Into<String>) -> AnalysisError {
+    pub(crate) fn iae(reason: impl Into<String>) -> AnalysisError {
         AnalysisError::IllegalArgument(reason.into())
     }
 
@@ -445,7 +445,7 @@ fn not_supported(component: Component, kind: &str) -> AnalysisError {
 /// The settings of one component: its keys below the component's name.
 pub type ComponentSettings = BTreeMap<String, SettingValue>;
 
-fn get<'a>(s: &'a ComponentSettings, key: &str) -> Option<std::borrow::Cow<'a, str>> {
+pub(crate) fn get<'a>(s: &'a ComponentSettings, key: &str) -> Option<std::borrow::Cow<'a, str>> {
     match s.get(key)? {
         SettingValue::Str(v) => Some(std::borrow::Cow::Borrowed(v)),
         // Settings.get of a list: List.toString
@@ -474,7 +474,7 @@ fn get_as_int(s: &ComponentSettings, key: &str, default: i32) -> Result<i32, Ana
 }
 
 /// Settings.getAsBoolean (Booleans.parseBoolean)
-fn get_as_boolean(s: &ComponentSettings, key: &str, default: bool) -> Result<bool, AnalysisError> {
+pub(crate) fn get_as_boolean(s: &ComponentSettings, key: &str, default: bool) -> Result<bool, AnalysisError> {
     match get(s, key).as_deref() {
         None => Ok(default),
         Some("true") => Ok(true),
@@ -3667,6 +3667,11 @@ pub struct IndexAnalyzers {
     settings: BTreeMap<String, SettingValue>,
     /// index.max_ngram_diff and index.max_shingle_diff
     limits: Limits,
+    /// the index's similarities (SimilarityService), which its mapping's
+    /// fields name as they name its analyzers: both come from the index
+    /// settings and reach the mapping parser together
+    /// (MappingParserContext.getSimilarity)
+    similarities: Arc<crate::similarity::IndexSimilarities>,
 }
 
 /// What a name resolves to among an index's analyzers.
@@ -3685,9 +3690,22 @@ impl IndexAnalyzers {
         NONE.get_or_init(|| Arc::new(IndexAnalyzers::default())).clone()
     }
 
-    /// AnalysisRegistry.build over the index's settings (every setting of
-    /// the index: only `index.analysis.*` is read).
+    /// AnalysisRegistry.build over the index's settings, then its
+    /// SimilarityService (every setting of the index: only
+    /// `index.analysis.*` and `index.similarity.*` are read).
     pub fn build(settings: &BTreeMap<String, SettingValue>, index_name: &str) -> Result<IndexAnalyzers, AnalysisError> {
+        let mut built = Self::build_analyzers(settings, index_name)?;
+        built.similarities = Arc::new(crate::similarity::IndexSimilarities::build(settings)?);
+        Ok(built)
+    }
+
+    /// The index's similarities.
+    pub fn similarities(&self) -> &crate::similarity::IndexSimilarities {
+        &self.similarities
+    }
+
+    /// AnalysisRegistry.build over the index's settings.
+    fn build_analyzers(settings: &BTreeMap<String, SettingValue>, index_name: &str) -> Result<IndexAnalyzers, AnalysisError> {
         let analysis: BTreeMap<String, SettingValue> =
             settings.range("index.analysis.".to_string()..).take_while(|(k, _)| k.starts_with("index.analysis.")).map(|(k, v)| (k.clone(), v.clone())).collect();
         if analysis.is_empty() {
@@ -3771,7 +3789,7 @@ impl IndexAnalyzers {
         if let Some((name, _)) = analyzer_settings.iter().find(|(n, _)| n.starts_with('_')) {
             return Err(AnalysisError::iae(format!("analyzer name must not start with '_'. got \"{name}\"")));
         }
-        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis, limits })
+        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis, limits, similarities: Default::default() })
     }
 
     /// buildCharFilterFactories, buildTokenizerFactories,

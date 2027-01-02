@@ -35,6 +35,7 @@ pub mod mapping;
 pub mod mapping_merge;
 pub mod mapping_source;
 pub mod rounding;
+pub mod similarity;
 pub mod source_filter;
 pub mod synthetic;
 pub mod time_series;

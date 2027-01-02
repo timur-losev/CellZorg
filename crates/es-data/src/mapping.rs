@@ -3253,6 +3253,53 @@ impl Mapping {
         out
     }
 
+    /// SimilarityService.similarity with the mapping's field lookup
+    /// (PerFieldSimilarity): the similarity of each Lucene field whose
+    /// field type names one (TextSearchInfo.similarity), else the index's
+    /// default. A search_as_you_type field's prefix and shingle fields
+    /// share its similarity; a text field's index_prefixes and
+    /// index_phrases fields are not field types of the lookup, and a
+    /// flattened field's similarity reaches no field type: those score
+    /// with the default. None when every field scores with the default
+    /// BM25.
+    pub fn similarity(&self) -> Option<core_codec_lucene::search::PerFieldSimilarity> {
+        fn add(f: &FieldMapping, sims: &IndexSimilarities, out: &mut Vec<(String, FieldSimilarity)>) {
+            if let (Some(name), false) = (&f.echo.similarity, matches!(f.kind, LeafKind::Flattened(_))) {
+                if let Some(sim) = sims.get(name) {
+                    out.push((f.full_path.clone(), sim));
+                    if let LeafKind::SearchAsYouType { max_shingle_size, .. } = &f.kind {
+                        out.push((prefix_field_name(&f.full_path), sim));
+                        for n in 2..=*max_shingle_size as usize {
+                            out.push((shingle_field_name(&f.full_path, n), sim));
+                        }
+                    }
+                }
+            }
+            for sub in f.sub_fields() {
+                add(sub, sims, out);
+            }
+        }
+        fn walk(o: &ObjectMapping, sims: &IndexSimilarities, out: &mut Vec<(String, FieldSimilarity)>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) => add(f, sims, out),
+                    Mapper::Object(child) => walk(child, sims, out),
+                    Mapper::Alias(_) => {}
+                }
+            }
+        }
+        use crate::similarity::IndexSimilarities;
+        use core_codec_lucene::search::FieldSimilarity;
+        let sims = self.analysis.similarities();
+        let mut fields = Vec::new();
+        walk(&self.root, sims, &mut fields);
+        let bm25 = sims.get(crate::similarity::DEFAULT_SIMILARITY);
+        if sims.is_empty() && fields.iter().all(|(_, s)| Some(*s) == bm25) {
+            return None;
+        }
+        Some(sims.per_field(fields))
+    }
+
     /// MappingLookup.vectorEmbeddingFields: the dense_vector and
     /// sparse_vector fields (isVectorEmbedding), walked depth first in name
     /// order.
@@ -4956,14 +5003,15 @@ fn parse_leaf(
                     IndexOptionsParam::Freqs
                 };
             }
-            // TypeParsers.resolveSimilarity: SimilarityService.BUILT_IN
+            // TypeParsers.resolveSimilarity: a similarity of the index
+            // (MappingParserContext.getSimilarity)
             ("similarity", _) => {
                 if !v.is_null() {
-                    match java_text(v).as_str() {
-                        "BM25" => f.echo.similarity = Some("BM25".to_string()),
-                        "boolean" => pending.unsupported(unsupported("similarity=boolean")),
-                        other => return Err(mpe(format!("Unknown Similarity type [{other}] for field [{name}]"))),
+                    let given = java_text(v);
+                    if pending.analysis.similarities().get(&given).is_none() {
+                        return Err(mpe(format!("Unknown Similarity type [{given}] for field [{name}]")));
                     }
+                    f.echo.similarity = Some(given);
                 }
             }
             ("ignore_above", _) => ignore_above = Some(int_param(v)?),

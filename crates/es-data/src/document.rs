@@ -240,9 +240,27 @@ impl DocError {
 }
 
 /// The similarity's norm as ES computes it: Lucene's computeNorm wrapped in
-/// NonZeroNormSimilarity (0 is reserved for "field absent" and becomes 1).
-pub fn es_norm(_field: &str, index_options: IndexOptions, state: &InvertState) -> i64 {
-    match compute_norm(index_options, state) {
+/// NonZeroNormSimilarity (0 is reserved for "field absent" and becomes 1),
+/// for an index whose fields all have the default similarity.
+pub fn es_norm(field: &str, index_options: IndexOptions, state: &InvertState) -> i64 {
+    similarity_norm(None, field, index_options, state)
+}
+
+/// The same with the index's per-field similarity (Mapping::similarity;
+/// None: the default BM25 for every field): the field's similarity's
+/// computeNorm (SimilarityService.similarity, each field's similarity in
+/// NonZeroNormSimilarity).
+pub fn similarity_norm(
+    similarity: Option<&core_codec_lucene::search::PerFieldSimilarity>,
+    field: &str,
+    index_options: IndexOptions,
+    state: &InvertState,
+) -> i64 {
+    let norm = match similarity {
+        Some(s) => s.get(field).compute_norm(index_options, state),
+        None => compute_norm(index_options, state),
+    };
+    match norm {
         0 => 1,
         n => n,
     }

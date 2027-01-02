@@ -49,7 +49,7 @@ use std::sync::Arc;
 use core_analysis_lucene::Token;
 use core_codec_lucene::combined_field::{CombinedFieldBuilder, CombinedFieldError};
 use core_codec_lucene::reader::{BoxErr, IndexReader};
-use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
+use core_codec_lucene::search::{CustomQuery, FieldSimilarity, Query, ReaderRewrite};
 use es_data::analysis::NamedAnalyzer;
 use serde_json::Value;
 
@@ -328,10 +328,15 @@ impl CombinedFields {
         if !resolved.iter().any(|(f, _)| mapped(f)) {
             return Ok(Query::MatchNone);
         }
-        // validateSimilarity; the default similarity is BM25, as
-        // index.similarity.default is a setting this node refuses
+        // validateSimilarity: no field names a similarity, and the
+        // index's default one (SearchExecutionContext.getDefaultSimilarity)
+        // is BM25
         if resolved.iter().any(|(f, _)| mapped(f) && types.mapped(f).is_some_and(|m| m.similarity)) {
             return Err(illegal(format!("[{NAME}] queries cannot be used with per-field similarities")));
+        }
+        let FieldTypes::Mapping(kinds) = types;
+        if !matches!(kinds.analyzers.similarities().default_similarity(), FieldSimilarity::Bm25 { .. }) {
+            return Err(illegal(format!("[{NAME}] queries can only be used with the [BM25] similarity")));
         }
         let mut shared: Option<Arc<NamedAnalyzer>> = None;
         let mut fields: Vec<(MappedType, f32)> = Vec::new();

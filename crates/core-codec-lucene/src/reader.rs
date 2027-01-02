@@ -1303,6 +1303,9 @@ pub struct IndexReader {
     /// those it notes (IndexSearcher.termStatistics and
     /// collectionStatistics overridden)
     pub statistics: crate::statistics::StatisticsHooks,
+    /// its searcher's similarity (IndexSearcher.setSimilarity), when not
+    /// the BM25 a search passes (search::Similarity::field)
+    pub similarity: Option<Arc<crate::search::PerFieldSimilarity>>,
 }
 
 /// One segment of a writer's point-in-time view (SegmentCommitInfo state
@@ -1368,7 +1371,7 @@ impl IndexReader {
             leaves.push(Leaf { seg, doc_base, live });
             doc_base += max_doc;
         }
-        Ok(IndexReader { leaves, keep_alive: None, statistics: Default::default() })
+        Ok(IndexReader { leaves, keep_alive: None, statistics: Default::default(), similarity: None })
     }
 
     /// BaseCompositeReader's subReadersSorter (a DirectoryReader opened

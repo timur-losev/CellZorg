@@ -398,6 +398,10 @@ pub struct ForeignIndex {
     /// IndexShard's isTimeBasedIndex (the ReadOnlyEngine's leaf sorter);
     /// the reason when the mapping cannot be read
     pub time_based: Result<bool, String>,
+    /// the per-field similarity its searchers score with
+    /// (Mapping::similarity; None: the default BM25 for every field); the
+    /// reason when the mapping cannot be read
+    pub similarity: Result<Option<Arc<core_codec_lucene::search::PerFieldSimilarity>>, String>,
 }
 
 /// Validates an alias filter against the index it is added to (the query
@@ -2108,7 +2112,33 @@ fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
             .and_then(|meta| load_mapping(&meta))
             .map(|mapping| crate::merge_policy::is_time_based(&mapping))
             .map_err(|e| e.to_string()),
+        similarity: match idx.parse().and_then(|meta| load_mapping(&meta)) {
+            Ok(mapping) => Ok(mapping.similarity().map(Arc::new)),
+            // without a mapping to read: the default, unless the settings
+            // define a similarity or a field names boolean
+            Err(e) if configures_similarity(&idx.metadata, idx.mapping_source.as_deref()) => Err(e.to_string()),
+            Err(_) => Ok(None),
+        },
     }
+}
+
+/// Whether an index's metadata defines a similarity (index.similarity.*)
+/// or its mapping source names the boolean one (the only one besides BM25
+/// that needs no definition).
+fn configures_similarity(metadata: &Value, mapping_source: Option<&[u8]>) -> bool {
+    fn names_boolean(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => m.iter().any(|(k, v)| (k == "similarity" && v.as_str() == Some("boolean")) || names_boolean(v)),
+            Value::Array(a) => a.iter().any(names_boolean),
+            _ => false,
+        }
+    }
+    let defines = metadata
+        .get("settings")
+        .and_then(Value::as_object)
+        .is_some_and(|s| s.keys().any(|k| k.starts_with(crate::settings::INDEX_SIMILARITY_PREFIX)));
+    let mapping: Option<Value> = mapping_source.and_then(|s| serde_json::from_slice(s).ok());
+    defines || mapping.as_ref().is_some_and(names_boolean)
 }
 
 impl IndicesService {

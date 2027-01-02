@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 
 use crate::field_infos::IndexOptions;
 use crate::reader::{BoxErr, IndexReader, SegmentHandle};
-use crate::search::{byte4_to_int, Bm25Scorer, Query};
+use crate::search::{byte4_to_int, SimScorer, Query};
 
 /// A failure building the query (CombinedFieldQuery.Builder).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,13 +142,14 @@ fn validate_consistent_norms(reader: &IndexReader, fields: &[(String, f32)]) -> 
 
 /// CombinedFieldWeight: the BM25 scorer of the pseudo term in the pseudo
 /// field, None when no term occurs in any field. `boost` is what
-/// Similarity.scorer is handed.
+/// the searcher's similarity (`sim`) is handed.
 pub(crate) fn weight(
     reader: &mut IndexReader,
     fields: &[(String, f32)],
     terms: &[Vec<u8>],
+    sim: crate::search::FieldSimilarity,
     boost: f32,
-) -> Result<Option<Bm25Scorer>, BoxErr> {
+) -> Result<Option<SimScorer>, BoxErr> {
     validate_consistent_norms(reader, fields)?;
     let mut doc_freq: i64 = 0;
     let mut total_term_freq: i64 = 0;
@@ -193,7 +194,7 @@ pub(crate) fn weight(
             sum_total_term_freq = (sum_total_term_freq as f64 + f64::from(*weight) * *sttf as f64) as i64;
         }
     }
-    Ok(Some(Bm25Scorer::new(boost, doc_freq as u64, doc_count as u64, sum_total_term_freq as u64)))
+    Ok(Some(SimScorer::for_term(sim, boost, doc_freq as u64, doc_count as u64, sum_total_term_freq as u64)))
 }
 
 /// SmallFloat.intToByte4 as a long (the byte, sign-extended).
@@ -217,7 +218,7 @@ pub(crate) fn leaf_matches(
     seg: &mut SegmentHandle,
     fields: &[(String, f32)],
     terms: &[Vec<u8>],
-    scorer: &Bm25Scorer,
+    scorer: &SimScorer,
 ) -> Result<BTreeMap<i32, f32>, BoxErr> {
     Ok(leaf_freqs(seg, fields, terms)?.into_iter().map(|(doc, (freq, norm))| (doc, scorer.score(freq, norm))).collect())
 }

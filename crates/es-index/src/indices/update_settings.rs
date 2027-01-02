@@ -141,8 +141,9 @@ fn kind(key: &str) -> Option<Kind> {
         crate::ingest::DEFAULT_PIPELINE_SETTING | crate::ingest::FINAL_PIPELINE_SETTING => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
         // IndexScopedSettings: Setting.groupSetting("index.analysis.",
-        // Property.IndexScope)
-        k if k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX) => Some(Kind::Static),
+        // Property.IndexScope) and Setting.groupSetting("index.similarity.",
+        // validator, Property.IndexScope)
+        k if crate::settings::is_analysis_group_setting(k) => Some(Kind::Static),
         "index.version.created" | "index.version.compatibility" | VERIFIED_BEFORE_CLOSE | VERIFIED_READ_ONLY => {
             Some(Kind::Private { is_final: false })
         }

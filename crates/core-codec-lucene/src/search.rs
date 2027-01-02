@@ -4,6 +4,8 @@
 // Method: direct-port
 // Sources:
 //   lucene/core/src/java/org/apache/lucene/search/similarities/BM25Similarity.java
+//   lucene/core/src/java/org/apache/lucene/search/similarities/{BooleanSimilarity,
+//     Similarity (computeNorm),PerFieldSimilarityWrapper}.java
 //   lucene/core/src/java/org/apache/lucene/util/SmallFloat.java (byte4ToInt)
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionScorer,
 //   DisjunctionSumScorer,ReqOptSumScorer,BooleanQuery,TermQuery,PointRangeQuery,
@@ -127,13 +129,68 @@ pub fn byte4_to_int(b: u8) -> i64 {
     }
 }
 
-// ---------------- BM25 ----------------
+// ---------------- similarities ----------------
 
 /// BM25Similarity's defaults: k1 and b.
 const BM25_K1: f32 = 1.2;
 const BM25_B: f32 = 0.75;
 
-pub struct Bm25Scorer {
+/// One field's similarity, as the searcher's PerFieldSimilarityWrapper
+/// gives it for the field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FieldSimilarity {
+    /// BM25Similarity(k1, b, discountOverlaps); `boost` multiplies the
+    /// query boost before its scorer sees it (1 for Lucene's own,
+    /// 1 + k1 for Elasticsearch's LegacyBM25Similarity)
+    Bm25 { k1: f32, b: f32, discount_overlaps: bool, boost: f32 },
+    /// BooleanSimilarity: every match scores the query boost
+    Boolean,
+}
+
+impl FieldSimilarity {
+    /// BM25Similarity with its defaults, under this factor on the boost.
+    pub const fn bm25(boost: f32) -> FieldSimilarity {
+        FieldSimilarity::Bm25 { k1: BM25_K1, b: BM25_B, discount_overlaps: true, boost }
+    }
+
+    /// Similarity.computeNorm: the number of terms (unique terms for a
+    /// field indexed with docs only; overlapping tokens, those with a
+    /// position increment of zero, discounted unless the similarity
+    /// keeps them), as SmallFloat.intToByte4 encodes it.
+    /// BooleanSimilarity inherits the default, which discounts them.
+    pub fn compute_norm(&self, index_options: crate::indexing_chain::IndexOptions, state: &crate::indexing_chain::InvertState) -> i64 {
+        let discount_overlaps = match self {
+            FieldSimilarity::Bm25 { discount_overlaps, .. } => *discount_overlaps,
+            FieldSimilarity::Boolean => true,
+        };
+        let num_terms = if index_options == crate::indexing_chain::IndexOptions::Docs {
+            state.unique_term_count
+        } else if discount_overlaps {
+            state.length - state.num_overlap
+        } else {
+            state.length
+        };
+        crate::norms::length_norm(num_terms as i32)
+    }
+}
+
+/// A searcher's per-field similarity (PerFieldSimilarityWrapper.get): the
+/// similarity a field names, else the default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PerFieldSimilarity {
+    pub default: FieldSimilarity,
+    pub fields: HashMap<String, FieldSimilarity>,
+}
+
+impl PerFieldSimilarity {
+    pub fn get(&self, field: &str) -> FieldSimilarity {
+        self.fields.get(field).copied().unwrap_or(self.default)
+    }
+}
+
+/// The SimScorer of a term, phrase or pseudo-term: BM25Similarity's
+/// BM25Scorer or BooleanSimilarity's BooleanWeight.
+pub struct SimScorer {
     weight: f32,
     cache: [f32; 256],
     /// the query boost, the idf (with how it was computed) and the
@@ -141,9 +198,13 @@ pub struct Bm25Scorer {
     boost: f32,
     idf: crate::explain::Explanation,
     avgdl: f32,
+    k1: f32,
+    b: f32,
+    /// a BooleanWeight: the boost, whatever the frequency and norm
+    boolean: bool,
 }
 
-impl Bm25Scorer {
+impl SimScorer {
     /// BM25Similarity.idf: (float) log(1 + (docCount - docFreq + 0.5) / (docFreq + 0.5)).
     pub fn idf(doc_freq: u64, doc_count: u64) -> f32 {
         (1f64 + (doc_count as f64 - doc_freq as f64 + 0.5) / (doc_freq as f64 + 0.5)).ln() as f32
@@ -180,27 +241,57 @@ impl Bm25Scorer {
         Self::with_idf_explanation(boost, crate::explain::Explanation::float(idf, "idf", vec![]), doc_count, sum_total_term_freq)
     }
 
-    /// BM25Similarity.scorer: the idf as idfExplain gives it; BM25Scorer:
-    /// weight = boost * idf (float multiply).
+    /// BM25Similarity.scorer with its defaults: the idf as idfExplain
+    /// gives it.
     pub fn with_idf_explanation(
         boost: f32,
         idf: crate::explain::Explanation,
         doc_count: u64,
         sum_total_term_freq: u64,
     ) -> Self {
+        Self::of(FieldSimilarity::bm25(1.0), boost, idf, doc_count, sum_total_term_freq)
+    }
+
+    /// The scorer of one term of a field with this similarity.
+    pub fn for_term(sim: FieldSimilarity, boost: f32, doc_freq: u64, doc_count: u64, sum_total_term_freq: u64) -> Self {
+        Self::of(sim, boost, Self::idf_explain(doc_freq, doc_count), doc_count, sum_total_term_freq)
+    }
+
+    /// Similarity.scorer. BM25Similarity.scorer: BM25Scorer, weight =
+    /// boost * idf (float multiply), its cache of the inverse length
+    /// normalization of every norm; BooleanSimilarity.scorer: a
+    /// BooleanWeight of the boost.
+    pub fn of(
+        sim: FieldSimilarity,
+        boost: f32,
+        idf: crate::explain::Explanation,
+        doc_count: u64,
+        sum_total_term_freq: u64,
+    ) -> Self {
+        let (k1, b, factor) = match sim {
+            FieldSimilarity::Bm25 { k1, b, boost, .. } => (k1, b, boost),
+            FieldSimilarity::Boolean => {
+                return SimScorer { weight: boost, cache: [0f32; 256], boost, idf, avgdl: 0.0, k1: 0.0, b: 0.0, boolean: true }
+            }
+        };
+        let boost = boost * factor;
         let avgdl = (sum_total_term_freq as f64 / doc_count as f64) as f32;
         let mut cache = [0f32; 256];
         for (i, c) in cache.iter_mut().enumerate() {
             let length = byte4_to_int(i as u8) as f32;
-            *c = 1f32 / (BM25_K1 * ((1f32 - BM25_B) + BM25_B * length / avgdl));
+            *c = 1f32 / (k1 * ((1f32 - b) + b * length / avgdl));
         }
-        Bm25Scorer { weight: boost * idf.value.float_value(), cache, boost, idf, avgdl }
+        SimScorer { weight: boost * idf.value.float_value(), cache, boost, idf, avgdl, k1, b, boolean: false }
     }
 
-    /// BM25Scorer.explain: boost (when not 1), idf and tf; the value is
-    /// the score.
+    /// SimScorer.explain. BM25Scorer.explain: boost (when not 1), idf and
+    /// tf, the value the score. BooleanWeight.explain: the query boost.
     pub fn explain(&self, freq: crate::explain::Explanation, encoded_norm: i64) -> crate::explain::Explanation {
         use crate::explain::Explanation;
+        if self.boolean {
+            let boost = Explanation::float(self.boost, "boost, query boost", vec![]);
+            return Explanation::float(self.boost, "score(BooleanWeight), computed from:", vec![boost]);
+        }
         let mut subs = Vec::with_capacity(3);
         if self.boost != 1.0 {
             subs.push(Explanation::float(self.boost, "boost", vec![]));
@@ -212,14 +303,14 @@ impl Bm25Scorer {
         let norm = (encoded_norm as u8) as usize;
         let doclen = byte4_to_int(norm as u8) as f32;
         let dl = if norm > 39 { "dl, length of field (approximate)" } else { "dl, length of field" };
-        let norm_inverse = 1f32 / (BM25_K1 * ((1f32 - BM25_B) + BM25_B * doclen / self.avgdl));
+        let norm_inverse = 1f32 / (self.k1 * ((1f32 - self.b) + self.b * doclen / self.avgdl));
         let tf = Explanation::float(
             1f32 - 1f32 / (1f32 + f * norm_inverse),
             "tf, computed as freq / (freq + k1 * (1 - b + b * dl / avgdl)) from:",
             vec![
                 freq,
-                Explanation::float(BM25_K1, "k1, term saturation parameter", vec![]),
-                Explanation::float(BM25_B, "b, length normalization parameter", vec![]),
+                Explanation::float(self.k1, "k1, term saturation parameter", vec![]),
+                Explanation::float(self.b, "b, length normalization parameter", vec![]),
                 Explanation::float(doclen, dl, vec![]),
                 Explanation::float(self.avgdl, "avgdl, average length of field", vec![]),
             ],
@@ -228,17 +319,57 @@ impl Bm25Scorer {
         Explanation::float(self.weight - self.weight / (1f32 + f * self.cache[norm]), desc, subs)
     }
 
-    /// BM25Scorer.score: weight - weight / (1 + freq * normInverse).
+    /// SimScorer.score. BM25Scorer.score: weight - weight / (1 + freq *
+    /// normInverse); BooleanWeight.score: the boost.
     pub fn score(&self, freq: f32, encoded_norm: i64) -> f32 {
+        if self.boolean {
+            return self.weight;
+        }
         let norm_inverse = self.cache[(encoded_norm as u8) as usize];
         self.weight - self.weight / (1f32 + freq * norm_inverse)
+    }
+}
+
+#[cfg(test)]
+mod similarity_tests {
+    // Method: original.
+    use super::*;
+    use crate::indexing_chain::{IndexOptions, InvertState};
+
+    /// BooleanSimilarity scores the boost whatever the frequency and
+    /// norm; LegacyBM25Similarity's boost carries 1 + k1 (values from a
+    /// 9.6.0 node's explanations).
+    #[test]
+    fn boolean_and_custom_bm25() {
+        let boolean = SimScorer::for_term(FieldSimilarity::Boolean, 3.0, 1, 2, 7);
+        assert_eq!((boolean.score(1.0, 5), boolean.score(9.0, 120)), (3.0, 3.0));
+        let e = boolean.explain(crate::explain::Explanation::float(2.0, "freq", vec![]), 5);
+        assert_eq!((e.value.float_value(), e.description.as_str()), (3.0, "score(BooleanWeight), computed from:"));
+        assert_eq!(e.details[0].description, "boost, query boost");
+        // b:"quick fox fox" (3 terms) and b:"slow dog a b c" (5), k1 2, b 0.5
+        let bm25 = FieldSimilarity::Bm25 { k1: 2.0, b: 0.5, discount_overlaps: true, boost: 3.0 };
+        assert_eq!(SimScorer::for_term(bm25, 1.0, 1, 2, 8).score(2.0, 3), 1.1090355);
+    }
+
+    /// Similarity.computeNorm: overlapping tokens count unless discounted.
+    #[test]
+    fn norms() {
+        let state = InvertState { length: 5, num_overlap: 2, unique_term_count: 4, ..Default::default() };
+        let opts = IndexOptions::DocsAndFreqsAndPositions;
+        assert_eq!(FieldSimilarity::bm25(1.0).compute_norm(opts, &state), 3);
+        assert_eq!(FieldSimilarity::Boolean.compute_norm(opts, &state), 3);
+        let keep = FieldSimilarity::Bm25 { k1: 1.2, b: 0.75, discount_overlaps: false, boost: 2.2 };
+        assert_eq!(keep.compute_norm(opts, &state), 5);
+        assert_eq!(keep.compute_norm(IndexOptions::Docs, &state), 4);
     }
 }
 
 /// Scoring configuration. `boost` is the factor applied to the query's
 /// boost before BM25Similarity.scorer sees it: 1.0 for plain Lucene;
 /// Elasticsearch's default LegacyBM25Similarity passes boost * (1 + k1) to
-/// keep pre-Lucene-8 scores.
+/// keep pre-Lucene-8 scores. A reader whose searcher has a per-field
+/// similarity (IndexReader::similarity) scores with it instead; a boost
+/// of 0 (weights built without scores) scores nothing either way.
 #[derive(Clone, Copy, Debug)]
 pub struct Similarity {
     pub boost: f32,
@@ -246,6 +377,14 @@ pub struct Similarity {
 
 impl Similarity {
     pub const LUCENE_BM25: Similarity = Similarity { boost: 1.0 };
+
+    /// The similarity the searcher of this reader scores a field with.
+    pub fn field(self, reader: &IndexReader, field: &str) -> FieldSimilarity {
+        match &reader.similarity {
+            Some(s) if self.boost != 0.0 => s.get(field),
+            _ => FieldSimilarity::bm25(self.boost),
+        }
+    }
 }
 
 // ---------------- queries ----------------
@@ -921,7 +1060,7 @@ pub(crate) type Matches = BTreeMap<i32, f32>;
 /// another boost has another weight.
 #[derive(Default)]
 pub(crate) struct ScorerMap {
-    scorers: HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>,
+    scorers: HashMap<(String, Vec<u8>, u32), Option<SimScorer>>,
     /// the terms of the wrapped query of each function that reads them
     /// (`ScoreFunction::needs_term_stats`), by the function's address:
     /// what the function's weight collects when it is created
@@ -947,7 +1086,7 @@ impl ScorerMap {
 }
 
 impl std::ops::Deref for ScorerMap {
-    type Target = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
+    type Target = HashMap<(String, Vec<u8>, u32), Option<SimScorer>>;
 
     fn deref(&self) -> &Self::Target {
         &self.scorers
@@ -1019,15 +1158,15 @@ pub(crate) fn multi_phrase_key(field: &str, terms: &[Vec<Vec<u8>>], boost: f32) 
 /// MultiPhraseQuery): float idfs of the terms with docFreq > 0
 /// (duplicates included) summed in f64; a single statistic takes the
 /// single-term path (no f64 sum).
-fn phrase_scorer(dfs: &[u64], doc_count: u64, sum_ttf: u64, boost: f32) -> Option<Bm25Scorer> {
+fn phrase_scorer(dfs: &[u64], doc_count: u64, sum_ttf: u64, sim: FieldSimilarity, boost: f32) -> Option<SimScorer> {
     let present: Vec<u64> = dfs.iter().copied().filter(|d| *d > 0).collect();
     (!present.is_empty() && doc_count > 0).then(|| {
         let idf = if present.len() == 1 {
-            Bm25Scorer::idf_explain(present[0], doc_count)
+            SimScorer::idf_explain(present[0], doc_count)
         } else {
-            Bm25Scorer::idf_explain_sum(&present, doc_count)
+            SimScorer::idf_explain_sum(&present, doc_count)
         };
-        Bm25Scorer::with_idf_explanation(boost, idf, doc_count, sum_ttf)
+        SimScorer::of(sim, boost, idf, doc_count, sum_ttf)
     })
 }
 
@@ -1085,7 +1224,7 @@ pub(crate) fn span_key(query: &crate::spans::SpanQuery, boost: f32) -> (String, 
 /// extractTermStates gives (each once; those with docFreq > 0, their
 /// float idfs summed in f64) and the collection statistics of the weight's
 /// field; none without such a term.
-fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, boost: f32) -> Result<Option<Bm25Scorer>, BoxErr> {
+fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, sim: Similarity, boost: f32) -> Result<Option<SimScorer>, BoxErr> {
     let mut terms = std::collections::BTreeSet::new();
     query.extract_terms(&mut terms)?;
     let mut dfs = Vec::with_capacity(terms.len());
@@ -1108,7 +1247,7 @@ fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, boost:
                 .to_string(),
         )));
     }
-    Ok(phrase_scorer(&dfs, doc_count, sum_ttf, boost))
+    Ok(phrase_scorer(&dfs, doc_count, sum_ttf, sim.field(reader, field), boost))
 }
 
 /// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field,
@@ -1160,7 +1299,7 @@ pub(crate) fn build_scorers(
                 field_term_stats(reader, field, std::slice::from_ref(term))?;
             let df = dfs[0];
             let scorer = (df > 0 && doc_count > 0)
-                .then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
+                .then(|| SimScorer::for_term(sim.field(reader, field), boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
         Query::TermWithStates { field, term, doc_freq, total_term_freq } => {
@@ -1175,7 +1314,7 @@ pub(crate) fn build_scorers(
                 0 => 0,
                 df => crate::statistics::term_statistics(reader, field, term, df, *total_term_freq).doc_freq,
             };
-            let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
+            let scorer = (df > 0 && doc_count > 0).then(|| SimScorer::for_term(sim.field(reader, field), boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
         Query::Phrase { field, terms, .. } => {
@@ -1184,7 +1323,7 @@ pub(crate) fn build_scorers(
                 return Ok(());
             }
             let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, terms)?;
-            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, boost * sim.boost));
+            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, sim.field(reader, field), boost));
         }
         Query::Synonym { field, terms } => {
             let key = marked_key(SYNONYM_KEY_MARK, field, terms.iter(), boost);
@@ -1195,7 +1334,7 @@ pub(crate) fn build_scorers(
             // reads no other term statistic)
             let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, terms)?;
             let df = dfs.iter().copied().max().unwrap_or(0);
-            let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
+            let scorer = (df > 0 && doc_count > 0).then(|| SimScorer::for_term(sim.field(reader, field), boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
         Query::CombinedField { fields, terms } => {
@@ -1203,7 +1342,10 @@ pub(crate) fn build_scorers(
             if out.contains_key(&key) {
                 return Ok(());
             }
-            let scorer = crate::combined_field::weight(reader, fields, terms, boost * sim.boost)?;
+            // the searcher's similarity of the pseudo field the merged
+            // collection statistics name
+            let field_sim = sim.field(reader, "pseudo_field");
+            let scorer = crate::combined_field::weight(reader, fields, terms, field_sim, boost)?;
             out.insert(key, scorer);
         }
         Query::MultiPhrase { field, terms, .. } => {
@@ -1214,7 +1356,7 @@ pub(crate) fn build_scorers(
             // the statistics of every term at every position, in order
             let all: Vec<Vec<u8>> = terms.iter().flatten().cloned().collect();
             let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, &all)?;
-            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, boost * sim.boost));
+            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, sim.field(reader, field), boost));
         }
         Query::LongRange { .. }
         | Query::IntRange { .. }
@@ -1241,7 +1383,7 @@ pub(crate) fn build_scorers(
             if out.contains_key(&key) {
                 return Ok(());
             }
-            out.insert(key, span_scorer(reader, query, boost * sim.boost)?);
+            out.insert(key, span_scorer(reader, query, sim, boost)?);
         }
         Query::MultiTerm { .. } | Query::Custom(_) => return Err(not_rewritten()),
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
@@ -1336,7 +1478,7 @@ fn term_leaf(
     seg: &mut crate::reader::SegmentHandle,
     field: &str,
     term: &[u8],
-    scorer: Option<&Bm25Scorer>,
+    scorer: Option<&SimScorer>,
 ) -> Result<Matches, BoxErr> {
     let mut out = Matches::new();
     let Some(scorer) = scorer else {
@@ -1510,7 +1652,7 @@ fn score_phrase(
     seg: &mut crate::reader::SegmentHandle,
     field: &str,
     freqs: Option<PhraseFreqs>,
-    scorer: &Bm25Scorer,
+    scorer: &SimScorer,
 ) -> Result<Matches, BoxErr> {
     let mut out = Matches::new();
     let Some(freqs) = freqs else {

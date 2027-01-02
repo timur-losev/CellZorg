@@ -60,6 +60,9 @@ pub struct IndexEntry {
     /// IndexShard's isTimeBasedIndex, the ReadOnlyEngine's leaf sorter;
     /// the reason when it is not known (no mapping, or one cz cannot read)
     pub time_based: Result<bool, String>,
+    /// the per-field similarity its searchers score with (None: the
+    /// default BM25 for every field); the reason when it is not known
+    pub similarity: Result<Option<Arc<core_codec_lucene::search::PerFieldSimilarity>>, String>,
 }
 
 pub struct Node {
@@ -458,6 +461,7 @@ impl Node {
                         f.metadata.get("settings").and_then(|s| s.get(k)).and_then(Value::as_str)
                     }),
                     time_based: f.time_based.clone(),
+                    similarity: f.similarity.clone(),
                 },
             );
         }

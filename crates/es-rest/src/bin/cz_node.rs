@@ -254,6 +254,8 @@ fn main() {
                     uuid: "_na_".to_string(),
                     blocks: Vec::new(),
                     time_based: Err("it is served from a directory without a mapping".to_string()),
+                    // no mapping: every field scores with the default
+                    similarity: Ok(None),
                 },
             );
         }
