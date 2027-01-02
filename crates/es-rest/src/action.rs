@@ -6,8 +6,8 @@
 //     (handleIncomingRequest: bad requests before routing)
 //   server/src/main/java/org/elasticsearch/http/DefaultRestChannel.java (sendResponse: the
 //     response headers), HttpUtils.java (the date header), RestResponse.java (filterHeaders)
-//   server/src/main/java/org/elasticsearch/rest/RestHandler.java (mediaTypesValid),
-//   RestBulkAction.mediaTypesValid (same release)
+//   server/src/main/java/org/elasticsearch/rest/RestHandler.java (mediaTypesValid), RestBulkAction.mediaTypesValid
+//   server/src/main/java/org/elasticsearch/common/cli/EnvironmentAwareCommand.java (createEnv: the -E checks)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -256,6 +256,23 @@ pub struct NodeSettings {
 }
 
 impl NodeSettings {
+    /// EnvironmentAwareCommand.createEnv: the command line's -E settings,
+    /// before the settings file is read. An empty value and a key given
+    /// twice are usage errors (ExitCodes.USAGE).
+    pub fn check_command_line(pairs: &[String]) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for p in pairs {
+            let Some((k, v)) = p.split_once('=') else { continue };
+            if v.is_empty() {
+                return Err(format!("setting [{k}] must not be empty"));
+            }
+            if !seen.insert(k) {
+                return Err(format!("setting [{k}] set twice via command line -E"));
+            }
+        }
+        Ok(())
+    }
+
     /// Parse `key=value` settings. Settings this node does not implement
     /// fail, as unknown settings fail Elasticsearch's startup.
     pub fn parse(pairs: &[String]) -> Result<NodeSettings, String> {
@@ -279,6 +296,9 @@ impl NodeSettings {
         let mut transport = crate::network::TransportNetworkSettings::default();
         let mut data_path = None;
         let (mut regex_enabled, mut regex_limit_factor) = (None, None);
+        for (k, v) in crate::network::PLUGIN_ADDITIONAL_SETTINGS {
+            given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
+        }
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
@@ -326,6 +346,7 @@ impl NodeSettings {
                 }
                 _ if http.accept(k, v)? => {}
                 _ if transport.accept(k, v)? => {}
+                _ if crate::network::accept_netty_setting(k, v)? => {}
                 // a list setting: more than one data path (deprecated since
                 // 7.13) is not served here
                 "path.data" => {
@@ -341,6 +362,10 @@ impl NodeSettings {
         }
         disk_watermarks.validate()?;
         crate::remote_clusters::validate_node_settings(&remote_clusters)?;
+        crate::network::check_network_types(|key| match given.get(key) {
+            Some(es_codec::index_metadata::SettingValue::Str(v)) => Some(v.clone()),
+            _ => None,
+        })?;
         painless::regex::configure(regex_enabled.as_deref(), regex_limit_factor.as_deref())?;
         // Setting.get at IndexingPressure's construction: a value that does
         // not parse fails the node's start

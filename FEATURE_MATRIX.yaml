@@ -316,7 +316,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
-    notes: "Slice 1 (2026-12-27, es-rest reindex_management.rs): GET /_reindex/{task_id} (wait_for_completion, timeout), GET /_reindex (detailed) and POST /_reindex/{task_id}/_cancel (wait_for_completion, default true) over the tasks APIs: only reindex parent tasks are found (any other task, a missing one or one on another node is a resource_not_found_exception, Reindex operation [id] not found or reindex task [id] either not found or completed), each rendered with the fields GetReindexResponse exposes, the description reduced to the remote address, sources and destination (DESCRIPTION_PATTERN), a cancel that waits answering the finished task with cancelled true. No task relocates here, so the original task id is the id. Local probe: 9 of 9 requests identical. Module YAML suite: 11 of 11."
+    notes: "Slice 1 (2026-12-27, es-rest reindex_management.rs): GET /_reindex/{task_id} (wait_for_completion, timeout), GET /_reindex (detailed) and POST /_reindex/{task_id}/_cancel (wait_for_completion, default true) over the tasks APIs: only reindex parent tasks are found (any other task, a missing one or one on another node is a resource_not_found_exception, Reindex operation [id] not found or reindex task [id] either not found or completed), each rendered with the fields GetReindexResponse exposes, the description reduced to the remote address, sources and destination (DESCRIPTION_PATTERN), a cancel that waits answering the finished task with cancelled true. No task relocates here, so the original task id is the id. Local probe: 9 of 9 requests identical. Module YAML suite: 11 of 11. Since 2027-01-02 nodes info lists the module (extending reindex), as Elasticsearch does."
   - name: modules-repository-azure
     es_path: modules/repository-azure
     files: 35
@@ -391,6 +391,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "2027-01-02 (es-rest network.rs, nodes_info.rs, cluster_setting_defaults.rs; es-index cluster_settings.rs): the node lists the transport-netty4 module and takes the plugin's additional settings (transport.type.default and http.type.default netty4, under the node's own settings as Node.mergePluginSettings merges them), so cluster stats count netty4 network types; a transport.type or http.type (or default) naming another type fails the start with Unsupported transport.type [x] (NetworkModule); Netty4Plugin's ten settings are registered with their defaults (worker count from the allocated processors, composite buffer components from http.max_content_length), checked at start, the eight static ones refused by the cluster settings API as not dynamically updateable and the two TLS handshake limits dynamic; they tune Netty, which this node does not run, so they change nothing (D-0147). The -E command line checks of EnvironmentAwareCommand (an empty value, a key given twice: usage errors, exit code 64) come with it. The transport and HTTP layers themselves are es-transport and es-rest (their own notes). Module YAML suite 1/1."
   - name: modules-user-agent
     es_path: modules/user-agent
     files: 11

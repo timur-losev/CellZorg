@@ -67,6 +67,11 @@ fn main() {
     if (listen.is_some() && args.is_empty()) || (args.first().map(String::as_str) == Some("--data") && args.len() != 2) {
         usage();
     }
+    if let Err(e) = NodeSettings::check_command_line(&settings) {
+        // Command.printUserException
+        eprintln!("\nERROR: {e}, with exit code 64");
+        std::process::exit(64);
+    }
     // The config directory (ES_PATH_CONF, as the launch scripts pass it,
     // else <home>/config) and its elasticsearch.yml, under the -E settings
     // (InternalSettingsPreparer.prepareEnvironment)

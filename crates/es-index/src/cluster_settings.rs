@@ -39,6 +39,9 @@
 //      SCRIPTED_METRICS_AGG_ALLOWED_STORED_SCRIPTS)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
+//   server/src/main/java/org/elasticsearch/common/network/NetworkModule.java (the type settings)
+//   modules/transport-netty4/src/main/java/org/elasticsearch/transport/netty4/Netty4Plugin.java
+//     (getSettings: the two dynamic TLS handshake limits, the static netty settings)
 //
 // The cluster-level settings of the metadata: the persistent ones, which
 // the global metadata document stores, and the transient ones, which live
@@ -180,8 +183,16 @@ pub const ALLOWED_INLINE_METRIC_SCRIPTS: &str = "search.aggs.allowed_inline_metr
 /// scripts allowed.
 pub const ALLOWED_STORED_METRIC_SCRIPTS: &str = "search.aggs.allowed_stored_metric_scripts";
 
+/// Netty4Plugin.SETTING_HTTP_NETTY_TLS_HANDSHAKES_MAX_IN_PROGRESS and
+/// SETTING_HTTP_NETTY_TLS_HANDSHAKES_MAX_DELAYED (int, at least 0,
+/// Dynamic, NodeScope): limits of the TLS handshakes of the HTTP server,
+/// which serves no TLS without the security plugin, here as on a node
+/// without it.
+pub const TLS_HANDSHAKES_MAX_IN_PROGRESS: &str = "http.netty.tls_handshakes.max_in_progress";
+pub const TLS_HANDSHAKES_MAX_DELAYED: &str = "http.netty.tls_handshakes.max_delayed";
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 27] = [
+const MODELLED: [&str; 29] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -209,12 +220,32 @@ const MODELLED: [&str; 27] = [
     AUTO_CREATE_INDEX,
     PAST_TSDB_INDEX_CREATION_ENABLED,
     PAST_TSDB_INDEX_INTERVAL,
+    TLS_HANDSHAKES_MAX_IN_PROGRESS,
+    TLS_HANDSHAKES_MAX_DELAYED,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
 /// ClusterName.CLUSTER_NAME_SETTING, Environment.PATH_DATA_SETTING,
-/// Node.NODE_EXTERNAL_ID_SETTING; node.attr. is a prefix setting).
-const STATIC_NODE_SETTINGS: [&str; 4] = ["node.name", "cluster.name", "path.data", "node.external_id"];
+/// Node.NODE_EXTERNAL_ID_SETTING; node.attr. is a prefix setting;
+/// NetworkModule's type settings; Netty4Plugin's static settings).
+const STATIC_NODE_SETTINGS: [&str; 16] = [
+    "node.name",
+    "cluster.name",
+    "path.data",
+    "node.external_id",
+    "transport.type",
+    "transport.type.default",
+    "http.type",
+    "http.type.default",
+    "http.netty.max_composite_buffer_components",
+    "http.netty.worker_count",
+    "http.netty.receive_predictor_size",
+    "transport.netty.worker_count",
+    "transport.netty.receive_predictor_size",
+    "transport.netty.receive_predictor_min",
+    "transport.netty.receive_predictor_max",
+    "transport.netty.boss_count",
+];
 const NODE_ATTR_PREFIX: &str = "node.attr.";
 
 /// AbstractScopedSettings.ARCHIVED_SETTINGS_PREFIX
@@ -312,7 +343,9 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         REINDEX_PIT_KEEP_ALIVE => parse_reindex_pit_keep_alive(text).map(|_| ()),
         PAST_TSDB_INDEX_INTERVAL => parse_past_tsdb_index_interval(text).map(|_| ()),
-        MAX_OPEN_SCROLL_CONTEXT | MAX_BUCKETS => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
+        MAX_OPEN_SCROLL_CONTEXT | MAX_BUCKETS | TLS_HANDSHAKES_MAX_IN_PROGRESS | TLS_HANDSHAKES_MAX_DELAYED => {
+            parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ())
+        }
         crate::ingest::MAX_PIPELINES => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         // Setting.byteSizeSetting: ByteSizeValue.parseBytesSizeValue
         crate::ingest::MAX_PIPELINE_SIZE | crate::ingest::MAX_TOTAL_METADATA_SIZE => {

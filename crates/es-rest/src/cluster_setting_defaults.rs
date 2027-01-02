@@ -29,6 +29,7 @@
 //     ReindexSslConfig.java (filtered settings: left out)
 //   modules/runtime-fields-common/src/main/java/org/elasticsearch/runtimefields/RuntimeFieldsCommonPlugin.java
 //   modules/user-agent/src/main/java/org/elasticsearch/useragent/UserAgentPlugin.java
+//   modules/transport-netty4/src/main/java/org/elasticsearch/transport/netty4/Netty4Plugin.java (getSettings)
 //
 // The node settings this node registers and their defaults, for the
 // `defaults` of `GET /_cluster/settings?include_defaults=true`:
@@ -99,6 +100,12 @@ enum Computed {
     /// IndicesClusterStateService.CONCURRENT_SHARD_CLOSE_LIMIT: the
     /// processors, at most 10
     ConcurrentClosingShards,
+    /// Netty4Plugin.WORKER_COUNT: the allocated processors
+    NettyWorkerCount,
+    /// Netty4Plugin.SETTING_HTTP_NETTY_MAX_COMPOSITE_BUFFER_COMPONENTS:
+    /// http.max_content_length over an MTU of 1500 bytes (the default of
+    /// the es.net.mtu system property), at least 2
+    NettyMaxCompositeBufferComponents,
 }
 
 /// The node-level figures the computed defaults read.
@@ -767,6 +774,17 @@ const MODULE_SETTINGS: &[(&str, Def)] = &[
     // UserAgentPlugin (modules/user-agent)
     ("ingest.user_agent.cache_size", T("1000")),
     ("user_agent.cache_size", F("ingest.user_agent.cache_size")),
+    // Netty4Plugin (modules/transport-netty4)
+    ("http.netty.max_composite_buffer_components", C(Computed::NettyMaxCompositeBufferComponents)),
+    ("http.netty.worker_count", T("0")),
+    ("http.netty.receive_predictor_size", T("64kb")),
+    ("http.netty.tls_handshakes.max_in_progress", T("200")),
+    ("http.netty.tls_handshakes.max_delayed", T("1800")),
+    ("transport.netty.worker_count", C(Computed::NettyWorkerCount)),
+    ("transport.netty.receive_predictor_size", T("64kb")),
+    ("transport.netty.receive_predictor_min", F("transport.netty.receive_predictor_size")),
+    ("transport.netty.receive_predictor_max", F("transport.netty.receive_predictor_size")),
+    ("transport.netty.boss_count", T("1")),
 ];
 
 /// The index settings that are node-scoped too (IndexScopedSettings
@@ -1003,6 +1021,15 @@ impl Registry {
                 SettingValue::Str(format!("{}b", (primary as f64 * 1.5) as i64))
             }
             Computed::ConcurrentClosingShards => SettingValue::Str(self.figures.available_processors.min(10).to_string()),
+            Computed::NettyWorkerCount => SettingValue::Str(self.figures.allocated_processors.to_string()),
+            Computed::NettyMaxCompositeBufferComponents => {
+                let key = "http.max_content_length";
+                let bytes = es_index::byte_size::parse_bytes_size_value(&self.text(key, settings), key)
+                    .map(|v| v.bytes)
+                    .unwrap_or(100 << 20);
+                // Math.round((double) (maxContentLength / MTU)), clamped
+                SettingValue::Str((bytes / 1500).clamp(2, i32::MAX as i64).to_string())
+            }
         }
     }
 

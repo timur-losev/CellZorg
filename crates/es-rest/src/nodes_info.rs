@@ -17,8 +17,8 @@
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
 // and modules/{aggregations,analysis-common,bitmap,data-streams,dot-prefix-validation,
 //   ingest-common,ingest-otel,lang-expression,lang-mustache,lang-painless,
-//   mapper-extras,parent-join,percolator,rank-eval,reindex,rest-root,
-//   runtime-fields-common,streams,user-agent}/build.gradle (the esplugin descriptions and classnames)
+//   mapper-extras,parent-join,percolator,rank-eval,reindex,reindex-management,rest-root,
+//   runtime-fields-common,streams,transport-netty4,user-agent}/build.gradle (the esplugin descriptions and classnames)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
 // The sections describe this node, not a JVM's:
@@ -67,7 +67,7 @@ pub fn module_names() -> Vec<&'static str> {
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 19] = [
+const MODULES: [Module; 21] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -159,6 +159,12 @@ const MODULES: [Module; 19] = [
         extended_plugins: &[],
     },
     Module {
+        name: "reindex-management",
+        description: "Reindex management features and endpoints",
+        classname: "org.elasticsearch.reindex.management.ReindexManagementPlugin",
+        extended_plugins: &["reindex"],
+    },
+    Module {
         name: "rest-root",
         description: "Adds HEAD and GET / endpoint to Elasticsearch",
         classname: "org.elasticsearch.rest.root.MainRestPlugin",
@@ -174,6 +180,12 @@ const MODULES: [Module; 19] = [
         name: "streams",
         description: "The module adds support for the wired streams functionality including logs ingest",
         classname: "org.elasticsearch.rest.streams.StreamsPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "transport-netty4",
+        description: "Netty 4 based transport implementation",
+        classname: "org.elasticsearch.transport.netty4.Netty4Plugin",
         extended_plugins: &[],
     },
     Module {

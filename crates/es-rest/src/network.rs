@@ -17,6 +17,11 @@
 //   server/src/main/java/org/elasticsearch/transport/TcpTransport.java
 //     (bindServer, bindToPort, createBoundTransportAddress,
 //     resolvePublishPort, ProfileSettings)
+//   server/src/main/java/org/elasticsearch/common/network/NetworkModule.java
+//     (the type settings, getTransportSupplier, getHttpServerTransportSupplier)
+//   server/src/main/java/org/elasticsearch/node/Node.java (mergePluginSettings)
+//   modules/transport-netty4/src/main/java/org/elasticsearch/transport/netty4/Netty4Plugin.java
+//     (getSettings, additionalSettings, the netty4 type names)
 //
 // Where the transport layer listens follows the same rules with the
 // `transport.*` settings, its default port range 9300-9399.
@@ -144,6 +149,56 @@ impl HttpNetworkSettings {
 
 /// TransportSettings.PORT's default
 pub const DEFAULT_TRANSPORT_PORT: &str = "9300-9399";
+
+/// Netty4Plugin's transport and HTTP type (NETTY_TRANSPORT_NAME,
+/// NETTY_HTTP_TRANSPORT_NAME): the one each registry holds here
+pub const NETTY4: &str = "netty4";
+
+/// Netty4Plugin.additionalSettings: the default types, under the node's
+/// own settings (Node.mergePluginSettings: they override the plugins')
+pub const PLUGIN_ADDITIONAL_SETTINGS: [(&str, &str); 2] = [("http.type.default", NETTY4), ("transport.type.default", NETTY4)];
+
+/// NetworkModule's type settings and Netty4Plugin.getSettings: whether
+/// `key` is one of them, its value checked as Setting.get parses it. The
+/// netty settings tune Netty's event loops and buffers, which this node
+/// does not run: they are read and checked, and change nothing
+/// (DIVERGENCES D-0147).
+pub fn accept_netty_setting(key: &str, value: &str) -> Result<bool, String> {
+    let int = |min: i64| {
+        es_index::settings::parse_int_setting(value, min, i32::MAX as i64, key).map(|_| true).map_err(|e| e.reason)
+    };
+    match key {
+        // Setting.simpleString: any value (the types are checked once the
+        // settings are merged, check_network_types)
+        "transport.type" | "transport.type.default" | "http.type" | "http.type.default" => Ok(true),
+        // Setting.intSetting without a minimum
+        "http.netty.worker_count" => int(i32::MIN as i64),
+        "transport.netty.worker_count" | "transport.netty.boss_count" => int(1),
+        "http.netty.max_composite_buffer_components" => int(2),
+        "http.netty.tls_handshakes.max_in_progress" | "http.netty.tls_handshakes.max_delayed" => int(0),
+        // Setting.byteSizeSetting: ByteSizeValue.parseBytesSizeValue
+        "http.netty.receive_predictor_size"
+        | "transport.netty.receive_predictor_size"
+        | "transport.netty.receive_predictor_min"
+        | "transport.netty.receive_predictor_max" => {
+            es_index::byte_size::parse_bytes_size_value(value, key).map(|_| true).map_err(|e| e.reason)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// NetworkModule.getTransportSupplier, then
+/// getHttpServerTransportSupplier: the type setting when it exists, else
+/// its default, names a registered type.
+pub fn check_network_types(get: impl Fn(&str) -> Option<String>) -> Result<(), String> {
+    for (key, default_key) in [("transport.type", "transport.type.default"), ("http.type", "http.type.default")] {
+        let name = get(key).or_else(|| get(default_key)).unwrap_or_default();
+        if name != NETTY4 {
+            return Err(format!("Unsupported {key} [{name}]"));
+        }
+    }
+    Ok(())
+}
 
 /// The transport settings of the default profile (TransportSettings and
 /// TcpTransport.ProfileSettings): `transport.bind_host` and
