@@ -758,6 +758,7 @@ impl Target<'_> {
                     seq_no: false,
                     seq_no_disabled: false,
                     nested_paths: Vec::new(),
+                    subphase_source: false,
                 });
             }
         };
@@ -833,6 +834,7 @@ impl Target<'_> {
             seq_no: false,
             seq_no_disabled: mapping.seq_no_disabled,
             nested_paths: mapping.nested_paths(),
+            subphase_source: false,
         })
     }
 
@@ -901,7 +903,12 @@ impl Target<'_> {
             self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false, kinds, false)?;
         // FetchVersionPhase on the nested docs (their own _version doc
         // values); SeqNoPrimaryTermPhase on a join's documents
-        let fetch = FetchPlan { version: o.version, seq_no: o.seq_no_primary_term && def.join.is_some(), ..fetch };
+        let fetch = FetchPlan {
+            version: o.version,
+            seq_no: o.seq_no_primary_term && def.join.is_some(),
+            subphase_source: def_highlights(def),
+            ..fetch
+        };
         // HighlightBuilder.build over the index, highlighting with the
         // inner hits' query
         let highlight = match &o.highlight {
@@ -3981,7 +3988,8 @@ impl Node {
                     )
                     .map(|p| {
                         let script_fields = tr(t).script_fields.clone();
-                        &*v.insert(FetchPlan { version: tr(t).version, seq_no: tr(t).seq_no, script_fields, ..p })
+                        let subphase_source = tr(t).highlight.is_some() || inner_hits_highlight(&tr(t).inner_hits);
+                        &*v.insert(FetchPlan { version: tr(t).version, seq_no: tr(t).seq_no, script_fields, subphase_source, ..p })
                     })
                     .map_err(|e| shard_exception_of(e, &targets[t])),
             };
@@ -4906,6 +4914,10 @@ struct FetchPlan {
     /// the mapping's nested object paths (NestedDocuments: each one's
     /// _nested_path term filter scored on a leaf hits are fetched from)
     nested_paths: Vec<String>,
+    /// a highlighter reads the source, the hit's or one of its inner
+    /// hits' (a synthetic source is then loaded even when the hit renders
+    /// none; inner hits alone load none, their root source is then empty)
+    subphase_source: bool,
 }
 
 impl FetchPlan {
@@ -5272,7 +5284,8 @@ impl TopHitsShard<'_> {
             kinds,
             false,
         )?;
-        let fetch = FetchPlan { version: th.version, seq_no: th.seq_no_primary_term, script_fields, ..fetch };
+        let subphase_source = th.highlight.is_some();
+        let fetch = FetchPlan { version: th.version, seq_no: th.seq_no_primary_term, script_fields, subphase_source, ..fetch };
         // HighlightBuilder.build; the highlight query defaults to the
         // request's query
         let highlight = match &th.highlight {
@@ -5635,7 +5648,7 @@ fn load_leaf(
         None => Vec::new(),
     };
     let columns = match &plan.synthetic {
-        Some(synthetic) if plan.reads_source() => {
+        Some(synthetic) if plan.reads_source() || plan.subphase_source => {
             Some(SegmentColumns::load(synthetic, &mut reader.leaves[leaf_idx].seg).map_err(internal)?)
         }
         _ => None,
@@ -6328,6 +6341,11 @@ fn fetch_hit(
     if !inner.plans.is_empty() {
         let root = match &loaded {
             Some(l) => Some(from_node(&es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?, false)),
+            // a synthetic source no sub-phase asked for is not built: the
+            // nested hits extract from an empty one
+            None if plan.synthetic.is_some() && plan.source_enabled => {
+                Some(JavaValue::Map(JMap { entries: Vec::new(), hashed: false }))
+            }
             None => None,
         };
         let parent = NestedParent { leaf: leaf_idx, doc: local, level: None, id: &id, id_shown: !plan.no_metadata, root: root.as_ref() };
@@ -6335,6 +6353,16 @@ fn fetch_hit(
     }
     one.push('}');
     Ok(one)
+}
+
+/// An inner hits definition, or one of its children, highlights.
+fn def_highlights(def: &crate::inner_hits::InnerHitDef) -> bool {
+    def.options.highlight.is_some() || def.children.iter().any(def_highlights)
+}
+
+/// An inner hit, or one of its children, highlights.
+fn inner_hits_highlight(plans: &[InnerHitPlan]) -> bool {
+    plans.iter().any(|p| p.highlight.is_some() || inner_hits_highlight(&p.children))
 }
 
 /// What the inner hits of a search's hits read beside the hit: the

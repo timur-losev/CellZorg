@@ -5084,6 +5084,58 @@ mod tests {
     }
 
     #[test]
+    fn a_columnar_index_finds_documents_by_id_in_its_readers() {
+        let data = std::env::temp_dir().join(format!("cz-indices-col-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "c1".into(),
+            provided_name: None,
+            settings: BTreeMap::from([
+                ("refresh_interval".into(), SettingRaw::Str("-1".into())),
+                ("index.mode".into(), SettingRaw::Str("columnar".into())),
+            ]),
+            mapping: Some(serde_json::json!({"properties": {"k": {"type": "keyword"}}})),
+            aliases: Vec::new(),
+            wait_for_active_shards: None,
+            ack_timeout: None,
+            system: false,
+            data_stream: None,
+            data_stream_generation: None,
+            failure_index: false,
+            initialize_failure_store: false,
+            past_backing_index: false,
+        };
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
+        let op = |id: &'static str, source: &'static [u8]| {
+            WriteOp::Index(IndexOp {
+                id: Some(id),
+                source,
+                routing: None,
+                op_type: OpType::Index,
+                if_seq_no: None,
+                auto_generated_id_timestamp: UNSET_AUTO_GENERATED_TIMESTAMP,
+                templates: None,
+                version: crate::version_type::MATCH_ANY,
+                version_type: crate::version_type::VersionType::Internal,
+            })
+        };
+        svc.write(&idx, 0, &[op("a", br#"{"k":"x"}"#), op("b", br#"{"k":"y"}"#)]).unwrap();
+        idx.refresh().unwrap();
+        // _id lives in binary doc values only: the reader side get (and the
+        // term vectors' get) finds the document through them
+        let mut shard = idx.shard(0).unwrap();
+        let got = shard.engine.get_from_searcher("b").unwrap().unwrap();
+        assert_eq!((got.seq_no, got.source.as_slice()), (1, &br#"{"k":"y"}"#[..]));
+        assert!(shard.engine.get_for_term_vectors("a", false).unwrap().is_some());
+        assert!(shard.engine.get_from_searcher("z").unwrap().is_none());
+        drop(shard);
+        drop(idx);
+        drop(svc);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn indices_persist_and_reopen() {
         let data = std::env::temp_dir().join(format!("cz-indices-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);

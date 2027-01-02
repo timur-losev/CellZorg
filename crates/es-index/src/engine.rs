@@ -2380,6 +2380,15 @@ impl Engine {
                 }
             }
         }
+        // the columnar modes keep _id in binary doc values, not a stored
+        // field (ProvidedIdFieldMapper in Mode.COLUMNAR)
+        if let Some(by_doc) = columnar_ids(&handle).map_err(|e| format!("columnar _id of segment [{}]: {e}", r.name))? {
+            for (doc, id) in by_doc.into_iter().enumerate() {
+                if let (Some(id), true) = (id, docs.parent[doc]) {
+                    docs.ids.entry(id).or_default().push(doc as i32);
+                }
+            }
+        }
         // a _routing kept in sorted doc values (RoutingFieldMapper with
         // doc values) is not read here: ShardGetService visits stored
         // fields only, so a get shows no _routing for it
