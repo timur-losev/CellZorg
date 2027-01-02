@@ -129,25 +129,6 @@ pub(super) fn scored_kind(kind: &AggKind) -> bool {
     is_sampler(kind) || matches!(kind, AggKind::TopHits(_) | AggKind::ScriptedMetric(_))
 }
 
-/// A sampler below nested or reverse nested docs has no scores to rank
-/// by here. (A nested aggregation's docs take their parent's score:
-/// NestedAggregator's CachedScorable; a reverse nested one's their
-/// block's root document's: attach_scores.)
-pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<(), DslError> {
-    let below = ancestors.iter().any(|a| matches!(a, AggKind::ReverseNested(_) | AggKind::Nested(_)));
-    // a sampler without children fails at collection (check_children)
-    // before it ranks anything
-    let childless = spec.subs.is_empty();
-    if is_sampler(&spec.kind) && below && !childless {
-        return Err(super::unsupported(format!(
-            "a [{}] aggregation [{}] below a [nested] or [reverse_nested] aggregation is not supported yet",
-            spec.kind.name(),
-            spec.name
-        )));
-    }
-    Ok(())
-}
-
 /// Per leaf, each child doc with the score of its parent: the first
 /// parent-level doc after it, when that parent has a score
 fn child_scores(parents: &[Vec<i32>], children: &[Vec<i32>], scores: &[Vec<(i32, f32)>]) -> Vec<Vec<(i32, f32)>> {

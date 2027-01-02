@@ -1789,7 +1789,6 @@ fn resolve_all<'a>(
                 AggKind::RandomSampler(rs) if rs.probability < 1.0 => queries.main.clone().into_iter().collect(),
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
-            sampler::check_ancestors(spec, ancestors)?;
             if let AggKind::RandomSampler(rs) = &spec.kind {
                 random_sampler::check_build(spec, rs, ancestors)?;
             }
