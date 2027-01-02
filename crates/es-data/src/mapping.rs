@@ -2836,10 +2836,6 @@ impl Mapping {
                         }
                         if let Some(v) = present("passthrough") {
                             pp.passthrough = Some(parse_prefix_passthrough(prefix, v)?);
-                            // a columnar pass-through object is refused too
-                            pending.unsupported(format!(
-                                "[prefix_properties.{prefix}.passthrough] (a pass-through prefix) is not supported yet"
-                            ));
                         }
                         if let Some(v) = present("enabled") {
                             pp.enabled = Some(node_bool(v, &format!("prefix_properties.{prefix}.enabled"))?);
@@ -3593,7 +3589,49 @@ impl Mapping {
                 }
             }
         }
-        best.into_iter().filter(|(name, _)| self.lookup(name).is_none()).map(|(name, (_, f))| (name, f)).collect()
+        let mut out: BTreeMap<String, &FieldMapping> =
+            best.into_iter().filter(|(name, _)| self.lookup(name).is_none()).map(|(name, (_, f))| (name, f)).collect();
+        // then the prefix-based aliases of a strictly columnar index's
+        // flattened pass-through objects (FieldTypeLookup's ptAliasTypes):
+        // each field mapper (multi-fields included) below a prefix with a
+        // pass-through priority, any priority, by its path below it; the
+        // highest priority wins, a tie keeps the first met (Elasticsearch
+        // meets the field mappers in the order its immutable maps salt per
+        // JVM, here path order: D-0146); a name taken before wins
+        if self.prefix_properties.values().any(|pp| pp.passthrough.is_some()) {
+            let mut fields: Vec<&FieldMapping> = Vec::new();
+            fn collect<'m>(f: &'m FieldMapping, out: &mut Vec<&'m FieldMapping>) {
+                out.push(f);
+                for s in f.sub_fields() {
+                    collect(s, out);
+                }
+            }
+            for m in self.root.properties.values() {
+                if let Mapper::Leaf(f) = m {
+                    collect(f, &mut fields);
+                }
+            }
+            fields.sort_by(|a, b| a.full_path.cmp(&b.full_path));
+            let mut prefixed: BTreeMap<String, (i32, &FieldMapping)> = BTreeMap::new();
+            for f in fields {
+                for (prefix, pp) in &self.prefix_properties {
+                    let Some(priority) = pp.passthrough else { continue };
+                    let Some(alias) = f.full_path.strip_prefix(prefix.as_str()).and_then(|r| r.strip_prefix('.')) else { continue };
+                    match prefixed.get(alias) {
+                        Some((p, _)) if *p >= priority => {}
+                        _ => {
+                            prefixed.insert(alias.to_string(), (priority, f));
+                        }
+                    }
+                }
+            }
+            for (name, (_, f)) in prefixed {
+                if self.lookup(&name).is_none() && self.field_alias(&name).is_none() && !self.is_metadata_mapper(&name) {
+                    out.entry(name).or_insert(f);
+                }
+            }
+        }
+        out
     }
 
     /// The field aliases (FieldAliasMapper), walked depth first in name
@@ -4037,7 +4075,7 @@ fn mapper_seq(m: &Mapper) -> u32 {
 /// its full path, and a disabled object's fields are dropped.
 fn flatten_object_into(
     parent: &str,
-    c: ObjectMapping,
+    mut c: ObjectMapping,
     dynamic: Dynamic,
     out: &mut BTreeMap<String, Mapper>,
     prefixes: &mut PrefixMap,
@@ -4046,6 +4084,15 @@ fn flatten_object_into(
     if c.columnar {
         if c.dynamic.is_some() {
             merge_prefix(prefixes, &c.full_path, PrefixProperties { dynamic: c.dynamic, ..Default::default() });
+        }
+        // a pass-through object's priority (ObjectMapper.Builder's
+        // prefix capture); the fields of one that contains dimensions are
+        // dimensions, as its builder context makes them
+        if let Some(pt) = &c.passthrough {
+            merge_prefix(prefixes, &c.full_path, PrefixProperties { passthrough: Some(pt.priority), ..Default::default() });
+            if pt.dimensions == Some(true) {
+                inherit_passthrough_dimensions(&mut c, false);
+            }
         }
         if !c.enabled {
             merge_prefix(prefixes, &c.full_path, PrefixProperties { enabled: Some(false), ..Default::default() });
@@ -4467,12 +4514,8 @@ fn parse_passthrough(
         .filter(|(k, v)| !(matches!(k.as_str(), "time_series_dimension" | "priority") && !v.is_null()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    if let Some(c) = pending.columnar {
-        // a pass-through object of a columnar index keeps its priority in
-        // the root's prefix_properties, which are not written here yet
-        pending.unsupported(format!("pass-through object [{full}] in a [{}] index is not supported yet", c.mode_name));
-    }
-    let mut o = ObjectMapping { seq: pending.next_seq(), passthrough: Some(pt), ..ObjectMapping::new(full) };
+    let mut o =
+        ObjectMapping { seq: pending.next_seq(), passthrough: Some(pt), columnar: pending.columnar.is_some(), ..ObjectMapping::new(full) };
     let mut remaining: Vec<(&String, &Value)> = Vec::new();
     for (k, v) in &rest {
         match k.as_str() {
@@ -4498,8 +4541,10 @@ fn parse_passthrough(
     if !remaining.is_empty() {
         return Err(mpe(format!("Mapping definition for [{key}] has unsupported parameters: {}", remaining_fields(&remaining))));
     }
-    // the PassThroughObjectMapper constructor
-    if pt.priority < 0 {
+    // the PassThroughObjectMapper constructor (a strictly columnar index
+    // flattens the object away unbuilt: its priority, -1 when not given,
+    // goes to the root's prefix_properties)
+    if pt.priority < 0 && pending.columnar.is_none() {
         pending.build(failed(
             "mapper_exception",
             format!("Pass-through object [{full}] is missing a non-negative value for parameter [priority]"),
@@ -6571,12 +6616,26 @@ mod tests {
         assert_eq!(e.reason, ROOT_DISABLED_IN_COLUMNAR);
         let e = fails(json!({"runtime": {"r": {"type": "keyword"}}}));
         assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
-        // the field types and features not written here yet
-        for v in [
-            json!({"prefix_properties": {"o": {"passthrough": 1}}}),
-        ] {
-            assert_eq!(fails(v).error_type, "feature_not_supported");
-        }
+        // pass-through objects flatten into prefix_properties (no priority:
+        // -1, duplicates allowed); each field below a pass-through prefix
+        // answers to its path below it, the highest priority winning, a
+        // concrete field of that name over them all
+        let m = columnar(json!({"prefix_properties": {"q": {"passthrough": 3}}, "properties": {
+            "z": {"type": "keyword"}, "q.k": {"type": "long"},
+            "o": {"type": "passthrough", "priority": 10, "properties": {"k": {"type": "keyword", "fields": {"r": {"type": "keyword"}}}, "z": {"type": "long"}, "s": {"properties": {"x": {"type": "long"}}}}},
+            "p": {"type": "passthrough", "priority": 5, "properties": {"k": {"type": "long"}, "only": {"type": "keyword"}}},
+            "n": {"type": "passthrough", "properties": {"w": {"type": "keyword"}}}
+        }}))
+        .unwrap();
+        assert_eq!(
+            src(&m),
+            r#"{"_doc":{"prefix_properties":{"n":{"passthrough":-1},"o":{"passthrough":10},"p":{"passthrough":5},"q":{"passthrough":3}},"properties":{"n.w":{"type":"keyword"},"o.k":{"type":"keyword","fields":{"r":{"type":"keyword"}}},"o.s.x":{"type":"long"},"o.z":{"type":"long"},"p.k":{"type":"long"},"p.only":{"type":"keyword"},"q.k":{"type":"long"},"z":{"type":"keyword"}}}}"#
+        );
+        let aliases: Vec<(String, String)> = m.passthrough_aliases().into_iter().map(|(a, f)| (a, f.full_path.clone())).collect();
+        let expected: Vec<(String, String)> =
+            [("k", "o.k"), ("k.r", "o.k.r"), ("only", "p.only"), ("s.x", "o.s.x"), ("w", "n.w")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        assert_eq!(aliases, expected);
+        assert!(columnar(json!({"properties": {"o": {"type": "passthrough", "priority": 1}, "p": {"type": "passthrough", "priority": 1}}})).is_ok());
         // a single level of nesting (a mapping update's merge lets a
         // deeper one through)
         assert!(columnar(json!({"properties": {"n": {"type": "nested", "properties": {"s": {"type": "sparse_vector"}}}}})).is_ok());

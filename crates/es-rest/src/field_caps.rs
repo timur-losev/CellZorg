@@ -255,6 +255,8 @@ const METADATA: &[(&str, &str, bool, bool)] = &[
     ("_doc_count", "integer", false, false),
     ("_data_stream_timestamp", "_data_stream_timestamp", false, false),
     ("_field_names", "_field_names", true, false),
+    // mapper-extras' RankFeatureMetaFieldMapper (a module: always there)
+    ("_feature", "_feature", false, false),
 ];
 const TIME_SERIES_METADATA: &[(&str, &str, bool, bool)] =
     &[("_tsid", "_tsid", false, true), ("_ts_routing_hash", "_ts_routing_hash", true, true)];
@@ -391,7 +393,10 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
     for &(name, ty, searchable, aggregatable) in metadata {
         // RoutingFieldType with doc values builds field data
         // (isAggregatable)
-        let aggregatable = aggregatable || (name == "_routing" && mapping.routing_doc_values());
+        let aggregatable = aggregatable || (name == "_routing" && mapping.routing_doc_values())
+            // ProvidedIdFieldMapper.ColumnarIdFieldType: its binary doc
+            // values build field data (the default isAggregatable)
+            || (name == "_id" && mapping.columnar_id());
         out.push(FieldType {
             name: name.to_string(),
             cap: FieldCap {
@@ -590,12 +595,17 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
                         dimension: false,
                         metric: None,
                         // MappingLookup.isPassthrough: a pass-through
-                        // object's, false for any other object (mapped or
-                        // not), not applicable to a nested one
+                        // object's (in a strictly columnar index, a prefix
+                        // with a pass-through priority), false for any
+                        // other object (mapped or not), not applicable to a
+                        // nested one
                         passthrough: if nested {
                             None
                         } else {
-                            Some(mapping.object(parent).is_some_and(|p| p.passthrough.is_some()))
+                            Some(
+                                mapping.object(parent).is_some_and(|p| p.passthrough.is_some())
+                                    || mapping.prefix_properties.get(parent).is_some_and(|pp| pp.passthrough.is_some()),
+                            )
                         },
                         meta: Vec::new(),
                     },
