@@ -855,10 +855,26 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
             prefix(f, field),
             std::sync::Arc::as_ptr(automaton) as usize as u32
         ),
-        // SortedSetDocValuesRangeQuery.toString: both bounds inclusive
-        Query::DocValues { field: f, matcher: crate::search::DvMatcher::Range { lower, upper } } => {
-            format!("{}[{} TO {}]", prefix(f, field), bytes_ref_string(lower), bytes_ref_string(upper))
+        // SortedSetDocValuesRangeQuery.toString: brackets by inclusion, `*`
+        // for an open end
+        Query::DocValues { field: f, matcher: crate::search::DvMatcher::Range { lower, upper, include_lower, include_upper } } => {
+            let bound = |b: &Option<Vec<u8>>| b.as_deref().map_or_else(|| "*".to_string(), bytes_ref_string);
+            format!(
+                "{}{}{} TO {}{}",
+                prefix(f, field),
+                if *include_lower { "[" } else { "{" },
+                bound(lower),
+                bound(upper),
+                if *include_upper { "]" } else { "}" }
+            )
         }
+        // MultiTermQueryDocValuesWrapper.toString: its query's;
+        // TermInSetQuery.toString names the field whatever the default
+        Query::DocValues { field: f, matcher: crate::search::DvMatcher::TermSet(terms) } => {
+            let terms: Vec<String> = terms.iter().map(|t| term_text(t)).collect();
+            format!("{f}:({})", terms.join(" "))
+        }
+        Query::DocValues { field: f, matcher: crate::search::DvMatcher::Automaton { text: Some(t), .. } } => t.render(f, field),
         Query::DocValues { field: f, .. } | Query::BinaryDocValues { field: f, .. } => {
             format!("{}DocValuesQuery", prefix(f, field))
         }

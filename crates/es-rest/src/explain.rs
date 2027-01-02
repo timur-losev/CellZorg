@@ -20,6 +20,8 @@
 //   index/mapper/{NumberFieldMapper,DateFieldMapper}.java (rangeQuery: an
 //     IndexOrDocValuesQuery over points and doc values)
 //   lucene/queries/BinaryDocValuesRangeQuery.java (toString)
+//   lucene/queries/XSortedSetDocValuesRangeQuery.java (the slow sorted set
+//     range and exact queries every mapper builds in place of Lucene's)
 //
 // Why a hit scored what it did. Lucene's Weight.explain builds the tree
 // (core-codec-lucene weight_explain.rs); here the searcher is set up as
@@ -29,7 +31,7 @@
 
 use core_codec_lucene::explain::{register_java_numbers, ExplValue, Explanation, JavaNumbers};
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::Query;
+use core_codec_lucene::search::{DvMatcher, Query};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use es_data::range::{Bound, RangeType};
 use core_codec_lucene::weight_explain::{explain_docs, ExplainContext, QueryText};
@@ -179,6 +181,9 @@ impl QueryText for EsQueryText<'_> {
     fn class_name(&self, q: &Query) -> Option<&'static str> {
         match q {
             Query::ToParentBlockJoin { .. } => Some("ESToParentBlockJoinQuery"),
+            // the keyword, ip, flattened, _routing and text fields' slow
+            // range and exact queries over sorted set doc values
+            Query::DocValues { matcher: DvMatcher::Range { .. }, .. } => Some("XSortedSetDocValuesRangeQuery"),
             Query::FunctionScore { function, .. } => {
                 Some(if let Some(d) = function.0.as_any().downcast_ref::<crate::distance_feature::ScriptFieldDistance>() {
                     d.class_name()

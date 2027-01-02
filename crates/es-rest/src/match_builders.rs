@@ -860,14 +860,16 @@ fn field_fuzzy_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
         // itself alone (its first bottomChanged takes the edits to 0)
         Lookup::DocValues(split) => {
             let edits = if term.is_empty() { 0 } else { max_edits };
-            crate::multi_term::doc_values_query(
-                field,
-                DvMatcher::Automaton {
-                    automaton: std::sync::Arc::new(levenshtein::fuzzy_automaton(&term, edits, f.prefix_length, f.transpositions)),
-                    binary: false,
-                },
-                split,
-            )
+            let automaton = std::sync::Arc::new(levenshtein::fuzzy_automaton(&term, edits, f.prefix_length, f.transpositions));
+            match split {
+                // the FuzzyQuery's text (FuzzyQuery.toString: the term, `~`
+                // and its max edits) in the wrapper of its rewrite
+                None => {
+                    let text = crate::multi_term::plain_text(format!("{term}~{max_edits}"));
+                    crate::multi_term::doc_values_rewrite(field, DvMatcher::Automaton { automaton, binary: false, text })
+                }
+                Some(_) => crate::multi_term::doc_values_query(field, DvMatcher::Automaton { automaton, binary: false, text: None }, split),
+            }
         }
     })
 }

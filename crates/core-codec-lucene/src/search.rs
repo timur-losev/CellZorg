@@ -1086,30 +1086,71 @@ impl std::fmt::Debug for BinarySplit {
 pub enum DvMatcher {
     /// SortedSetDocValuesField.newSlowSetQuery (newSlowExactQuery for one)
     Terms(Vec<Vec<u8>>),
-    /// an AutomatonQuery under MultiTermQuery.DOC_VALUES_REWRITE
-    Automaton { automaton: Arc<Automaton>, binary: bool },
+    /// a TermInSetQuery under MultiTermQuery.DOC_VALUES_REWRITE, the
+    /// MultiTermQueryDocValuesWrapper its rewrite wraps in a constant
+    /// score query: its terms sorted and deduplicated (`DvMatcher::term_set`)
+    TermSet(Vec<Vec<u8>>),
+    /// an AutomatonQuery under MultiTermQuery.DOC_VALUES_REWRITE (with the
+    /// text of the query it is, when known: the
+    /// MultiTermQueryDocValuesWrapper its rewrite wraps in a constant
+    /// score query prints it)
+    Automaton { automaton: Arc<Automaton>, binary: bool, text: Option<AutomatonText> },
     /// a value String.equalsIgnoreCase to the text (read as a String: its
     /// UTF-8 decoded, malformed bytes replaced)
     EqualsIgnoreCase(String),
     /// a value starting with the text, ignoring case (regionMatches)
     StartsWithIgnoreCase(String),
-    /// SortedSetDocValuesField.newSlowRangeQuery with both bounds
-    /// inclusive: a value within [lower, upper] in unsigned byte order
-    Range { lower: Vec<u8>, upper: Vec<u8> },
+    /// SortedSetDocValuesField.newSlowRangeQuery (newSlowExactQuery: both
+    /// bounds the value): a value within the bounds in unsigned byte
+    /// order, an open end unbounded (`DvMatcher::range` keeps a bound
+    /// inclusive only when it has a value)
+    Range { lower: Option<Vec<u8>>, upper: Option<Vec<u8>>, include_lower: bool, include_upper: bool },
 }
 
 impl DvMatcher {
+    /// SortedSetDocValuesRangeQuery's constructor: a bound without a value
+    /// is not inclusive
+    pub fn range(lower: Option<Vec<u8>>, upper: Option<Vec<u8>>, include_lower: bool, include_upper: bool) -> Self {
+        let include_lower = include_lower && lower.is_some();
+        let include_upper = include_upper && upper.is_some();
+        DvMatcher::Range { lower, upper, include_lower, include_upper }
+    }
+
+    /// SortedSetDocValuesField.newSlowExactQuery: the range of one value
+    pub fn exact(value: Vec<u8>) -> Self {
+        DvMatcher::range(Some(value.clone()), Some(value), true, true)
+    }
+
+    /// TermInSetQuery's terms: sorted (PrefixCodedTerms), each once
+    pub fn term_set(mut terms: Vec<Vec<u8>>) -> Self {
+        terms.sort();
+        terms.dedup();
+        DvMatcher::TermSet(terms)
+    }
+
     pub fn accepts(&self, value: &[u8]) -> bool {
         match self {
-            DvMatcher::Terms(terms) => terms.iter().any(|t| t == value),
-            DvMatcher::Automaton { automaton, binary } => automaton.accepts_term(value, *binary),
+            DvMatcher::Terms(terms) | DvMatcher::TermSet(terms) => terms.iter().any(|t| t == value),
+            DvMatcher::Automaton { automaton, binary, .. } => automaton.accepts_term(value, *binary),
             DvMatcher::EqualsIgnoreCase(text) => {
                 crate::java_char::equals_ignore_case(text, &String::from_utf8_lossy(value))
             }
             DvMatcher::StartsWithIgnoreCase(prefix) => {
                 crate::java_char::starts_with(&String::from_utf8_lossy(value), prefix, true)
             }
-            DvMatcher::Range { lower, upper } => lower.as_slice() <= value && value <= upper.as_slice(),
+            DvMatcher::Range { lower, upper, include_lower, include_upper } => {
+                let above = match lower {
+                    None => true,
+                    Some(l) if *include_lower => l.as_slice() <= value,
+                    Some(l) => l.as_slice() < value,
+                };
+                let below = match upper {
+                    None => true,
+                    Some(u) if *include_upper => value <= u.as_slice(),
+                    Some(u) => value < u.as_slice(),
+                };
+                above && below
+            }
         }
     }
 }
@@ -2729,6 +2770,33 @@ mod tests {
         assert!(!bool_of(vec![], vec![], vec![Query::MatchAll]).rewrites_to_match_all());
         assert!(!bool_of(vec![Query::MatchAll], vec![Query::MatchAll], vec![]).rewrites_to_match_all());
         assert!(!Query::MatchNone.rewrites_to_match_all());
+    }
+
+    #[test]
+    fn sorted_set_doc_values_matchers() {
+        use super::{AutomatonText, DvMatcher};
+        use crate::weight_explain::{query_string, PlainText};
+        let dv = |matcher| Query::DocValues { field: "kd".into(), matcher };
+        // an open end is never inclusive (SortedSetDocValuesRangeQuery)
+        let gt = DvMatcher::range(Some(b"a".to_vec()), None, false, true);
+        assert!(!gt.accepts(b"a") && gt.accepts(b"b"));
+        assert_eq!(query_string(&dv(gt), "", &PlainText), "kd:{[61] TO *}");
+        let lte = DvMatcher::range(None, Some(b"b".to_vec()), true, true);
+        assert!(lte.accepts(b"") && lte.accepts(b"b") && !lte.accepts(b"ba"));
+        assert_eq!(query_string(&dv(lte), "", &PlainText), "kd:{* TO [62]]");
+        assert_eq!(query_string(&dv(DvMatcher::exact(b"a".to_vec())), "kd", &PlainText), "[[61] TO [61]]");
+        // TermInSetQuery: sorted, each once, the field named whatever the
+        // default
+        let set = DvMatcher::term_set(vec![b"b".to_vec(), b"a".to_vec(), b"b".to_vec()]);
+        assert_eq!(set, DvMatcher::TermSet(vec![b"a".to_vec(), b"b".to_vec()]));
+        assert_eq!(query_string(&dv(set), "kd", &PlainText), "kd:(a b)");
+        let auto = DvMatcher::Automaton {
+            automaton: std::sync::Arc::new(crate::automaton::prefix_automaton(b"a")),
+            binary: true,
+            text: Some(AutomatonText::Plain("a*".into())),
+        };
+        assert_eq!(query_string(&Query::ConstantScore(Box::new(dv(auto))), "", &PlainText), "ConstantScore(kd:a*)");
+        assert_eq!(crate::weight_tree::class_name(&dv(DvMatcher::term_set(vec![]))), Some("MultiTermQueryDocValuesWrapper"));
     }
 }
 

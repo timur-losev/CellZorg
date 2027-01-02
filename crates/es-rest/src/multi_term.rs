@@ -345,9 +345,24 @@ pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: b
         }
         Lookup::Terms if single => Query::Term { field: field.into(), term: terms.pop().expect("one term") },
         Lookup::Terms => Query::TermSet { field: field.into(), terms },
+        // XSortedSetDocValuesRangeQuery.newSlowExactQuery for one value;
+        // SortedSetDocValuesField.newSlowSetQuery, a TermInSetQuery under
+        // DOC_VALUES_REWRITE, for more
+        Lookup::DocValues(None) if single => Query::DocValues {
+            field: field.into(),
+            matcher: DvMatcher::exact(terms.pop().expect("one term")),
+        },
+        Lookup::DocValues(None) => doc_values_rewrite(field, DvMatcher::term_set(terms)),
         Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Terms(terms), split),
     };
     from_values(field, types, q)
+}
+
+/// MultiTermQuery.DOC_VALUES_REWRITE: a constant score query around the
+/// MultiTermQueryDocValuesWrapper of the query over the field's sorted
+/// set doc values.
+pub(crate) fn doc_values_rewrite(field: &str, matcher: DvMatcher) -> Query {
+    Query::ConstantScore(Box::new(Query::DocValues { field: field.into(), matcher }))
 }
 
 /// TextFamilyFieldType.toReanalyzingQuery for a text field that indexes no
@@ -649,6 +664,12 @@ pub(crate) fn term_range_query(
     include_lower: bool,
     include_upper: bool,
 ) -> Query {
+    // XSortedSetDocValuesRangeQuery.newSlowRangeQuery over the sorted set
+    // doc values
+    if let Lookup::DocValues(None) = lookup {
+        let matcher = DvMatcher::range(lower.map(<[u8]>::to_vec), upper.map(<[u8]>::to_vec), include_lower, include_upper);
+        return Query::DocValues { field: field.into(), matcher };
+    }
     let automaton = ops::term_range_automaton(lower, upper, include_lower, include_upper);
     let text = term_range_text(lower, upper, include_lower, include_upper);
     automaton_query(field, lookup, automaton, true, RewriteMethod::ConstantScoreBlended, text)
@@ -668,7 +689,8 @@ pub(crate) fn automaton_query(
     match lookup {
         Lookup::Terms if is_constant_score(method) => Query::Automaton { field: field.into(), automaton, binary, text },
         Lookup::Terms => Query::MultiTerm { field: field.into(), terms: TermSelector::Automaton { automaton, binary }, method },
-        Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Automaton { automaton, binary }, split),
+        Lookup::DocValues(None) => doc_values_rewrite(field, DvMatcher::Automaton { automaton, binary, text }),
+        Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Automaton { automaton, binary, text: None }, split),
     }
 }
 

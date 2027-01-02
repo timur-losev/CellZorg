@@ -70,6 +70,11 @@ pub fn class_name(q: &Query) -> Option<&'static str> {
         Query::LatLon(l) => l.class_name(),
         Query::Intervals { .. } => "IntervalQuery",
         Query::DocValues { matcher: crate::search::DvMatcher::Range { .. }, .. } => "SortedSetDocValuesRangeQuery",
+        // DocValuesRewriteMethod.rewrite's wrapper around the query
+        Query::DocValues {
+            matcher: crate::search::DvMatcher::TermSet(_) | crate::search::DvMatcher::Automaton { text: Some(_), .. },
+            ..
+        } => "MultiTermQueryDocValuesWrapper",
         Query::Span { query } => return span_class_name(query),
         Query::DocValues { .. }
         | Query::BinaryDocValues { .. }

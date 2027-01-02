@@ -155,7 +155,7 @@ fn keyed_value(key: &str, value: &str) -> String {
 fn automaton_query(field: String, automaton: Automaton, doc_values: bool, binary: bool, text: Option<AutomatonText>) -> Query {
     let automaton = Arc::new(automaton);
     if doc_values {
-        Query::DocValues { field, matcher: DvMatcher::Automaton { automaton, binary } }
+        Query::DocValues { field, matcher: DvMatcher::Automaton { automaton, binary, text: None } }
     } else {
         Query::Automaton { field, automaton, binary, text }
     }
@@ -224,7 +224,7 @@ impl KeyedField<'_> {
         let prefix = ops::prefix_automaton(keyed_value(self.key, "").as_bytes());
         // a doc values range over [key\0, key\1) holds the same values
         if self.only_doc_values() {
-            return self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(prefix), binary: true });
+            return self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(prefix), binary: true, text: None });
         }
         // PrefixQuery of `key\0`
         automaton_query(self.name(), prefix, false, true, crate::multi_term::plain_text(format!("{}*", keyed_value(self.key, ""))))
@@ -311,7 +311,7 @@ impl KeyedField<'_> {
         let keyed = ops::concatenate(&[&ops::make_string(&key), &value]).map_err(automaton_failure)?;
         let automaton = ops::determinize(keyed, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_failure)?;
         if self.only_doc_values() {
-            return Ok(self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(automaton), binary: false }));
+            return Ok(self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(automaton), binary: false, text: None }));
         }
         Ok(automaton_query(self.name(), automaton, false, false, None))
     }
@@ -350,7 +350,7 @@ mod tests {
     fn accepts(q: &Query, term: &str) -> bool {
         match q {
             Query::Automaton { automaton, binary, .. } => automaton.accepts_term(term.as_bytes(), *binary),
-            Query::DocValues { matcher: DvMatcher::Automaton { automaton, binary }, .. } => {
+            Query::DocValues { matcher: DvMatcher::Automaton { automaton, binary, .. }, .. } => {
                 automaton.accepts_term(term.as_bytes(), *binary)
             }
             other => panic!("not an automaton: {other:?}"),

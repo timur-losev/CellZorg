@@ -3625,8 +3625,7 @@ pub(crate) fn routing_terms_query(values: Vec<String>, single: bool, types: &Fie
         // XSortedSetDocValuesRangeQuery.newSlowExactQuery: the range of the
         // one encoded key
         let key = |v: &str| {
-            let k = es_data::slice::encode_slice_key(v);
-            DvMatcher::Range { lower: k.clone(), upper: k }
+            DvMatcher::exact(es_data::slice::encode_slice_key(v))
         };
         let exact = |v: &str| Query::DocValues { field: es_data::slice::SLICE_KEY_FIELD_NAME.into(), matcher: key(v) };
         if single || distinct.len() == 1 {

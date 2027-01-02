@@ -53,7 +53,7 @@ fn range(field: &str, lower: [u8; 16], upper: [u8; 16], lookup: Lookup) -> Query
     match lookup {
         Lookup::Terms => Query::PointRange { field: field.into(), lower, upper },
         // binary doc values: the scanning queries of BinaryDocValuesQueries
-        Lookup::DocValues(split) => crate::multi_term::doc_values_query(field, DvMatcher::Range { lower, upper }, split),
+        Lookup::DocValues(split) => crate::multi_term::doc_values_query(field, DvMatcher::range(Some(lower), Some(upper), true, true), split),
     }
 }
 
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(term_query("ip", &json!("10.1.2.3/16"), Lookup::Terms).unwrap(), point(v4([10, 1, 0, 0]), v4([10, 1, 255, 255])));
         assert_eq!(
             term_query("ip", &json!("::ffff:10.1.2.3"), Lookup::DocValues(None)).unwrap(),
-            Query::DocValues { field: "ip".into(), matcher: DvMatcher::Range { lower: one.clone(), upper: one } }
+            Query::DocValues { field: "ip".into(), matcher: DvMatcher::exact(one) }
         );
         let e = term_query("ip", &json!(5), Lookup::Terms).unwrap_err();
         assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", "'5' is not an IP string literal."));
