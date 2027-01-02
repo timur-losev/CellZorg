@@ -260,6 +260,10 @@ fn compile(pattern: &str, on_syntax: impl Fn(String) -> EsException) -> Result<P
         Err(CompileError::Unsupported(what)) => {
             Err(EsException::not_supported(format!("the regular expression [{pattern}] uses {what}, which is not supported yet")))
         }
+        // compiled without flags, so never CANON_EQ
+        Err(CompileError::TooComplex) => {
+            Err(EsException::not_supported(format!("the regular expression [{pattern}] uses the CANON_EQ flag, which is not supported yet")))
+        }
     }
 }
 

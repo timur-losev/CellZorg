@@ -316,6 +316,52 @@ pub(crate) fn category(cp: u32) -> u8 {
     }
 }
 
+/// The number of combining marks from which CANON_EQ refuses a pattern
+/// (errors.md §2.8): 13! orderings no longer fit in an `int`.
+const CANON_EQ_MAX_MARKS: usize = 12;
+
+/// Whether CANON_EQ refuses the pattern as too complex (errors.md §2.8):
+/// in its canonical decomposition, a run of more than twelve code points of
+/// category Mn after a character (a run that starts the pattern gives its
+/// first mark that role).
+pub(crate) fn canon_eq_too_complex(pattern: &str) -> bool {
+    // the length of the current Mn run, and whether anything precedes it
+    let mut run = 0usize;
+    let mut started = false;
+    let mut step = |mark: bool| -> bool {
+        if mark {
+            if started {
+                run += 1;
+            } else {
+                started = true;
+            }
+        } else {
+            run = 0;
+            started = true;
+        }
+        run > CANON_EQ_MAX_MARKS
+    };
+    for c in pattern.chars() {
+        let cp = c as u32;
+        match tables::NFD_MARKS.binary_search_by_key(&cp, |&(from, _, _)| from) {
+            Ok(i) => {
+                let (_, len, mask) = tables::NFD_MARKS[i];
+                for k in 0..len {
+                    if step(mask & (1 << k) != 0) {
+                        return true;
+                    }
+                }
+            }
+            Err(_) => {
+                if step(category(cp) == gc::MN) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn mapped(table: &[(u32, u32)], cp: u32) -> u32 {
     match table.binary_search_by_key(&cp, |&(from, _)| from) {
         Ok(i) => table[i].1,

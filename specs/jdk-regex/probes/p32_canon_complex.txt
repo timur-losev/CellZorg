@@ -1,0 +1,32 @@
+# CANON_EQ complexity check, probed 2027-01-02 on the reference node (ES 9.6.0,
+# JDK 27.0.1.1, heap 2 GB) through POST /_analyze with an inline
+# pattern_replace char filter (tokenizer keyword, text "a", replacement "X").
+# ES compiles the pattern with java.util.regex and turns the JDK's
+# OutOfMemoryError "Pattern too complex" into an IllegalArgumentException
+# "Too complex regex pattern" (analysis only; see errors.md §2.8).
+# M = U+036D (Mn, combining class 230).  Flags CANON_EQ unless noted.
+
+pattern                                  result
+a + 1..11 x M                            200 ["a"]
+a + 12 x M                               (node died: java.lang.OutOfMemoryError: Java heap space)
+a + 13 x M                               400 illegal_argument_exception "Too complex regex pattern", caused_by out_of_memory_error "Pattern too complex"
+a + 14 x M                               400 same
+a + 15 x M                               400 same
+a + 13 x U+0903 (Mc, class 0)            200 ["a"]
+a + 13 x U+20DD (Me, class 0)            200 ["a"]
+13 x M, nothing before                   (node died: java.lang.OutOfMemoryError: Java heap space)
+a + 13 x U+0941 (Mn, class 0)            400 "Too complex regex pattern"
+a + 13 x U+1D165 (Mc, class 216)         200 ["a"]
+U+01D6 + 11 x M                          400 "Too complex regex pattern"
+  (U+01D6 decomposes to U+0075 U+0308 U+0304: 13 marks after NFD)
+the 50_char_filters.yml pattern
+  "(\\d+)-(?=\\d\n" + 15 x M, flags
+  CASE_INSENSITIVE|MULTILINE|DOTALL|
+  UNICODE_CASE|CANON_EQ                  400 "Too complex regex pattern" (the unclosed group is not reported)
+
+The same 400 body came from PUT /<index> with the char filter, with a pattern
+tokenizer (flags CANON_EQ), and with a pattern_replace token filter.  The
+pattern_capture token filter takes no flags: 13 marks compile there.
+
+Full body:
+{"error":{"root_cause":[{"type":"illegal_argument_exception","reason":"Too complex regex pattern"}],"type":"illegal_argument_exception","reason":"Too complex regex pattern","caused_by":{"type":"out_of_memory_error","reason":"Pattern too complex"}},"status":400}

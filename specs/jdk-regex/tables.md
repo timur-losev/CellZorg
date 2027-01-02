@@ -591,6 +591,17 @@ Ranges:
   `p31_case_rule.txt` §4b.
 - Canonical equivalence (`c`/CANON_EQ) together with `iu` was not probed.
 
+## 9a. Canonical decompositions (`nfd.tsv`, p32)
+
+`probes/tools/p32_nfd.py` measured `Normalizer.normalize(s, Form.NFD)` for
+every code point `s` that `Normalizer.isNormalized(s, Form.NFD)` rejects:
+2,081 code points, one row each (`cp<TAB>decomposition`). The 11,172 Hangul
+syllables AC00..D7A3 also decompose; they are left out of the table, and the
+driver checked that none of their jamo is of category Mn. Only the
+CANON_EQ complexity check (errors.md §2.8) reads the table; the generator
+keeps the category Mn pattern of each decomposition where it differs from the
+code point's own category.
+
 ## 10. Not measured, and limits
 
 - `Character.toUpperCase(int)` and `toLowerCase(int)` cannot be called from

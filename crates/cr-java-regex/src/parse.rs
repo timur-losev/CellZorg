@@ -31,6 +31,9 @@ pub(crate) fn parse(pattern: &str, flags: u32) -> Result<Parsed, CompileError> {
         flags |= UNICODE_CASE;
     }
     if flags & CANON_EQ != 0 {
+        if crate::unicode::canon_eq_too_complex(pattern) {
+            return Err(CompileError::TooComplex);
+        }
         return Err(CompileError::Unsupported("the CANON_EQ flag".into()));
     }
     if flags & LITERAL != 0 {

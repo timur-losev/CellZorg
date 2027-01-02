@@ -16,7 +16,13 @@
 # and that range lists are sorted and disjoint; derives the case
 # equivalence classes (code points with the same lowercase of their
 # uppercase) from the two simple case mappings.
+#
+# Canonical decompositions (nfd.tsv): only what the CANON_EQ complexity
+# check reads, which of the decomposed code points are of category Mn, as a
+# bit mask, for the code points where that differs from the code point's own
+# category (a run of code points that are not Mn counts as one).
 
+import bisect
 import sys
 from pathlib import Path
 
@@ -150,6 +156,27 @@ def main():
     for key in sorted(classes):
         members = ', '.join(f'0x{c:X}' for c in classes[key])
         w(f'    (0x{key:X}, &[{members}]),')
+    w('];')
+    def is_mn(cp):
+        i = bisect.bisect_right(cat_starts, cp) - 1
+        return i >= 0 and cats[i][1] >= cp and cats[i][2] == TYPES['Mn']
+    cat_starts = [c[0] for c in cats]
+    nfd = []
+    for r in rows('nfd.tsv'):
+        cp, parts = int(r[0], 16), [int(x, 16) for x in r[1].split()]
+        assert 1 <= len(parts) <= 8, r
+        marks = [is_mn(x) for x in parts]
+        collapsed = [m for i, m in enumerate(marks) if m or i == 0 or marks[i - 1]]
+        if collapsed != [is_mn(cp)]:
+            nfd.append((cp, len(parts), sum(1 << i for i, m in enumerate(marks) if m)))
+    assert all(a[0] < b[0] for a, b in zip(nfd, nfd[1:]))
+    w('')
+    w('/// Canonical decompositions (Normalizer Form.NFD) that change the category Mn')
+    w('/// runs: the code point, the length of its decomposition, and a mask of the')
+    w('/// decomposed code points that are Mn (bit i: the i-th).')
+    w('pub(crate) static NFD_MARKS: &[(u32, u8, u8)] = &[')
+    for cp, n, mask in nfd:
+        w(f'    (0x{cp:X}, {n}, 0b{mask:b}),')
     w('];')
     for const, name in SETS.items():
         w('')

@@ -246,6 +246,43 @@ Things a port must **accept**:
 - `/\Q…/` without `\E`.
 - Under `l` (LITERAL), anything at all.
 
+### 2.8 CANON_EQ: too many combining marks (probed: p32_canon_complex)
+
+Under CANON_EQ the JDK makes every ordering of the combining marks after a
+character equivalent, and it refuses a pattern whose marks have too many
+orderings. This was measured through ES's analysis components (pattern
+tokenizer, pattern_replace char and token filters), which compile with
+`Regex.compile` and report the refusal as:
+
+```
+400 illegal_argument_exception "Too complex regex pattern"
+    caused_by out_of_memory_error "Pattern too complex"
+```
+
+The rule, as measured:
+- The pattern is first put in canonical decomposition (NFD): a precomposed
+  character counts as its decomposition (`probes/tables/nfd.tsv`).
+  `U+01D6` followed by 11 marks is refused: it decomposes to `u` and two
+  marks, 13 in all.
+- The marks that count are the code points of general category **Mn**
+  (non-spacing), whatever their combining class: 13 × U+0941 (Mn, class 0)
+  are refused, 13 × U+1D165 (Mc, class 216), U+0903 (Mc) or U+20DD (Me) are
+  not.
+- The check applies to a run of Mn code points and the character before it.
+  When a run starts the pattern, its first mark takes the role of that
+  character.
+- **13 or more** marks after the character: refused. 12 marks are accepted by
+  the check: the JDK then builds all 12! orderings, and the 2 GB reference
+  heap ran out (the node died). 11 marks compile.
+- The refusal comes before syntax errors: the YAML suite's pattern has an
+  unclosed `(?=` and gets the refusal.
+
+Not probed (a wrong guess kills the reference node, so only cases with an
+outcome either way of "refused" or "cheap" were tried): marks after an
+escape or inside a character class, canonical reordering that moves a mark
+of another category into a run, and Painless regex literals with the `c`
+flag (Painless does not go through `Regex.compile`).
+
 ---
 
 ## 3. Errors outside the pattern compiler

@@ -883,6 +883,17 @@ fn regex_compile(regex: &str, flags: Option<&str>) -> Result<cr_java_regex::Patt
         cr_java_regex::CompileError::Unsupported(what) => {
             AnalysisError::NotSupported(format!("regular expressions using {what} are not supported yet"))
         }
+        // the OutOfMemoryError "Pattern too complex" Regex.compile turns
+        // into an IllegalArgumentException
+        cr_java_regex::CompileError::TooComplex => AnalysisError::Wrapped {
+            kind: "illegal_argument_exception",
+            reason: "Too complex regex pattern".into(),
+            cause: Some(Box::new(AnalysisError::Wrapped {
+                kind: "out_of_memory_error",
+                reason: "Pattern too complex".into(),
+                cause: None,
+            })),
+        },
     })
 }
 

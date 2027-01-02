@@ -12,7 +12,8 @@
 //! (probes of a reference node); the character tables were measured the
 //! same way. What the crate does not hold (character names, scripts and
 //! blocks, grapheme clusters, CANON_EQ) is refused at compile time as
-//! [`CompileError::Unsupported`].
+//! [`CompileError::Unsupported`]. Of CANON_EQ only the complexity check is
+//! held ([`CompileError::TooComplex`]).
 
 mod ast;
 mod compile;
@@ -105,6 +106,10 @@ pub enum CompileError {
     /// the JDK accepts the pattern, but it uses something this crate does
     /// not implement (named here)
     Unsupported(String),
+    /// CANON_EQ with too many orderings of the combining marks after one
+    /// character: the JDK's `OutOfMemoryError("Pattern too complex")`
+    /// (errors.md §2.8)
+    TooComplex,
 }
 
 struct Inner {

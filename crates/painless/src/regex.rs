@@ -146,6 +146,9 @@ pub fn compile_literal(at: usize, pattern: &str, flags: &str) -> Result<Compiled
             Err(CompileError { offset, cause })
         }
         Err(cr_java_regex::CompileError::Unsupported(what)) => Err(CompileError::unsupported(at, &format!("{what} in a regex"))),
+        // how Painless reports the JDK's "Pattern too complex" was not
+        // probed (errors.md §2.8): the flag stays refused
+        Err(cr_java_regex::CompileError::TooComplex) => Err(CompileError::unsupported(at, "the CANON_EQ flag in a regex")),
     }
 }
 

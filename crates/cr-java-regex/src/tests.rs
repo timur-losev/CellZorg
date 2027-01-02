@@ -692,3 +692,35 @@ fn case_insensitive_membership_rules() {
     // a negated lone member is the exact complement
     assert!(!hits("[^k]", 0x212A));
 }
+
+#[test]
+fn canon_eq_complexity() {
+    // errors.md §2.8, probes/p32_canon_complex.txt
+    let marks = |base: &str, m: char, n: usize| format!("{base}{}", m.to_string().repeat(n));
+    let too_complex = |p: &str| matches!(Pattern::compile(p, CANON_EQ), Err(CompileError::TooComplex));
+    for n in [1, 11, 12] {
+        assert!(!too_complex(&marks("a", '\u{36D}', n)), "{n}");
+    }
+    for n in [13, 14, 15] {
+        assert!(too_complex(&marks("a", '\u{36D}', n)), "{n}");
+    }
+    // a leading mark takes the character's role
+    assert!(!too_complex(&marks("", '\u{36D}', 13)));
+    assert!(too_complex(&marks("", '\u{36D}', 14)));
+    // category Mn counts, whatever the combining class; Mc and Me do not
+    assert!(too_complex(&marks("a", '\u{941}', 13)));
+    assert!(!too_complex(&marks("a", '\u{903}', 13)));
+    assert!(!too_complex(&marks("a", '\u{20DD}', 13)));
+    assert!(!too_complex(&marks("a", '\u{1D165}', 13)));
+    // canonical decomposition first: U+01D6 is u and two marks
+    assert!(too_complex(&marks("\u{1D6}", '\u{36D}', 11)));
+    assert!(!too_complex(&marks("\u{1D6}", '\u{36D}', 10)));
+    // a character that is not a mark ends the run
+    assert!(!too_complex(&format!("{}b{}", marks("a", '\u{36D}', 7), "\u{36D}".repeat(7))));
+    // before syntax errors, with the other flags (the YAML suite's pattern)
+    let p = format!("(\\d+)-(?=\\d\n{}", "\u{36D}".repeat(15));
+    let f = CASE_INSENSITIVE | MULTILINE | DOTALL | UNICODE_CASE | CANON_EQ;
+    assert_eq!(Pattern::compile(&p, f).err(), Some(CompileError::TooComplex));
+    // other CANON_EQ patterns stay refused
+    assert!(matches!(Pattern::compile("a\u{30A}", CANON_EQ), Err(CompileError::Unsupported(_))));
+}
