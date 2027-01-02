@@ -30,6 +30,7 @@ use core_codec_lucene::input::ByteSliceInput;
 use core_codec_lucene::multi_level_skip::MultiLevelSkipListWriter;
 use core_codec_lucene::output::Output;
 use core_codec_lucene::postings::IntBlockTermState;
+use core_codec_lucene::positions::TermPositions;
 use core_codec_lucene::postings_writer::{IndexOpts, Posting};
 use core_codec_lucene::reader::{BoxErr, CodecTerms, PostingsCodec, SegmentHandle};
 use core_codec_lucene::segment_writer::FieldPostingsIn;
@@ -130,17 +131,23 @@ struct SkipState {
     last_skip_doc: [i32; MAX_SKIP_LEVELS],
     last_skip_doc_pointer: [u64; MAX_SKIP_LEVELS],
     last_skip_pos_pointer: [u64; MAX_SKIP_LEVELS],
+    last_skip_pay_pointer: [u64; MAX_SKIP_LEVELS],
     cur_doc: i32,
     cur_doc_pointer: u64,
     cur_pos_pointer: u64,
+    cur_pay_pointer: u64,
     cur_pos_buffer_upto: usize,
+    cur_payload_byte_upto: usize,
     cur_competitive_freq_norms: Vec<CompetitiveImpactAccumulator>,
     field_has_positions: bool,
+    field_has_offsets: bool,
+    field_has_payloads: bool,
     /// whether the skip lists of the current term were started (they are
     /// only for terms of more than one block: most terms never start them)
     initialized: bool,
     last_doc_fp: u64,
     last_pos_fp: u64,
+    last_pay_fp: u64,
 }
 
 impl SkipWriter {
@@ -151,30 +158,41 @@ impl SkipWriter {
                 last_skip_doc: [0; MAX_SKIP_LEVELS],
                 last_skip_doc_pointer: [0; MAX_SKIP_LEVELS],
                 last_skip_pos_pointer: [0; MAX_SKIP_LEVELS],
+                last_skip_pay_pointer: [0; MAX_SKIP_LEVELS],
                 cur_doc: 0,
                 cur_doc_pointer: 0,
                 cur_pos_pointer: 0,
+                cur_pay_pointer: 0,
                 cur_pos_buffer_upto: 0,
+                cur_payload_byte_upto: 0,
                 cur_competitive_freq_norms: (0..MAX_SKIP_LEVELS).map(|_| CompetitiveImpactAccumulator::new()).collect(),
                 field_has_positions: false,
+                field_has_offsets: false,
+                field_has_payloads: false,
                 initialized: false,
                 last_doc_fp: 0,
                 last_pos_fp: 0,
+                last_pay_fp: 0,
             },
         }
     }
 
-    fn set_field(&mut self, field_has_positions: bool) {
+    fn set_field(&mut self, field_has_positions: bool, field_has_offsets: bool, field_has_payloads: bool) {
         self.state.field_has_positions = field_has_positions;
+        self.state.field_has_offsets = field_has_offsets;
+        self.state.field_has_payloads = field_has_payloads;
     }
 
     /// resetSkip: remembers where the term starts; the lists themselves
     /// are started lazily.
-    fn reset_skip(&mut self, doc_fp: u64, pos_fp: u64) {
+    fn reset_skip(&mut self, doc_fp: u64, pos_fp: u64, pay_fp: u64) {
         let s = &mut self.state;
         s.last_doc_fp = doc_fp;
         if s.field_has_positions {
             s.last_pos_fp = pos_fp;
+            if s.field_has_offsets || s.field_has_payloads {
+                s.last_pay_fp = pay_fp;
+            }
         }
         if s.initialized {
             s.cur_competitive_freq_norms.iter_mut().for_each(CompetitiveImpactAccumulator::clear);
@@ -190,6 +208,9 @@ impl SkipWriter {
             s.last_skip_doc_pointer = [s.last_doc_fp; MAX_SKIP_LEVELS];
             if s.field_has_positions {
                 s.last_skip_pos_pointer = [s.last_pos_fp; MAX_SKIP_LEVELS];
+                if s.field_has_offsets || s.field_has_payloads {
+                    s.last_skip_pay_pointer = [s.last_pay_fp; MAX_SKIP_LEVELS];
+                }
             }
             s.initialized = true;
         }
@@ -202,7 +223,9 @@ impl SkipWriter {
         competitive_freq_norms: &CompetitiveImpactAccumulator,
         num_docs: i32,
         pos_fp: u64,
+        pay_fp: u64,
         pos_buffer_upto: usize,
+        payload_byte_upto: usize,
         doc_fp: u64,
     ) {
         self.init_skip();
@@ -210,7 +233,9 @@ impl SkipWriter {
         s.cur_doc = doc;
         s.cur_doc_pointer = doc_fp;
         s.cur_pos_pointer = pos_fp;
+        s.cur_pay_pointer = pay_fp;
         s.cur_pos_buffer_upto = pos_buffer_upto;
+        s.cur_payload_byte_upto = payload_byte_upto;
         s.cur_competitive_freq_norms[0].add_all(competitive_freq_norms);
         let number_of_skip_levels = self.base.number_of_skip_levels;
         self.base.buffer_skip(num_docs, &mut |level, buffer| s.write_skip_data(level, buffer, number_of_skip_levels));
@@ -232,6 +257,13 @@ impl SkipState {
             skip_buffer.write_vlong(self.cur_pos_pointer - self.last_skip_pos_pointer[level]);
             self.last_skip_pos_pointer[level] = self.cur_pos_pointer;
             skip_buffer.write_vint(self.cur_pos_buffer_upto as u32);
+            if self.field_has_payloads {
+                skip_buffer.write_vint(self.cur_payload_byte_upto as u32);
+            }
+            if self.field_has_offsets || self.field_has_payloads {
+                skip_buffer.write_vlong(self.cur_pay_pointer - self.last_skip_pay_pointer[level]);
+                self.last_skip_pay_pointer[level] = self.cur_pay_pointer;
+            }
         }
         let (lower, upper) = self.cur_competitive_freq_norms.split_at_mut(level + 1);
         let competitive_freq_norms = &mut lower[level];
@@ -248,61 +280,91 @@ impl SkipState {
 
 // ---------------- ES812PostingsWriter ----------------
 
-/// ES812PostingsWriter over the .doc and .pos files of a segment suffix.
+/// ES812PostingsWriter over the .doc, .pos and .pay files of a segment
+/// suffix.
 pub struct PostingsWriter<'a> {
     doc_out: &'a mut Output,
     pos_out: Option<&'a mut Output>,
+    pay_out: Option<&'a mut Output>,
     skip_writer: SkipWriter,
     write_freqs: bool,
     write_positions: bool,
-    /// the start of the last term's positions (kept, as Java does, for
-    /// fields without positions)
+    write_offsets: bool,
+    write_payloads: bool,
+    /// the start of the last term's positions and payloads/offsets (kept,
+    /// as Java does, for fields without them)
     pos_start_fp: u64,
+    pay_start_fp: u64,
+    /// lastBlockPayFP: where .pay stood after the last full doc block (set
+    /// whenever the segment has a .pay)
+    last_block_pay_fp: u64,
 }
 
 impl<'a> PostingsWriter<'a> {
     /// `pos_out`: the .pos file, present when any field of the segment has
-    /// positions (FieldInfos.hasProx).
-    pub fn new(doc_out: &'a mut Output, pos_out: Option<&'a mut Output>, max_doc: i32) -> Self {
+    /// positions (FieldInfos.hasProx); `pay_out` the .pay file, present
+    /// when one also has offsets or payloads.
+    pub fn new(doc_out: &'a mut Output, pos_out: Option<&'a mut Output>, pay_out: Option<&'a mut Output>, max_doc: i32) -> Self {
         Self {
             doc_out,
             pos_out,
+            pay_out,
             skip_writer: SkipWriter::new(max_doc),
             write_freqs: false,
             write_positions: false,
+            write_offsets: false,
+            write_payloads: false,
             pos_start_fp: 0,
+            pay_start_fp: 0,
+            last_block_pay_fp: 0,
         }
     }
 
-    /// setField (PushPostingsWriterBase.setField and the skip writer's).
-    pub fn set_field(&mut self, opts: IndexOpts) {
+    /// setField (PushPostingsWriterBase.setField: the index options, and
+    /// FieldInfo.hasPayloads; and the skip writer's).
+    pub fn set_field(&mut self, opts: IndexOpts, payloads: bool) {
         self.write_freqs = opts >= IndexOpts::Freqs;
-        self.write_positions = opts == IndexOpts::Positions;
+        self.write_positions = opts >= IndexOpts::Positions;
+        self.write_offsets = opts >= IndexOpts::Offsets;
+        self.write_payloads = payloads;
         assert!(!self.write_positions || self.pos_out.is_some(), "positions need a .pos output");
-        self.skip_writer.set_field(self.write_positions);
+        assert!(!(self.write_offsets || self.write_payloads) || self.pay_out.is_some(), "offsets and payloads need a .pay output");
+        self.skip_writer.set_field(self.write_positions, self.write_offsets, self.write_payloads);
     }
 
     /// PushPostingsWriterBase.writeTerm: one term's postings (documents
-    /// ascending; positions for a positional field), its state.
+    /// ascending; positions, with offsets and payloads, for a positional
+    /// field), its state.
     pub fn write_term(&mut self, postings: &[Posting]) -> IntBlockTermState {
         assert!(!postings.is_empty(), "a term without documents");
         // startTerm
         let doc_start_fp = self.doc_out.len();
         if self.write_positions {
             self.pos_start_fp = self.pos_out.as_ref().expect("checked").len();
+            if self.write_payloads || self.write_offsets {
+                self.pay_start_fp = self.pay_out.as_ref().expect("checked").len();
+            }
         }
         let pos_len = self.pos_out.as_ref().map_or(0, |p| p.len());
-        self.skip_writer.reset_skip(doc_start_fp, pos_len);
+        let pay_len = self.pay_out.as_ref().map_or(0, |p| p.len());
+        self.skip_writer.reset_skip(doc_start_fp, pos_len, pay_len);
         let mut competitive_freq_norm_accumulator = CompetitiveImpactAccumulator::new();
         let mut last_doc_id = 0i32;
         let mut last_block_doc_id = -1i32;
         let mut last_block_pos_fp = 0u64;
         let mut last_block_pos_buffer_upto = 0usize;
+        let mut last_block_payload_byte_upto = 0usize;
         let mut doc_delta_buffer = [0u64; BLOCK_SIZE];
         let mut freq_buffer = [0u64; BLOCK_SIZE];
         let mut doc_buffer_upto = 0usize;
         let mut doc_count = 0i32;
         let mut pos_delta_buffer = [0u64; BLOCK_SIZE];
+        let mut payload_length_buffer = [0u64; BLOCK_SIZE];
+        let mut offset_start_delta_buffer = [0u64; BLOCK_SIZE];
+        let mut offset_length_buffer = [0u64; BLOCK_SIZE];
+        // payloadBytes up to payloadByteUpto (JVM artifact: the growing
+        // array becomes a Vec truncated where Java resets the count)
+        let mut payload_bytes: Vec<u8> = Vec::new();
         let mut pos_buffer_upto = 0usize;
         let mut total_term_freq = 0i64;
 
@@ -316,7 +378,9 @@ impl<'a> PostingsWriter<'a> {
                     &competitive_freq_norm_accumulator,
                     doc_count,
                     last_block_pos_fp,
+                    self.last_block_pay_fp,
                     last_block_pos_buffer_upto,
+                    last_block_payload_byte_upto,
                     doc_fp,
                 );
                 competitive_freq_norm_accumulator.clear();
@@ -338,18 +402,47 @@ impl<'a> PostingsWriter<'a> {
             }
             last_doc_id = p.doc;
             competitive_freq_norm_accumulator.add(if self.write_freqs { p.freq } else { 1 }, p.norm);
-            // addPosition
+            // addPosition, each position's delta from the document's last
+            // (and its start offset's from the last start offset)
             if self.write_positions {
                 assert_eq!(p.positions.len(), p.freq as usize, "a position per occurrence");
-                let pos_out = self.pos_out.as_mut().expect("checked");
                 let mut last_position = 0i32;
-                for &position in &p.positions {
+                let mut last_start_offset = 0i32;
+                for (i, &position) in p.positions.iter().enumerate() {
                     assert!(position >= 0, "position={position} is < 0");
                     pos_delta_buffer[pos_buffer_upto] = (position - last_position) as u64;
+                    if self.write_payloads {
+                        let payload = p.payloads.get(i).map_or(&[][..], Vec::as_slice);
+                        payload_length_buffer[pos_buffer_upto] = payload.len() as u64;
+                        payload_bytes.extend_from_slice(payload);
+                    }
+                    if self.write_offsets {
+                        let (start, end) = p.offsets[i];
+                        assert!(start >= last_start_offset && end >= start, "offsets out of order");
+                        offset_start_delta_buffer[pos_buffer_upto] = (start - last_start_offset) as u64;
+                        offset_length_buffer[pos_buffer_upto] = (end - start) as u64;
+                        last_start_offset = start;
+                    }
                     pos_buffer_upto += 1;
                     last_position = position;
                     if pos_buffer_upto == BLOCK_SIZE {
-                        pfor_encode(&pos_delta_buffer, pos_out);
+                        pfor_encode(&pos_delta_buffer, self.pos_out.as_mut().expect("checked"));
+                        let pay_out = self.pay_out.as_mut();
+                        if self.write_payloads {
+                            let pay_out = pay_out.expect("checked");
+                            pfor_encode(&payload_length_buffer, pay_out);
+                            pay_out.write_vint(payload_bytes.len() as u32);
+                            pay_out.write_bytes(&payload_bytes);
+                            payload_bytes.clear();
+                            if self.write_offsets {
+                                pfor_encode(&offset_start_delta_buffer, pay_out);
+                                pfor_encode(&offset_length_buffer, pay_out);
+                            }
+                        } else if self.write_offsets {
+                            let pay_out = pay_out.expect("checked");
+                            pfor_encode(&offset_start_delta_buffer, pay_out);
+                            pfor_encode(&offset_length_buffer, pay_out);
+                        }
                         pos_buffer_upto = 0;
                     }
                 }
@@ -358,8 +451,12 @@ impl<'a> PostingsWriter<'a> {
             if doc_buffer_upto == BLOCK_SIZE {
                 last_block_doc_id = last_doc_id;
                 if let Some(pos_out) = &self.pos_out {
+                    if let Some(pay_out) = &self.pay_out {
+                        self.last_block_pay_fp = pay_out.len();
+                    }
                     last_block_pos_fp = pos_out.len();
                     last_block_pos_buffer_upto = pos_buffer_upto;
+                    last_block_payload_byte_upto = payload_bytes.len();
                 }
                 doc_buffer_upto = 0;
             }
@@ -389,8 +486,42 @@ impl<'a> PostingsWriter<'a> {
             let pos_out = self.pos_out.as_mut().expect("checked");
             let offset =
                 if total_term_freq > BLOCK_SIZE as i64 { (pos_out.len() - self.pos_start_fp) as i64 } else { -1 };
-            for &delta in &pos_delta_buffer[..pos_buffer_upto] {
-                pos_out.write_vint(delta as u32);
+            // the remaining positions as vInts: with payloads, the delta
+            // shifted left, the low bit set when a new payload length
+            // follows, then the payload's bytes; with offsets, the start
+            // delta shifted left, the low bit set when a new length follows
+            let mut last_payload_length = -1i64;
+            let mut last_offset_length = -1i64;
+            let mut payload_bytes_read_upto = 0usize;
+            for i in 0..pos_buffer_upto {
+                let pos_delta = pos_delta_buffer[i] as u32;
+                if self.write_payloads {
+                    let payload_length = payload_length_buffer[i] as usize;
+                    if payload_length as i64 != last_payload_length {
+                        last_payload_length = payload_length as i64;
+                        pos_out.write_vint((pos_delta << 1) | 1);
+                        pos_out.write_vint(payload_length as u32);
+                    } else {
+                        pos_out.write_vint(pos_delta << 1);
+                    }
+                    if payload_length != 0 {
+                        pos_out.write_bytes(&payload_bytes[payload_bytes_read_upto..payload_bytes_read_upto + payload_length]);
+                        payload_bytes_read_upto += payload_length;
+                    }
+                } else {
+                    pos_out.write_vint(pos_delta);
+                }
+                if self.write_offsets {
+                    let delta = offset_start_delta_buffer[i] as u32;
+                    let length = offset_length_buffer[i] as i64;
+                    if length == last_offset_length {
+                        pos_out.write_vint(delta << 1);
+                    } else {
+                        pos_out.write_vint((delta << 1) | 1);
+                        pos_out.write_vint(length as u32);
+                        last_offset_length = length;
+                    }
+                }
             }
             offset
         } else {
@@ -406,7 +537,7 @@ impl<'a> PostingsWriter<'a> {
             total_term_freq: if self.write_freqs { total_term_freq } else { -1 },
             doc_start_fp: doc_start_fp as i64,
             pos_start_fp: self.pos_start_fp as i64,
-            pay_start_fp: 0,
+            pay_start_fp: self.pay_start_fp as i64,
             singleton_doc_id,
             last_pos_block_offset,
             skip_offset,
@@ -418,6 +549,8 @@ impl<'a> PostingsWriter<'a> {
 /// the block.
 pub struct TermEncoder {
     write_positions: bool,
+    /// the field writes offsets or payloads (their .pay pointer)
+    write_pay: bool,
     last: IntBlockTermState,
 }
 
@@ -426,8 +559,9 @@ fn empty_state() -> IntBlockTermState {
 }
 
 impl TermEncoder {
-    pub fn new(opts: IndexOpts) -> Self {
-        Self { write_positions: opts == IndexOpts::Positions, last: empty_state() }
+    pub fn new(opts: IndexOpts, payloads: bool) -> Self {
+        let write_positions = opts >= IndexOpts::Positions;
+        Self { write_positions, write_pay: write_positions && (opts >= IndexOpts::Offsets || payloads), last: empty_state() }
     }
 
     pub fn encode_term(&mut self, out: &mut Output, state: &IntBlockTermState, absolute: bool) {
@@ -449,6 +583,9 @@ impl TermEncoder {
         }
         if self.write_positions {
             out.write_vlong((state.pos_start_fp - last.pos_start_fp) as u64);
+            if self.write_pay {
+                out.write_vlong((state.pay_start_fp - last.pay_start_fp) as u64);
+            }
             if state.last_pos_block_offset != -1 {
                 out.write_vlong(state.last_pos_block_offset as u64);
             }
@@ -465,8 +602,8 @@ pub struct PostingsGroup {
     pub doc: Vec<u8>,
     pub pos: Option<Vec<u8>>,
     /// .pay: a segment with positions whose fields (any format's) have
-    /// offsets or payloads; the fields written here have neither, so it
-    /// holds its header and footer only
+    /// offsets or payloads (only its header and footer when the fields
+    /// written here have neither)
     pub pay: Option<Vec<u8>>,
     pub tim: Vec<u8>,
     pub tip: Vec<u8>,
@@ -506,13 +643,9 @@ pub fn write_group(
         meta.write_vint(BLOCK_SIZE as u32);
     });
     {
-        let mut postings_writer = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), max_doc);
+        let mut postings_writer = PostingsWriter::new(&mut doc_out, pos_out.as_mut(), pay_out.as_mut(), max_doc);
         for (field, input) in fields.iter().filter(|(_, input)| !input.terms.is_empty()) {
-            // the documents of the index modes writing ES812 refuse offsets
-            // and stored payloads on its fields (the .pay data is not
-            // written)
-            debug_assert!(!input.payloads, "ES812 postings with payloads are refused when a document is parsed");
-            postings_writer.set_field(input.opts);
+            postings_writer.set_field(input.opts, input.payloads);
             let mut terms = Vec::with_capacity(input.terms.len());
             let mut docs_seen = std::collections::BTreeSet::new();
             for (term, postings) in &input.terms {
@@ -523,11 +656,9 @@ pub fn write_group(
                 IndexOpts::Docs => IndexOptions::Docs,
                 IndexOpts::Freqs => IndexOptions::DocsAndFreqs,
                 IndexOpts::Positions => IndexOptions::DocsAndFreqsAndPositions,
-                // the mappings of the index modes writing ES812 refuse
-                // offsets (es-data, until this writer has its .pay file)
-                IndexOpts::Offsets => unreachable!("ES812 postings with offsets are refused at mapping time"),
+                IndexOpts::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
             };
-            let mut encoder = TermEncoder::new(input.opts);
+            let mut encoder = TermEncoder::new(input.opts, input.payloads);
             terms_writer.write_field(*field, index_options, terms, docs_seen.len() as u32, &mut |out, state, absolute| {
                 encoder.encode_term(out, state, absolute)
             });
@@ -548,16 +679,6 @@ pub fn write_group(
 
 fn has_positions(o: IndexOptions) -> bool {
     matches!(o, IndexOptions::DocsAndFreqsAndPositions | IndexOptions::DocsAndFreqsAndPositionsAndOffsets)
-}
-
-fn unsupported_payloads(info: &FieldInfo) -> Result<()> {
-    if info.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets || info.store_payloads {
-        return Err(CorruptIndex::msg(
-            0,
-            format!("ES812 postings with offsets or payloads (field [{}]) are not supported yet", info.name),
-        ));
-    }
-    Ok(())
 }
 
 /// ES812PostingsReader.decodeTerm
@@ -642,30 +763,121 @@ pub fn read_positions(
     state: &IntBlockTermState,
     plist: &[(i32, i32)],
 ) -> Result<Vec<Vec<i32>>> {
-    unsupported_payloads(info)?;
+    if info.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets || info.store_payloads {
+        return Err(CorruptIndex::msg(0, format!("the positions of field [{}] need its .pay file", info.name)));
+    }
+    Ok(read_term_positions(pos, None, info, state, plist)?.positions)
+}
+
+/// The positions of a term in each of its documents (`plist`) with their
+/// payloads and offsets (ES812PostingsReader's EverythingEnum, read in
+/// order): full blocks of position deltas in .pos, each block's payload
+/// lengths, payload bytes and offsets in .pay; the tail as vInts in .pos
+/// (a delta shifted left with the low bit flagging a new payload length,
+/// then the payload's bytes; a start offset delta shifted left with the
+/// low bit flagging a new length). Positions and start offsets restart
+/// from 0 in each document.
+pub fn read_term_positions(
+    pos: &[u8],
+    pay: Option<&[u8]>,
+    info: &FieldInfo,
+    state: &IntBlockTermState,
+    plist: &[(i32, i32)],
+) -> Result<TermPositions> {
+    if !has_positions(info.index_options) {
+        return Err(CorruptIndex::msg(0, "field has no positions"));
+    }
+    let has_offsets = info.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
+    let has_payloads = info.store_payloads;
     let mut input = ByteSliceInput::new(pos);
     input.seek(state.pos_start_fp as usize)?;
+    let mut pay = match (has_offsets || has_payloads, pay) {
+        (true, Some(p)) => {
+            let mut i = ByteSliceInput::new(p);
+            i.seek(state.pay_start_fp as usize)?;
+            Some(i)
+        }
+        (true, None) => return Err(CorruptIndex::msg(0, "a field with offsets or payloads needs its .pay file")),
+        (false, _) => None,
+    };
     let total = state.total_term_freq.max(0) as usize;
     let mut deltas: Vec<u64> = Vec::with_capacity(total);
+    let mut payloads: Vec<Vec<u8>> = Vec::new();
+    let mut start_deltas: Vec<u64> = Vec::new();
+    let mut lengths: Vec<u64> = Vec::new();
     let mut block = [0u64; BLOCK_SIZE];
     for _ in 0..total / BLOCK_SIZE {
         pfor_decode(&mut input, &mut block)?;
         deltas.extend_from_slice(&block);
+        if has_payloads {
+            let pay = pay.as_mut().expect("pay");
+            let mut payload_lengths = [0u64; BLOCK_SIZE];
+            pfor_decode(pay, &mut payload_lengths)?;
+            let num_bytes = pay.read_vint()? as usize;
+            let bytes = pay.read_bytes(num_bytes)?;
+            let mut at = 0usize;
+            for len in payload_lengths {
+                let end = at + len as usize;
+                let payload = bytes.get(at..end).ok_or_else(|| CorruptIndex::msg(0, "payload lengths past their bytes"))?;
+                payloads.push(payload.to_vec());
+                at = end;
+            }
+        }
+        if has_offsets {
+            let pay = pay.as_mut().expect("pay");
+            pfor_decode(pay, &mut block)?;
+            start_deltas.extend_from_slice(&block);
+            pfor_decode(pay, &mut block)?;
+            lengths.extend_from_slice(&block);
+        }
     }
+    let mut payload_length = 0usize;
+    let mut length = 0u64;
     for _ in 0..total % BLOCK_SIZE {
-        deltas.push(input.read_vint()? as u32 as u64);
+        if has_payloads {
+            let code = input.read_vint()? as u32;
+            if code & 1 != 0 {
+                payload_length = input.read_vint()? as u32 as usize;
+            }
+            deltas.push(u64::from(code >> 1));
+            payloads.push(input.read_bytes(payload_length)?.to_vec());
+        } else {
+            deltas.push(input.read_vint()? as u32 as u64);
+        }
+        if has_offsets {
+            let code = input.read_vint()? as u32;
+            if code & 1 != 0 {
+                length = input.read_vint()? as u32 as u64;
+            }
+            start_deltas.push(u64::from(code >> 1));
+            lengths.push(length);
+        }
     }
-    let mut out = Vec::with_capacity(plist.len());
-    let mut next = deltas.into_iter();
+    let mut out = TermPositions { positions: Vec::with_capacity(plist.len()), payloads: Vec::new(), offsets: Vec::new() };
+    let mut idx = 0usize;
+    let mut payload_iter = payloads.into_iter();
     for &(_, freq) in plist {
-        let mut position = 0i64;
-        let mut positions = Vec::with_capacity(freq.max(0) as usize);
+        let freq = freq.max(0) as usize;
+        let (mut position, mut start) = (0i64, 0i64);
+        let mut positions = Vec::with_capacity(freq);
+        let mut doc_payloads = Vec::with_capacity(if has_payloads { freq } else { 0 });
+        let mut offsets = Vec::with_capacity(if has_offsets { freq } else { 0 });
         for _ in 0..freq {
-            let delta = next.next().ok_or_else(|| CorruptIndex::msg(0, "fewer positions than occurrences"))?;
+            let delta = *deltas.get(idx).ok_or_else(|| CorruptIndex::msg(0, "fewer positions than occurrences"))?;
             position += delta as i64;
             positions.push(position as i32);
+            if has_payloads {
+                doc_payloads.push(payload_iter.next().ok_or_else(|| CorruptIndex::msg(0, "fewer payloads than positions"))?);
+            }
+            if has_offsets {
+                start += start_deltas[idx] as i64;
+                offsets.push((start as i32, (start + lengths[idx] as i64) as i32));
+            }
+            idx += 1;
         }
-        out.push(positions);
+        out.positions.push(positions);
+        out.payloads.push(doc_payloads);
+        out.offsets.push(offsets);
     }
     Ok(out)
 }
@@ -719,7 +931,6 @@ pub fn read_terms(
     let Some(field) = meta.fields.into_iter().find(|f| f.field_number == info.number) else {
         return Ok(None);
     };
-    unsupported_payloads(info)?;
     let mut entries = Vec::new();
     core_codec_lucene::terms::enumerate_terms_with(tim, field.root_block_fp, info, decode_term, &mut entries)?;
     Ok(Some((field, entries)))
@@ -762,6 +973,21 @@ impl PostingsCodec for Es812Reader {
         plist: &[(i32, i32)],
     ) -> std::result::Result<Vec<Vec<i32>>, BoxErr> {
         Ok(read_positions(pos, info, state, plist)?)
+    }
+
+    fn check_pay_file(&self, pay: &[u8], seg_id: &[u8; ID_LENGTH], suffix: &str) -> std::result::Result<(), BoxErr> {
+        Ok(check_file(pay, PAY_CODEC, seg_id, suffix)?)
+    }
+
+    fn term_positions(
+        &self,
+        pos: &[u8],
+        pay: Option<&[u8]>,
+        info: &FieldInfo,
+        state: &IntBlockTermState,
+        plist: &[(i32, i32)],
+    ) -> std::result::Result<TermPositions, BoxErr> {
+        Ok(read_term_positions(pos, pay, info, state, plist)?)
     }
 }
 
@@ -871,6 +1097,46 @@ mod tests {
         let mut header = Output::new();
         header.write_index_header(PAY_CODEC, VERSION_CURRENT, &id, "ES812Postings_0");
         assert_eq!(pay.len(), header.buf.len() + 16);
+    }
+
+    #[test]
+    fn offsets_and_payloads_round_trip() {
+        let id = [5u8; ID_LENGTH];
+        let mut terms: BTreeMap<Vec<u8>, Vec<Posting>> = BTreeMap::new();
+        // more than a block of documents and of positions: blocks in .pay,
+        // the tail in .pos, skip entries pointing into .pay
+        let frequent: Vec<Posting> = (0..300)
+            .map(|d| Posting {
+                doc: d,
+                freq: 2,
+                positions: vec![1, 4 + d % 3],
+                offsets: vec![(5, 9), (20 + d % 7, 26 + d % 7)],
+                norm: 3,
+                payloads: vec![vec![d as u8; (d % 4) as usize], Vec::new()],
+            })
+            .collect();
+        terms.insert(b"f".to_vec(), frequent.clone());
+        terms.insert(b"r".to_vec(), vec![Posting { doc: 9, freq: 1, positions: vec![0], offsets: vec![(0, 1)], norm: 3, payloads: vec![b"xy".to_vec()] }]);
+        let fields = vec![(0, FieldPostingsIn { opts: IndexOpts::Offsets, payloads: true, terms: terms.clone() })];
+        let g = write_group(&id, "ES812Postings_0", 300, &fields, true, true);
+        let mut fi = info("body", 0, IndexOptions::DocsAndFreqsAndPositionsAndOffsets);
+        fi.store_payloads = true;
+        let lookup = |_: i32| Some(IndexOptions::DocsAndFreqsAndPositionsAndOffsets);
+        let (_, entries) = read_terms(&g.tmd, &g.tim, &g.tip, &id, "ES812Postings_0", 300, &fi, &lookup).unwrap().unwrap();
+        let pay = g.pay.as_deref().unwrap();
+        check_file(pay, PAY_CODEC, &id, "ES812Postings_0").unwrap();
+        for e in &entries {
+            let expected = &terms[&e.term];
+            let plist = read_postings(&g.doc, &fi, &e.state).unwrap();
+            let got = read_term_positions(g.pos.as_ref().unwrap(), Some(pay), &fi, &e.state, &plist).unwrap();
+            assert_eq!(got.positions, expected.iter().map(|p| p.positions.clone()).collect::<Vec<_>>());
+            assert_eq!(got.offsets, expected.iter().map(|p| p.offsets.clone()).collect::<Vec<_>>());
+            assert_eq!(got.payloads, expected.iter().map(|p| p.payloads.clone()).collect::<Vec<_>>());
+        }
+        let f = entries.iter().find(|e| e.term == b"f").unwrap();
+        assert!(f.state.skip_offset > 0 && f.state.last_pos_block_offset > 0);
+        // without the .pay file the positions of such a field are refused
+        assert!(read_positions(g.pos.as_ref().unwrap(), &fi, &f.state, &[(0, 2)]).is_err());
     }
 
     #[test]

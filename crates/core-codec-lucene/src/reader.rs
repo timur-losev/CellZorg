@@ -97,6 +97,26 @@ pub trait PostingsCodec: Sync + std::fmt::Debug {
         state: &IntBlockTermState,
         plist: &[(i32, i32)],
     ) -> Result<Vec<Vec<i32>>, BoxErr>;
+    /// checks the format's .pay file, which a field with offsets or
+    /// payloads needs (a format without one refuses such fields)
+    fn check_pay_file(&self, _pay: &[u8], _seg_id: &[u8; ID_LENGTH], _suffix: &str) -> Result<(), BoxErr> {
+        Err("this postings format has no .pay file".into())
+    }
+    /// the positions of the term in each document of `plist` with their
+    /// payloads and offsets (`pay`: the .pay file, loaded for a field with
+    /// either); a format without them has positions only
+    fn term_positions(
+        &self,
+        pos: &[u8],
+        _pay: Option<&[u8]>,
+        info: &FieldInfo,
+        state: &IntBlockTermState,
+        plist: &[(i32, i32)],
+    ) -> Result<positions::TermPositions, BoxErr> {
+        let positions = self.positions(pos, info, state, plist)?;
+        let none = vec![Vec::new(); positions.len()];
+        Ok(positions::TermPositions { positions, payloads: none.iter().map(|_| Vec::new()).collect(), offsets: none })
+    }
 }
 
 /// Where the postings of a field with terms on disk are.
@@ -810,9 +830,13 @@ impl SegmentHandle {
         let offsets = info.index_options == IndexOptions::DocsAndFreqsAndPositionsAndOffsets;
         match codec {
             Some(c) => {
-                let positions = c.positions(&self.pos_file_cache[&suffix], &info, state, plist)?;
-                let none = vec![Vec::new(); positions.len()];
-                Ok(positions::TermPositions { positions, payloads: none.clone(), offsets: none.into_iter().map(|_| Vec::new()).collect() })
+                if (offsets || info.store_payloads) && !self.pay_file_cache.contains_key(&suffix) {
+                    let pay = self.load(&format!("_{suffix}.pay"))?;
+                    c.check_pay_file(&pay, &self.seg_id, &suffix)?;
+                    self.pay_file_cache.insert(suffix.clone(), pay);
+                }
+                let pay = self.pay_file_cache.get(&suffix).map(Vec::as_slice);
+                c.term_positions(&self.pos_file_cache[&suffix], pay, &info, state, plist)
             }
             None => {
                 if (offsets || info.store_payloads) && !self.pay_file_cache.contains_key(&suffix) {

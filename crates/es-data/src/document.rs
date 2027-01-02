@@ -6116,28 +6116,8 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         IndexOptionsParam::Docs => IndexOptions::Docs,
                         IndexOptionsParam::Freqs => IndexOptions::DocsAndFreqs,
                         IndexOptionsParam::Positions => IndexOptions::DocsAndFreqsAndPositions,
-                        IndexOptionsParam::Offsets if ctx.mapping.mode.es812_postings => {
-                            return Err(DocError::new(
-                                "feature_not_supported",
-                                format!(
-                                    "[index_options] [offsets] on field [{name}] is not supported yet in an index whose postings format is ES812Postings"
-                                ),
-                            ));
-                        }
                         IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
                     };
-                    // a positional token's payload is stored
-                    // (FieldInfo.setStorePayloads), which the ES812 writer
-                    // here does not write yet
-                    if ctx.mapping.mode.es812_postings
-                        && opts >= IndexOptions::DocsAndFreqsAndPositions
-                        && tokens.iter().any(|t| t.payload.as_ref().is_some_and(|p| !p.is_empty()))
-                    {
-                        return Err(DocError::new(
-                            "feature_not_supported",
-                            format!("token payloads on field [{name}] are not supported yet in an index whose postings format is ES812Postings"),
-                        ));
-                    }
                     field.invert = Some((
                         opts,
                         !norms,
@@ -6255,30 +6235,10 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 IndexOptionsParam::Docs => IndexOptions::Docs,
                 IndexOptionsParam::Freqs => IndexOptions::DocsAndFreqs,
                 IndexOptionsParam::Positions => IndexOptions::DocsAndFreqsAndPositions,
-                IndexOptionsParam::Offsets if ctx.mapping.mode.es812_postings => {
-                    return Err(DocError::new(
-                        "feature_not_supported",
-                        format!(
-                            "[index_options] [offsets] on field [{name}] is not supported yet in an index whose postings format is ES812Postings"
-                        ),
-                    ));
-                }
                 IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
             };
             let analyzer = f.index_analyzer(&ctx.mapping.analysis);
             let analyzed = analyzer.analyze(&value);
-            // as a text field's: stored payloads are not written by the
-            // ES812 writer here yet
-            if f.index
-                && ctx.mapping.mode.es812_postings
-                && opts >= IndexOptions::DocsAndFreqsAndPositions
-                && analyzed.tokens.iter().any(|t| t.payload.as_ref().is_some_and(|p| !p.is_empty()))
-            {
-                return Err(DocError::new(
-                    "feature_not_supported",
-                    format!("token payloads on field [{name}] are not supported yet in an index whose postings format is ES812Postings"),
-                ));
-            }
             let invert = |field_name: String, analyzed: core_analysis_lucene::Analyzed, omit_norms: bool, term_vectors: TermVectorOptions| {
                 let mut field = DocField::new(field_name);
                 let tokens = analyzed

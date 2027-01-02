@@ -1410,7 +1410,7 @@ pub struct ModeDefaults {
     pub ts_doc_values_format: bool,
     /// IndexSettings.USE_ES_812_POSTINGS_FORMAT (index.use_legacy_postings_format,
     /// by default on in the columnar modes): the postings are written as
-    /// ES812Postings, whose writer here has no offsets (.pay) yet
+    /// ES812Postings
     pub es812_postings: bool,
     /// what a strictly columnar index mode (columnar, logsdb_columnar)
     /// changes in its mappers; None in other modes

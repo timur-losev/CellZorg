@@ -4039,4 +4039,51 @@ mod tests {
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }
+
+    #[test]
+    fn legacy_postings_format_keeps_offsets_through_flush_and_merge() {
+        let shard = temp_shard("es812off");
+        let m = serde_json::json!({"properties": {"body": {"type": "text", "index_options": "offsets"}}});
+        let settings = EngineSettings {
+            compound: false,
+            codec: es_codec::es_writer::CodecOptions { es812_postings: true, ..Default::default() },
+            ..EngineSettings::default()
+        };
+        let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&m).unwrap()), settings).unwrap();
+        // more than a block of documents and of positions: the offsets go
+        // to .pay in blocks and to .pos in the tail, the skip data points
+        // into .pay
+        for i in 0..300 {
+            let doc = format!(r#"{{"body": "w{} common commonx common"}}"#, i % 3);
+            e.index(&op(&i.to_string(), doc.as_bytes())).unwrap();
+            if i == 149 {
+                e.flush(false).unwrap();
+            }
+        }
+        e.flush(false).unwrap();
+        let on_disk = files(&shard.join("index"));
+        assert!(on_disk.iter().any(|f| f == "_0_ES812Postings_0.pay"), "{on_disk:?}");
+        let read = |e: &mut Engine| -> Vec<usize> {
+            e.refresh(Scope::External).unwrap();
+            let mut reader = e.open_reader(Scope::External).unwrap();
+            let mut out = Vec::new();
+            for leaf in &mut reader.leaves {
+                let body = leaf.seg.all_postings("body").unwrap().unwrap();
+                let common = &body.iter().find(|(t, _)| t == b"common").unwrap().1;
+                for (_, freq, positions, offsets) in common {
+                    assert_eq!((*freq, positions.as_slice()), (2, &[1, 3][..]));
+                    // "wN common commonx common": the second word starts
+                    // after "wN "
+                    assert_eq!(offsets.as_slice(), &[(3, 9), (18, 24)][..]);
+                }
+                out.push(common.len());
+            }
+            out
+        };
+        assert_eq!(read(&mut e), [150, 150]);
+        e.force_merge(true, 1, false, "u").unwrap();
+        assert_eq!(read(&mut e), [300]);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
 }
