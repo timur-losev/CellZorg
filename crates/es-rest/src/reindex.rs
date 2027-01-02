@@ -5,10 +5,14 @@
 // Sources, under modules/reindex/src/main/java/org/elasticsearch/reindex/:
 //   RestReindexAction.java (buildRequest), TransportReindexAction.java,
 //   ReindexValidator.java (initialValidation, checkAllowedRemote,
-//     validateAgainstAliases, SORT_DEPRECATED_MESSAGE),
-//   Reindexer.java (doExecute, openPitAndExecute, AsyncIndexBySearchAction),
+//     validateAgainstAliases, SORT_DEPRECATED_MESSAGE, validateSliceRouting,
+//     validateNoRequiredRoutingMixedWithSlices, isDestinationSliceEnabled,
+//     existingDestinationMetadata),
+//   Reindexer.java (doExecute, openPitAndExecute, AsyncIndexBySearchAction,
+//     destinationSliceEnabled),
 //   AbstractAsyncBulkByPaginatedSearchAction.java (prepareSearchRequest)
 // and under server/src/main/java/org/elasticsearch/:
+//   action/search/SearchRequest.java (searchSlice),
 //   index/reindex/ReindexRequest.java (PARSER, validate, routingIsValid,
 //     toString, buildRemoteInfo, extractString, extractStringArray,
 //     extractStringStringMap, extractTimeValue, headersWithApiKey),
@@ -26,8 +30,10 @@
 // script's applier write_script.rs's.
 //
 // A `remote` source (allowed by reindex.remote.whitelist) is read over
-// HTTP by remote_reindex.rs. Not served: slice indexing's `_slice` (this
-// node has no slice indexing).
+// HTTP by remote_reindex.rs. Slice indexing: a source `_slice` reads one
+// slice (or `_all`) of the source; a destination `_slice` writes every
+// document to one slice, else a slice-enabled destination keeps the slice
+// each document was read from.
 
 use std::collections::BTreeMap;
 
@@ -82,6 +88,10 @@ struct Parsed {
     search_errors: Vec<String>,
     dest_index: Option<String>,
     dest_routing: Option<String>,
+    /// IndexRequest.isRoutingFromSlice of the template: `dest._slice`
+    dest_routing_from_slice: bool,
+    /// the source's `_slice` (SearchRequest.searchSlice)
+    source_slice: Option<String>,
     create: bool,
     pipeline: Option<String>,
     version_type: VersionType,
@@ -288,7 +298,18 @@ fn parse_source(req: &RestRequest, node: &JNode, parsed: &mut Parsed) -> Result<
     }
     if let Some(i) = source.iter().position(|(k, _)| k == SLICE_FIELD) {
         match &source[i].1.val {
-            JVal::Str(_) => return Err(crate::documents::slice_not_served("a reindex source")),
+            JVal::Str(value) => {
+                let value = value.clone();
+                source.remove(i);
+                if !es_data::feature_flags::slice_indexing() {
+                    return Err(EsException::illegal_argument(format!("request does not support [{SLICE_FIELD}]")));
+                }
+                if value != es_data::slice::SLICE_ALL {
+                    es_data::slice::validate_user_slice_value(&value).map_err(EsException::illegal_argument)?;
+                }
+                parsed.source_slice = Some(value);
+            }
+            // not a String: left to the search source's parser
             JVal::Null => {}
             _ => return Err(EsException::illegal_argument(format!("[{SLICE_FIELD}] must be a string value"))),
         }
@@ -316,6 +337,11 @@ fn parse_search(req: &RestRequest, parsed: &mut Parsed) -> Result<(), EsExceptio
         Err(e) if matches!(e.error_type.as_str(), "unsupported_query_exception" | "feature_not_supported") => Vec::new(),
         Err(e) => return Err(e),
     };
+    // SearchRequest.searchSlice: `_all` leaves the routing unrestricted
+    if let Some(slice) = &parsed.source_slice {
+        p.routing = (slice != es_data::slice::SLICE_ALL).then(|| slice.clone());
+        p.routing_from_slice = true;
+    }
     parsed.search = p;
     Ok(())
 }
@@ -336,8 +362,30 @@ fn parse_dest(c: &mut Cursor, parsed: &mut Parsed) -> Result<(), EsException> {
         let parsed_field = (|| -> Result<(), EsException> {
             match field {
                 "index" => parsed.dest_index = Some(text),
-                "routing" => parsed.dest_routing = Some(text),
-                "_slice" => return Err(crate::documents::slice_not_served("a reindex destination")),
+                "routing" => {
+                    if parsed.dest_routing_from_slice {
+                        return Err(EsException::illegal_argument(format!("[routing] is not allowed together with [{SLICE_FIELD}]")));
+                    }
+                    parsed.dest_routing = Some(text)
+                }
+                "_slice" => {
+                    if !es_data::feature_flags::slice_indexing() {
+                        return Err(EsException::illegal_argument(format!("request does not support [{SLICE_FIELD}]")));
+                    }
+                    if parsed.dest_routing.is_some() {
+                        return Err(EsException::illegal_argument(format!("[routing] is not allowed together with [{SLICE_FIELD}]")));
+                    }
+                    if text == es_data::slice::SLICE_ALL {
+                        return Err(EsException::illegal_argument(format!(
+                            "[{}] is not allowed for [{SLICE_FIELD}] in [dest]",
+                            es_data::slice::SLICE_ALL
+                        )));
+                    }
+                    // every reindexed document is routed to this slice
+                    es_data::slice::validate_user_slice_value(&text).map_err(EsException::illegal_argument)?;
+                    parsed.dest_routing = Some(text);
+                    parsed.dest_routing_from_slice = true;
+                }
                 // IndexRequest.opType(String)
                 "op_type" => {
                     parsed.create = match text.to_lowercase().as_str() {
@@ -438,9 +486,13 @@ fn validate(r: &Request, parsed: &Parsed) -> Result<(), EsException> {
         errors.push("index must be specified".to_string());
         return finish(errors);
     }
-    // routingIsValid
+    // routingIsValid: a destination `_slice` is a plain slice value
     if let Some(routing) = &parsed.dest_routing {
-        if routing != "keep" && routing != "discard" && !routing.starts_with('=') {
+        if parsed.dest_routing_from_slice {
+            if es_data::slice::validate_user_slice_value(routing).is_err() {
+                errors.push(format!("[{SLICE_FIELD}] must be a valid slice value"));
+            }
+        } else if routing != "keep" && routing != "discard" && !routing.starts_with('=') {
             errors.push("routing must be unset, [keep], [discard] or [=<some new value>]".to_string());
         }
     }
@@ -450,6 +502,9 @@ fn validate(r: &Request, parsed: &Parsed) -> Result<(), EsException> {
     if let Some(remote) = &parsed.remote {
         if r.slices == AUTO_SLICES || r.slices > 1 {
             errors.push(format!("reindex from remote sources doesn't support slices > 1 but was [{}]", r.slices));
+        }
+        if parsed.search.routing_from_slice {
+            errors.push(format!("reindex from remote sources doesn't support source [{SLICE_FIELD}]"));
         }
         if remote.username.is_some() && remote.password.is_none() {
             errors.push("reindex from remote source included username but not password".to_string());
@@ -486,9 +541,11 @@ fn should_auto_create(node: &Node, project: &Project, index: &str) -> Result<boo
 }
 
 /// ReindexValidator.initialValidation: the remote host against the
-/// whitelist, the destination against the source indices; the sort
-/// deprecation.
-fn initial_validation(node: &Node, parsed: &Parsed, require_alias: bool, sorts: bool) -> Result<(), EsException> {
+/// whitelist, the destination against the source indices, the slices of
+/// both; the sort deprecation. Whether the destination is slice-enabled
+/// (Reindexer.destinationSliceEnabled, false without the feature flag).
+fn initial_validation(node: &Node, parsed: &Parsed, has_script: bool, require_alias: bool, sorts: bool) -> Result<bool, EsException> {
+    let mut local_sources = Vec::new();
     if let Some(remote) = &parsed.remote {
         crate::remote_reindex::check_allowed_remote(
             &node.settings.reindex_remote_whitelist,
@@ -497,11 +554,23 @@ fn initial_validation(node: &Node, parsed: &Parsed, require_alias: bool, sorts: 
             remote.port,
         )?;
         // validateAgainstAliases: nothing to check against a remote source
-        if sorts {
-            es_data::header_warning::add_warning(SORT_DEPRECATED_MESSAGE);
-        }
-        return Ok(());
+    } else {
+        local_sources = validate_against_aliases(node, parsed, require_alias)?;
     }
+    let destination_slice_enabled = if es_data::feature_flags::slice_indexing() {
+        validate_slice_routing(node, parsed, has_script, &local_sources)?
+    } else {
+        false
+    };
+    if sorts {
+        es_data::header_warning::add_warning(SORT_DEPRECATED_MESSAGE);
+    }
+    Ok(destination_slice_enabled)
+}
+
+/// ReindexValidator.validateAgainstAliases: the destination (its write
+/// index) is none of the source indices; the local source indices.
+fn validate_against_aliases(node: &Node, parsed: &Parsed, require_alias: bool) -> Result<Vec<String>, EsException> {
     let project = Project::from_node(node)?;
     let mut target = parsed.dest_index.clone().expect("validated");
     if require_alias && !project.has_alias(&target) {
@@ -530,11 +599,95 @@ fn initial_validation(node: &Node, parsed: &Parsed, require_alias: bool, sorts: 
         if names.iter().any(|n| *n == target) {
             return Err(EsException::validation(&[format!("reindex cannot write into an index its reading from [{target}]")]));
         }
+        return Ok(names);
     }
-    if sorts {
-        es_data::header_warning::add_warning(SORT_DEPRECATED_MESSAGE);
+    Ok(Vec::new())
+}
+
+/// MappingLookup.routingRequired of an index's stored mapping
+fn routing_required(meta: &crate::resolver::IndexMeta) -> bool {
+    let mapping = meta.mapping.as_ref().and_then(|m| m.get("_doc").or(Some(m)));
+    mapping.and_then(|m| m.get("_routing")).and_then(|r| r.get("required")).is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"))
+}
+
+/// ReindexValidator.validateSliceRouting: a destination `_slice` only into
+/// a slice-enabled destination; a slice-enabled destination takes no
+/// `routing` and needs its slices from `dest._slice`, the source's slices
+/// or a script; slices never mixed with indices that require a routing
+/// (validateNoRequiredRoutingMixedWithSlices). Whether the destination is
+/// slice-enabled (isDestinationSliceEnabled).
+fn validate_slice_routing(node: &Node, parsed: &Parsed, has_script: bool, local_sources: &[String]) -> Result<bool, EsException> {
+    let project = Project::from_node(node)?;
+    let destination = parsed.dest_index.as_deref().expect("validated");
+    // existingDestinationMetadata: none for an index auto-create makes
+    let existing = if should_auto_create(node, &project, destination)? {
+        None
+    } else {
+        let write =
+            crate::resolver::concrete_write_index(&project, IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED, destination, true)?;
+        Some(write.and_then(|w| project.indices.get(&w).cloned()))
+    };
+    let destination_slice_enabled = match &existing {
+        Some(meta) => meta.as_ref().is_some_and(|m| m.slice_enabled()),
+        // the settings of the templates that would create it
+        None => match node.indices.as_ref() {
+            Some(indices) => matches!(
+                indices.creation_template_setting(destination, es_index::settings::INDEX_SLICE_ENABLED)?,
+                Some(es_codec::index_metadata::SettingValue::Str(v)) if v == "true"
+            ),
+            None => false,
+        },
+    };
+    let dest_slice_provided = parsed.dest_routing_from_slice;
+    let source_slice_mode = parsed.search.routing_from_slice;
+    // validateNoRequiredRoutingMixedWithSlices
+    let mut any_source_slice_enabled = false;
+    let mut source_requires_routing = false;
+    for name in local_sources {
+        let Some(meta) = project.indices.get(name) else {
+            continue;
+        };
+        if meta.slice_enabled() {
+            any_source_slice_enabled = true;
+        } else if routing_required(meta) {
+            source_requires_routing = true;
+        }
     }
-    Ok(())
+    if source_slice_mode || dest_slice_provided || destination_slice_enabled || any_source_slice_enabled {
+        if source_requires_routing {
+            return Err(EsException::illegal_argument(
+                "reindex from an index that requires [routing] is not supported when a [_slice] is involved; slice-enabled indices and \
+                 indices with required [routing] must not be mixed",
+            ));
+        }
+        if !destination_slice_enabled && existing.flatten().is_some_and(|m| routing_required(&m)) {
+            return Err(EsException::illegal_argument(format!(
+                "reindex into destination [{destination}] that requires [routing] is not supported when a [_slice] is involved; \
+                 slice-enabled indices and indices with required [routing] must not be mixed"
+            )));
+        }
+    }
+    let slice_enabled = es_index::settings::INDEX_SLICE_ENABLED;
+    if dest_slice_provided && !destination_slice_enabled {
+        return Err(EsException::illegal_argument(format!(
+            "[{SLICE_FIELD}] is not allowed in [dest] when [{slice_enabled}] is false for destination [{destination}]"
+        )));
+    }
+    if destination_slice_enabled {
+        if !dest_slice_provided && parsed.dest_routing.is_some() {
+            return Err(EsException::illegal_argument(format!(
+                "[routing] is not allowed in [dest] when [{slice_enabled}] is true for destination [{destination}], use [{SLICE_FIELD}] instead"
+            )));
+        }
+        // documents left without a slice fail as they are indexed
+        if !dest_slice_provided && !source_slice_mode && !has_script {
+            return Err(EsException::illegal_argument(format!(
+                "[{SLICE_FIELD}] is required in [dest] when [{slice_enabled}] is true for destination [{destination}] unless the source \
+                 is read with [{SLICE_FIELD}] or a script assigns [{SLICE_FIELD}]"
+            )));
+        }
+    }
+    Ok(destination_slice_enabled)
 }
 
 /// IndexMode.idTransformerForReindex of the destination: a time_series
@@ -569,6 +722,8 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
         search_errors: Vec::new(),
         dest_index: None,
         dest_routing: None,
+        dest_routing_from_slice: false,
+        source_slice: None,
         create: false,
         pipeline: None,
         version_type: VersionType::Internal,
@@ -607,7 +762,7 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
     r.has_stored_fields = parsed.search.stored_fields.is_some();
     r.has_slice = crate::bulk_by_query::body_has(body, "slice")?;
     validate(&r, &parsed)?;
-    initial_validation(node, &parsed, require_alias, sorts)?;
+    let destination_slice_enabled = initial_validation(node, &parsed, r.script.is_some(), require_alias, sorts)?;
     if r.has_slice {
         // Reindexer.normalizeRequestOnOpeningPit: a manual slice of a
         // point in time slices by _id, without the shard optimization
@@ -626,6 +781,8 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
         drop_id: drops_id(node, &project, &dest_index)?,
         index: dest_index,
         routing: parsed.dest_routing.clone(),
+        routing_from_slice: parsed.dest_routing_from_slice,
+        slice_enabled: destination_slice_enabled,
         create: parsed.create,
         pipeline: parsed.pipeline.clone(),
         version_type: parsed.version_type,

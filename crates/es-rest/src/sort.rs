@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/SliceIdFieldMapper.java (fielddataBuilder),
 //   index/mapper/AbstractScriptFieldType.java and the {Keyword,Long,Double,Date,Boolean,Ip}ScriptFieldType
 //     fielddataBuilder (a runtime field's sort), search/lookup/SearchLookup.java (getForField)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
@@ -1470,7 +1471,11 @@ fn build_mapped(
     let resolved = if METADATA_FIELDS.contains(&meta) && (mapping.time_series.is_some() || !time_series_field) {
         match meta {
             // TsidExtractingIdFieldMapper's field type in a time_series
-            // index, else IdFieldMapper's (indices.id_field_data.enabled)
+            // index, else IdFieldMapper's (indices.id_field_data.enabled);
+            // SliceIdFieldMapper's in a slice-enabled one
+            "_id" if mapping.slice_enabled => {
+                return Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in slice-enabled indices."))
+            }
             "_id" if mapping.time_series.is_some() => {
                 return Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices"))
             }

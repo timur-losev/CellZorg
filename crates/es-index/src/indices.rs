@@ -27,6 +27,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (validateDoesNotShadow)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (validate)
 //   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java (shouldAutoCreate: the template step)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexTemplateService.java
+//     (resolveSettings: the setting a new index takes from its templates)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (reloadSearchAnalyzers),
 //     index/analysis/AnalysisRegistry.java (reloadAnalyzerInPlace), and the load of search analyzers
 //     before a shard recovers (IndicesService's beforeIndexShardRecovery listener)
@@ -2763,6 +2765,22 @@ impl IndicesService {
         })
     }
 
+    /// The value of setting `key` a new index of this name takes from its
+    /// templates (MetadataIndexTemplateService.resolveSettings of the
+    /// composable template, else of the legacy ones, the highest order
+    /// winning): ReindexValidator.isDestinationSliceEnabled's lookup.
+    pub fn creation_template_setting(&self, name: &str, key: &str) -> Result<Option<SettingValue>, EsException> {
+        use crate::index_templates::CreationTemplates;
+        let gateway = self.gateway.lock().unwrap();
+        Ok(match crate::index_templates::creation_templates(&gateway, name)? {
+            CreationTemplates::Composable { template, templates, .. } => {
+                crate::index_templates::resolve_settings(&template, &templates)?.get(key).cloned().flatten()
+            }
+            CreationTemplates::Legacy(list) => list.iter().find_map(|(_, t)| t.settings.get(key)).cloned().flatten(),
+            CreationTemplates::None => None,
+        })
+    }
+
     fn create_index_with(
         &self,
         req: &CreateIndexRequest,
@@ -3093,7 +3111,10 @@ impl IndicesService {
         }
         crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
         check_synthetic_mapping(&mapping)?;
-        let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name)?;
+        // no mapping given in a standard index: an empty lookup
+        let standard = settings.mode.as_deref().is_none_or(|m| m.eq_ignore_ascii_case("standard"));
+        let empty_lookup = mapping_bytes.is_none() && standard;
+        let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name, empty_lookup)?;
         let mut engine_settings = sorted_engine_settings(index_sort);
         // the codec reads the mode too (the time series doc values format,
         // the synthetic _id's bloom filter)
@@ -4819,7 +4840,7 @@ fn sorted_engine_settings(index_sort: Vec<core_codec_lucene::index_sort::SortFie
 /// The engine settings of an existing index's shards.
 fn index_engine_settings(meta: &IndexMetadata, mapping: &Mapping) -> Result<EngineSettings, EsException> {
     let specs = index_sort_specs(meta)?;
-    let mut settings = sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name)?);
+    let mut settings = sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name, false)?);
     settings.codec = crate::settings::codec_options(&|k| meta.setting(k).map(str::to_string))?;
     settings.apply_translog(&crate::translog_settings::translog_settings(&|k| meta.setting(k).map(str::to_string))?);
     settings.auto_throttle = crate::merge_scheduler::auto_throttle(&|k| meta.setting(k).map(str::to_string));

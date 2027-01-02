@@ -24,7 +24,9 @@
 //     Strings, Dates)
 //   index/fielddata/plain/BinaryIndexFieldData.java (a ColumNAR keyword's
 //     values as its blob reads them)
-//   search/lookup/LeafDocLookup.java (doc[field], getScriptField)
+//   search/lookup/LeafDocLookup.java (doc[field], getScriptField),
+//   index/mapper/ProvidedIdFieldMapper.java, index/mapper/SliceIdFieldMapper.java
+//     (the _id field type's fielddataBuilder refusals)
 //   search/lookup/{LeafStoredFieldsLookup,FieldLookup}.java (params._fields)
 //   index/mapper/{Number,Keyword,Boolean,Ip,Date}FieldMapper.java (valueForDisplay)
 //   script/DateFieldScript.java (Parse)
@@ -580,6 +582,24 @@ pub(crate) fn compile_for(
             source_stored: map.source_stored,
             binary_split: None,
         });
+    }
+    // the _id field type, whose field data is refused: IdFieldType's behind
+    // indices.id_field_data.enabled (off), SliceIdFieldType's in a
+    // slice-enabled index (a columnar _id's BinaryIndexFieldData serves)
+    if map.slice_enabled || (!map.columnar_id && !map.time_series) {
+        let id = FieldDoc {
+            kind: FieldKind::Id,
+            type_name: if map.slice_enabled { SLICE_ID_TYPE } else { "_id" },
+            vector: None,
+            text_fielddata: None,
+            doc_values: false,
+            source: None,
+            synthetic: None,
+            flattened: None,
+            source_stored: map.source_stored,
+            binary_split: None,
+        };
+        fields.insert("_id".to_string(), id);
     }
     Ok(ScoreScript {
         context,
@@ -1644,6 +1664,10 @@ impl Values {
 
 const SERVER: &str = "org.elasticsearch.server@9.6.0/org.elasticsearch";
 
+/// The type name the script lookup gives SliceIdFieldMapper's _id field
+/// type (only to tell its refusal from IdFieldType's; never shown)
+const SLICE_ID_TYPE: &str = "_id (slice-enabled)";
+
 /// CustomBinaryDocValuesField's blob: a vint count, then each value as a
 /// vint length and its bytes
 fn binary_values(blob: &[u8]) -> Result<Vec<Rc<[u8]>>, Cause> {
@@ -2017,6 +2041,33 @@ impl Leaf<'_> {
             &format!("{SERVER}.search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)"),
         ]
         .map(|s| s.to_string());
+        // the _id field type's fielddataBuilder, as getForField loads it
+        if let Some(f) = self.field_doc(field).filter(|f| matches!(f.kind, FieldKind::Id) && !f.doc_values) {
+            let (mapper, reason) = if f.type_name == SLICE_ID_TYPE {
+                (
+                    "SliceIdFieldMapper$SliceIdFieldType.fielddataBuilder(SliceIdFieldMapper.java:64)",
+                    "Fielddata is not supported on [_id] field in slice-enabled indices.",
+                )
+            } else {
+                (
+                    "ProvidedIdFieldMapper$IdFieldType.fielddataBuilder(ProvidedIdFieldMapper.java:165)",
+                    "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: \
+                     indices.id_field_data.enabled",
+                )
+            };
+            let mut c = illegal(reason);
+            c.frames = vec![
+                format!("{SERVER}.index.mapper.{mapper}"),
+                format!("{SERVER}.index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)"),
+                format!("{SERVER}.index.IndexService.loadFielddata(IndexService.java:1474)"),
+                format!("{SERVER}.index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)"),
+                format!("{SERVER}.search.lookup.SearchLookup.getForField(SearchLookup.java:160)"),
+                format!("{SERVER}.search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)"),
+                lookup_frames[1].clone(),
+                lookup_frames[2].clone(),
+            ];
+            return Err(c);
+        }
         let Some(f) = self.field_doc(field) else {
             self.refuse_unmapped(field)?;
             let mut c = illegal(format!("No field found for [{field}] in mapping"));

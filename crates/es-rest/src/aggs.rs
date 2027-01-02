@@ -36,7 +36,7 @@
 //   (and server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedNumericIndexFieldData.java:
 //   NanoSecondFieldData.getLongValues)
 //   (and server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java: failIfNoDocValues;
-//   index/mapper/{IdFieldMapper,TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,
+//   index/mapper/{IdFieldMapper,SliceIdFieldMapper,TsidExtractingIdFieldMapper,TimeSeriesIdFieldMapper,
 //   TimeSeriesRoutingHashFieldMapper}.java: fielddataBuilder, docValueFormat;
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
 //   support/AbstractXContentParser}.java: field failures, intValue)
@@ -2091,10 +2091,13 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     // (TsidExtractingIdFieldMapper's in a time_series index, else
     // IdFieldMapper's, behind indices.id_field_data.enabled, which is off)
     // (ColumnarIdFieldType's BinaryIndexFieldData serves a columnar _id)
-    if kind == FieldKind::Id && !types.columnar_id() {
+    // (SliceIdFieldType's refuses it in a slice-enabled index)
+    if kind == FieldKind::Id && (types.slice_enabled() || !types.columnar_id()) {
         return Err(DslError {
             kind: "illegal_argument_exception",
-            reason: if types.time_series() {
+            reason: if types.slice_enabled() {
+                "Fielddata is not supported on [_id] field in slice-enabled indices."
+            } else if types.time_series() {
                 "Fielddata is not supported on [_id] field in [time_series] indices"
             } else {
                 "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled"

@@ -7,8 +7,9 @@
 //   Metadata.java (FieldProperty.check, checkType, LONGABLE_NUMBER,
 //     stringSetValidator, getString, getNumber, getNow),
 //   UpdateByQueryMetadata.java, ReindexMetadata.java (the properties
-//     without the slice indexing feature, getVersion, versionChanged,
-//     indexChanged, idChanged, routingChanged),
+//     with and without the slice indexing feature, put, remove, get,
+//     getVersion, versionChanged, indexChanged, idChanged,
+//     routingChangedWithSlice, isRoutingFromSlice),
 //   WriteScript.java, UpdateByQueryScript.java, ReindexScript.java,
 //   UpdateCtxMap.java, UpsertCtxMap.java, UpdateMetadata.java,
 //   UpsertMetadata.java, UpdateScript.java, IngestScript.java,
@@ -127,6 +128,8 @@ const INDEX: &str = "_index";
 const ID: &str = "_id";
 const VERSION: &str = "_version";
 const ROUTING: &str = "_routing";
+/// SliceIndexing.FIELD_NAME
+const SLICE: &str = "_slice";
 const OP: &str = "op";
 const NOW: &str = "_now";
 const TYPE: &str = "_type";
@@ -164,9 +167,10 @@ const fn prop(kind: Kind, nullable: bool, writable: bool) -> Property {
     Property { kind, nullable, writable, ops: false, version_type: false }
 }
 
-/// UpdateByQueryMetadata.PROPERTIES, ReindexMetadata.PROPERTIES (the
-/// slice indexing feature off), UpdateMetadata.PROPERTIES and
-/// UpsertMetadata.PROPERTIES: None for a key that is no metadata
+/// UpdateByQueryMetadata.PROPERTIES, ReindexMetadata.PROPERTIES (with
+/// `_slice` under the slice indexing feature flag), UpdateMetadata
+/// .PROPERTIES and UpsertMetadata.PROPERTIES: None for a key that is no
+/// metadata
 fn property(flavor: Flavor, key: &str) -> Option<Property> {
     use Kind::*;
     Some(match (flavor, key) {
@@ -194,6 +198,7 @@ fn property(flavor: Flavor, key: &str) -> Option<Property> {
         (Flavor::Reindex, ID) => prop(Object, true, true),
         (Flavor::Reindex, VERSION) => prop(Long, true, true),
         (Flavor::Reindex, ROUTING) => prop(String, true, true),
+        (Flavor::Reindex, SLICE) if es_data::feature_flags::slice_indexing() => prop(String, true, true),
         _ => return None,
     })
 }
@@ -339,6 +344,9 @@ fn check_type(p: Property, key: &str, value: &PValue) -> Result<(), Cause> {
 struct Metadata {
     flavor: Flavor,
     map: Vec<(String, PValue)>,
+    /// ReindexMetadata.routingFromSlice: the routing was last set through
+    /// `_slice`
+    routing_from_slice: bool,
     /// an ingest document's timestamp (IngestDocMetadata.timestamp), in
     /// epoch seconds and nanoseconds
     timestamp: Option<(i64, u32)>,
@@ -350,7 +358,26 @@ impl Metadata {
     }
 
     fn get(&self, key: &str) -> PValue {
+        // ReindexMetadata.get: `_slice` reads the routing
+        let key = if key == SLICE && self.slice_routed() { ROUTING } else { key };
         self.map.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or(PValue::Null)
+    }
+
+    /// ReindexMetadata with the slice indexing feature: `_routing` and
+    /// `_slice` are one value
+    fn slice_routed(&self) -> bool {
+        self.flavor == Flavor::Reindex && es_data::feature_flags::slice_indexing()
+    }
+
+    /// Metadata's map put, with no check
+    fn put_unchecked(&mut self, key: &str, value: PValue) -> PValue {
+        match self.map.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => std::mem::replace(v, value),
+            None => {
+                self.map.push((key.to_string(), value));
+                PValue::Null
+            }
+        }
     }
 
     fn contains_key(&self, key: &str) -> bool {
@@ -359,6 +386,17 @@ impl Metadata {
 
     /// Metadata.put: an unavailable key is BAD_KEY, which no update passes
     fn put(&mut self, key: &str, value: PValue) -> Result<PValue, Cause> {
+        if (key == ROUTING || key == SLICE) && self.slice_routed() {
+            // ReindexMetadata.put: both keys set, checked as the routing
+            let p = property(self.flavor, ROUTING).expect("a reindex property");
+            if let Err(c) = check(p, MapOp::Update, ROUTING, &value) {
+                return Err(with_frames(c, &["Metadata.put(Metadata.java:218)", "ReindexMetadata.put(ReindexMetadata.java:103)"]));
+            }
+            let previous = self.put_unchecked(ROUTING, value.clone());
+            self.put_unchecked(SLICE, value);
+            self.routing_from_slice = key == SLICE;
+            return Ok(previous);
+        }
         let checked = match property(self.flavor, key) {
             Some(p) => check(p, MapOp::Update, key, &value),
             None => Err(with_frames(illegal(format!("{key} cannot be updated")), &["Metadata$FieldProperty.check(Metadata.java:363)"])),
@@ -370,16 +408,26 @@ impl Metadata {
                 _ => c,
             });
         }
-        Ok(match self.map.iter_mut().find(|(k, _)| k == key) {
-            Some((_, v)) => std::mem::replace(v, value),
-            None => {
-                self.map.push((key.to_string(), value));
-                PValue::Null
-            }
-        })
+        Ok(self.put_unchecked(key, value))
     }
 
     fn remove(&mut self, key: &str) -> Result<PValue, Cause> {
+        if (key == ROUTING || key == SLICE) && self.slice_routed() {
+            // ReindexMetadata.remove: both keys, checked as the routing
+            let p = property(self.flavor, ROUTING).expect("a reindex property");
+            if let Err(c) = check(p, MapOp::Remove, ROUTING, &PValue::Null) {
+                return Err(with_frames(c, &["Metadata.remove(Metadata.java:255)", "ReindexMetadata.remove(ReindexMetadata.java:114)"]));
+            }
+            let previous = match self.map.iter().position(|(k, _)| k == ROUTING) {
+                Some(at) => self.map.remove(at).1,
+                None => PValue::Null,
+            };
+            if let Some(at) = self.map.iter().position(|(k, _)| k == SLICE) {
+                self.map.remove(at);
+            }
+            self.routing_from_slice = false;
+            return Ok(previous);
+        }
         let checked = match property(self.flavor, key) {
             Some(p) => check(p, MapOp::Remove, key, &PValue::Null),
             None => Err(with_frames(illegal(format!("{key} cannot be removed")), &["Metadata$FieldProperty.check(Metadata.java:379)"])),
@@ -1182,7 +1230,7 @@ impl Applier {
     /// unmodifiable ctx map.
     pub(crate) fn condition(&self, doc: &crate::ingest_doc::IngestDoc) -> Result<bool, EsException> {
         let (map, source) = Self::ingest_ctx(doc)?;
-        let metadata = Metadata { flavor: Flavor::Ingest, map, timestamp: Some(doc.now()) };
+        let metadata = Metadata { flavor: Flavor::Ingest, map, timestamp: Some(doc.now()), routing_from_slice: false };
         let ctx = CtxMap { metadata: RefCell::new(metadata), source: Rc::new(RefCell::new(source)), conditional: true };
         let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: "org.elasticsearch.ingest.IngestDocument$UnmodifiableIngestData" }));
         let result = self.script.execute(&[self.params.clone(), ctx_value], &ctx).map_err(crate::script_score::script_exception)?;
@@ -1222,7 +1270,7 @@ impl Applier {
             }
         }
         let ctx = CtxMap {
-            metadata: RefCell::new(Metadata { flavor: self.flavor, map, timestamp }),
+            metadata: RefCell::new(Metadata { flavor: self.flavor, map, timestamp, routing_from_slice: false }),
             source: Rc::new(RefCell::new(source)),
             conditional: self.conditional,
         };
@@ -1241,14 +1289,17 @@ impl Applier {
         let source = source_as_map(&item.source, false)?;
         // UpdateByQueryMetadata / ReindexMetadata.metadataMap
         let routing = hit.routing.map(PValue::str).unwrap_or(PValue::Null);
-        let map = vec![
+        let mut map = vec![
             (INDEX.to_string(), PValue::str(hit.index)),
             (ID.to_string(), PValue::str(hit.id)),
             (VERSION.to_string(), PValue::Long(hit.version)),
-            (ROUTING.to_string(), routing),
-            (OP.to_string(), PValue::str("index")),
-            (NOW.to_string(), PValue::Long(now_millis())),
+            (ROUTING.to_string(), routing.clone()),
         ];
+        if self.flavor == Flavor::Reindex && es_data::feature_flags::slice_indexing() {
+            map.push((SLICE.to_string(), routing));
+        }
+        map.push((OP.to_string(), PValue::str("index")));
+        map.push((NOW.to_string(), PValue::Long(now_millis())));
         let (metadata, source) = self.run(map, source, None).map_err(Ran::into_exception)?;
         // request.setSource(ctxMap.getSource())
         ensure_no_self_references(&source, &metadata, "")?;
@@ -1403,10 +1454,12 @@ fn update_reindex_request(hit: &HitMeta, metadata: &Metadata, item: &mut WriteIt
             Some(v) => item.version = v,
         }
     }
-    // routingChanged (no slice indexing: never routed by a slice)
+    // routingChangedWithSlice: the routing, or how it was set (a script
+    // that leaves a slice it was given unset still writes it as routing)
     let routing = metadata.get_string(ROUTING);
-    if routing.as_deref() != hit.routing {
+    if routing.as_deref() != hit.routing || metadata.routing_from_slice != item.routing_from_slice {
         item.routing = routing;
+        item.routing_from_slice = metadata.routing_from_slice;
     }
     Ok(())
 }

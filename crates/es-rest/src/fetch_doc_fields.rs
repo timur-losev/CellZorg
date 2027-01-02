@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/SliceIdFieldMapper.java (fielddataBuilder),
 //   index/mapper/AbstractScriptFieldType.java (valueFetcher, docValueFormat: a runtime field's doc values)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder; docValueFormat)
@@ -774,6 +775,8 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     }
     if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
         return match name {
+            // SliceIdFieldMapper's field type
+            "_id" if mapping.slice_enabled => Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in slice-enabled indices.")),
             // TsidExtractingIdFieldMapper's field type
             "_id" if mapping.time_series.is_some() => Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices")),
             // ColumnarIdFieldType's BinaryIndexFieldData (its format:

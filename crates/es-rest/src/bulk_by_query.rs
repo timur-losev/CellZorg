@@ -16,6 +16,7 @@
 //   BulkByPaginatedSearchParallelizationHelper.java (countSlicesBasedOnShards,
 //     sendSubRequests, sliceIntoSubRequests),
 //   ClientScrollablePaginatedHitSource.java, ScrollablePaginatedHitSource.java,
+//   ClientHit.java (getRouting: a slice-enabled index's `_slice`),
 //   ClientPitPaginatedHitSource.java, PitPaginatedHitSource.java (the reindex's
 //     point in time: search_after, the cached total, the keep alive),
 //   Reindexer.java (AsyncIndexBySearchAction.buildRequest, copyRouting,
@@ -130,8 +131,12 @@ impl Kind {
 #[derive(Clone)]
 pub(crate) struct Dest {
     pub(crate) index: String,
-    /// unset, `keep`, `discard` or `=<routing>`
+    /// unset, `keep`, `discard` or `=<routing>`; or a slice
     pub(crate) routing: Option<String>,
+    /// IndexRequest.isRoutingFromSlice: `dest._slice`
+    pub(crate) routing_from_slice: bool,
+    /// Reindexer.destinationSliceEnabled
+    pub(crate) slice_enabled: bool,
     /// op_type create
     pub(crate) create: bool,
     pub(crate) pipeline: Option<String>,
@@ -1025,7 +1030,12 @@ fn read_page(response: &Response) -> Result<Page, EsException> {
             source: sources.next().flatten(),
             index: h["_index"].as_str().unwrap_or_default().to_string(),
             id: h["_id"].as_str().unwrap_or_default().to_string(),
-            routing: h["_routing"].as_str().map(str::to_string),
+            // ClientHit.getRouting: a slice-enabled index shows `_slice`
+            routing: h["_routing"]
+                .as_str()
+                .or_else(|| h["_slice"].as_str())
+                .or_else(|| h["fields"]["_slice"][0].as_str())
+                .map(str::to_string),
             seq_no: h["_seq_no"].as_i64().unwrap_or(es_codec::translog_ops::UNASSIGNED_SEQ_NO),
             primary_term: h["_primary_term"].as_i64().unwrap_or(0),
             version: h["_version"].as_i64().unwrap_or(-1),
@@ -1204,7 +1214,7 @@ fn run_batches(
                     }
                 };
                 let item = match (r.kind, &r.dest) {
-                    (Kind::Reindex, Some(dest)) => reindex_item(dest, hit, source.unwrap_or_default()),
+                    (Kind::Reindex, Some(dest)) => reindex_item(dest, r.search.routing_from_slice, hit, source.unwrap_or_default()),
                     _ => {
                         let mut item = WriteItem::new(hit.index.clone());
                         item.id = Some(hit.id.clone());
@@ -1215,7 +1225,9 @@ fn run_batches(
                                 item.pipeline = r.pipeline.clone();
                             }
                         }
+                        // copyRouting: the slice provenance of the search's
                         item.routing = hit.routing.clone();
+                        item.routing_from_slice = r.search.routing_from_slice;
                         item.if_seq_no = hit.seq_no;
                         item.if_primary_term = hit.primary_term;
                         item
@@ -1349,8 +1361,9 @@ fn pit_body(base: &[u8], id: &str, keep_alive_ms: i64, search_after: Option<&Val
 
 /// Reindexer.AsyncIndexBySearchAction.buildRequest with copyRouting: the
 /// hit's source indexed into the destination, under its id, with the
-/// destination's options.
-fn reindex_item(dest: &Dest, hit: &Hit, source: Vec<u8>) -> WriteItem {
+/// destination's options. `source_slice_mode`: the source is read with
+/// `_slice`.
+fn reindex_item(dest: &Dest, source_slice_mode: bool, hit: &Hit, source: Vec<u8>) -> WriteItem {
     use es_index::version_type::VersionType;
     let mut item = WriteItem::new(dest.index.clone());
     // internal versioning copies the destination's version (any); else
@@ -1364,10 +1377,25 @@ fn reindex_item(dest: &Dest, hit: &Hit, source: Vec<u8>) -> WriteItem {
     item.pipeline = dest.pipeline.clone();
     item.create = dest.create;
     item.require_alias = dest.require_alias;
-    item.routing = match dest.routing.as_deref() {
-        None | Some("keep") => hit.routing.clone(),
-        Some("discard") => None,
-        Some(spec) => spec.strip_prefix('=').map(str::to_string),
+    (item.routing, item.routing_from_slice) = if dest.routing_from_slice {
+        // a destination `_slice` routes every document to it
+        (dest.routing.clone(), true)
+    } else if source_slice_mode && dest.routing.is_none() {
+        // read by slice with no routing asked for: a slice-enabled
+        // destination keeps each document's slice, another drops it (ids
+        // of several slices may then collide)
+        if dest.slice_enabled {
+            (hit.routing.clone(), true)
+        } else {
+            (None, false)
+        }
+    } else {
+        let routing = match dest.routing.as_deref() {
+            None | Some("keep") => hit.routing.clone(),
+            Some("discard") => None,
+            Some(spec) => spec.strip_prefix('=').map(str::to_string),
+        };
+        (routing, false)
     };
     item
 }
@@ -1418,10 +1446,12 @@ fn auto_slices(node: &Node, r: &Request) -> Result<i32, EsException> {
         };
         least = Some(least.map_or(shards, |l| l.min(shards)));
     }
-    let least = least.unwrap_or(1);
-    if r.search.routing.is_some() && least > 1 {
-        // the search shards a routing selects
-        return Err(EsException::not_supported("[slices=auto] with [routing] over indices of several shards is not supported yet"));
+    let mut least = least.unwrap_or(1);
+    if r.search.routing.is_some() || r.search.routing_from_slice {
+        // the shards the routing (or the slices) selects: the groups of
+        // a search shards request with it
+        let (_, targets) = node.search_shard_ids(r.index.as_deref(), r.search.routing.as_deref(), r.search.routing_from_slice, options)?;
+        least = targets.iter().map(|(_, shards)| shards.len()).min().unwrap_or(1);
     }
     Ok(least.min(AUTO_SLICE_CEILING) as i32)
 }
@@ -1789,6 +1819,10 @@ fn open_pit(node: &Node, search_req: &RestRequest, r: &Request, keep_alive_ms: i
     params.insert("index".to_string(), r.index.clone().unwrap_or_default());
     params.insert("keep_alive".to_string(), format!("{keep_alive_ms}ms"));
     params.insert("allow_partial_search_results".to_string(), "false".to_string());
+    // a source `_slice` opens the point in time over its shards
+    if let Some(slice) = es_data::slice::to_search_slice(r.search.routing.as_deref(), r.search.routing_from_slice) {
+        params.insert("_slice".to_string(), slice);
+    }
     let body = match &r.index_filter {
         Some(query) => serde_json::json!({ "index_filter": query }).to_string().into_bytes(),
         None => Vec::new(),
@@ -1866,15 +1900,28 @@ mod tests {
             version_type,
             require_alias: false,
             drop_id: false,
+            routing_from_slice: false,
+            slice_enabled: false,
         };
-        let item = reindex_item(&dest(None, VersionType::Internal), &hit, b"{}".to_vec());
+        let item = reindex_item(&dest(None, VersionType::Internal), false, &hit, b"{}".to_vec());
         assert_eq!((item.index.as_str(), item.id.as_deref(), item.routing.as_deref()), ("dst", Some("1"), Some("r")));
         assert_eq!(item.version, es_index::version_type::MATCH_ANY);
         assert_eq!(item.if_seq_no, es_codec::translog_ops::UNASSIGNED_SEQ_NO);
-        assert_eq!(reindex_item(&dest(Some("keep"), VersionType::Internal), &hit, Vec::new()).routing.as_deref(), Some("r"));
-        assert_eq!(reindex_item(&dest(Some("discard"), VersionType::Internal), &hit, Vec::new()).routing, None);
-        assert_eq!(reindex_item(&dest(Some("=x"), VersionType::Internal), &hit, Vec::new()).routing.as_deref(), Some("x"));
-        let external = reindex_item(&dest(None, VersionType::External), &hit, Vec::new());
+        assert_eq!(reindex_item(&dest(Some("keep"), VersionType::Internal), false, &hit, Vec::new()).routing.as_deref(), Some("r"));
+        assert_eq!(reindex_item(&dest(Some("discard"), VersionType::Internal), false, &hit, Vec::new()).routing, None);
+        assert_eq!(reindex_item(&dest(Some("=x"), VersionType::Internal), false, &hit, Vec::new()).routing.as_deref(), Some("x"));
+        let external = reindex_item(&dest(None, VersionType::External), false, &hit, Vec::new());
         assert_eq!((external.version, external.version_type), (7, VersionType::External));
+        // Reindexer.copyRouting with slices
+        let sliced = |d: Dest, source_slice_mode| {
+            let i = reindex_item(&d, source_slice_mode, &hit, Vec::new());
+            (i.routing, i.routing_from_slice)
+        };
+        let to_slice = Dest { routing_from_slice: true, slice_enabled: true, ..dest(Some("s"), VersionType::Internal) };
+        assert_eq!(sliced(to_slice, true), (Some("s".into()), true));
+        let slice_enabled = Dest { slice_enabled: true, ..dest(None, VersionType::Internal) };
+        assert_eq!(sliced(slice_enabled, true), (Some("r".into()), true));
+        assert_eq!(sliced(dest(None, VersionType::Internal), true), (None, false));
+        assert_eq!(sliced(dest(Some("keep"), VersionType::Internal), true), (Some("r".into()), false));
     }
 }

@@ -8,6 +8,7 @@
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java (incl. IndexSortConfigDefaults.getSortDefault)
+//   server/src/main/java/org/elasticsearch/index/mapper/SliceIdFieldMapper.java (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/IndexVersions.java (LOGSB_OPTIONAL_SORTING_ON_HOST_NAME and its backport)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexNumericFieldData.java (indexSort)
 //   server/src/main/java/org/elasticsearch/index/fielddata/IndexFieldData.java (missingObject)
@@ -375,7 +376,9 @@ fn invalid_sort_field(field: &str) -> EsException {
 }
 
 /// IndexSortConfig.buildIndexSort for the index `index` with this mapping.
-pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> Result<Vec<SortField>, EsException> {
+/// `empty_lookup`: the index is created with no mapping, and its lookup
+/// (MappingLookup.EMPTY) has no field, a metadata field's neither.
+pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str, empty_lookup: bool) -> Result<Vec<SortField>, EsException> {
     let mut sort = Vec::with_capacity(specs.len());
     for s in specs {
         let field = s.field.as_str();
@@ -394,7 +397,10 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             continue;
         }
         let Some(ft) = mapping.lookup(field) else {
-            return Err(metadata_field_failure(field));
+            if empty_lookup {
+                return Err(EsException::illegal_argument(format!("unknown index sort field:[{field}]")));
+            }
+            return Err(metadata_field_failure(field, mapping.slice_enabled));
         };
         // MappedFieldType.failIfNoDocValues, under fielddataBuilder
         let no_doc_values = || {
@@ -569,8 +575,10 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
 /// buildIndexSort for a name the mapping has no field for: the metadata
 /// fields MapperService resolves fail on their field data (or sort through
 /// a custom comparator); anything else is unknown.
-fn metadata_field_failure(field: &str) -> EsException {
+fn metadata_field_failure(field: &str, slice_enabled: bool) -> EsException {
     match field {
+        // SliceIdFieldMapper's field type
+        "_id" if slice_enabled => docvalues_not_found(field, "Fielddata is not supported on [_id] field in slice-enabled indices.".to_string()),
         "_id" => docvalues_not_found(
             field,
             "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster \

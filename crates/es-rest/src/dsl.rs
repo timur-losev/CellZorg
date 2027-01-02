@@ -797,6 +797,12 @@ impl FieldTypes<'_> {
         &m.dimensions
     }
 
+    /// The index is slice-enabled (index.slice.enabled)
+    pub fn slice_enabled(&self) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        m.slice_enabled
+    }
+
     /// The index keeps _id in binary doc values (ProvidedIdFieldMapper
     /// Mode.COLUMNAR)
     pub fn columnar_id(&self) -> bool {

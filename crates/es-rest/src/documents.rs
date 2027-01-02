@@ -150,15 +150,6 @@ pub fn parse_routing_or_slice(req: &RestRequest) -> Result<(Option<String>, bool
     })
 }
 
-/// The refusal of a `_slice` on an API whose slice handling is not served
-/// yet: Elasticsearch's own with the slice_indexing feature flag off.
-pub fn slice_not_served(what: &str) -> EsException {
-    match es_data::feature_flags::slice_indexing() {
-        true => EsException::not_supported(format!("[_slice] on {what} is not supported yet")),
-        false => EsException::illegal_argument("request does not support [_slice]"),
-    }
-}
-
 /// IndexRequest.setIfSeqNo / setIfPrimaryTerm argument checks
 pub(crate) fn check_if_seq_no(v: i64) -> Result<i64, EsException> {
     if v < 0 && v != UNASSIGNED_SEQ_NO {
