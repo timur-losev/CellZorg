@@ -18,6 +18,8 @@
 //     DiversifiedOrdinalsSamplerAggregator.java, DiversifiedMapSamplerAggregator.java,
 //     DiversifiedBytesHashSamplerAggregator.java (each mode's keys),
 //     UnmappedSampler.java
+//   (under .../aggregations/bucket/nested/) NestedAggregator.java (CachedScorable),
+//     ReverseNestedAggregator.java (the scorer it passes on)
 // and, in Lucene, the top-score collector (score descending, the earlier
 // doc first on a tie; numHits must be positive) and the diversified one
 // (a priority queue per key beside the global one)
@@ -127,15 +129,13 @@ pub(super) fn scored_kind(kind: &AggKind) -> bool {
     is_sampler(kind) || matches!(kind, AggKind::TopHits(_) | AggKind::ScriptedMetric(_))
 }
 
-/// A sampler below nested or reverse nested docs, or a top_hits or
-/// scripted_metric below reverse nested docs, has no scores to rank by
-/// here (a nested aggregation's docs take their parent's score:
-/// NestedAggregator's CachedScorable, attach_scores).
+/// A sampler below nested or reverse nested docs has no scores to rank
+/// by here. (A nested aggregation's docs take their parent's score:
+/// NestedAggregator's CachedScorable; a reverse nested one's their
+/// block's root document's: attach_scores.)
 pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<(), DslError> {
-    let below = |reverse_only: bool| {
-        ancestors.iter().any(|a| matches!(a, AggKind::ReverseNested(_)) || (!reverse_only && matches!(a, AggKind::Nested(_))))
-    };
-    if scored_kind(&spec.kind) && below(!is_sampler(&spec.kind)) {
+    let below = ancestors.iter().any(|a| matches!(a, AggKind::ReverseNested(_) | AggKind::Nested(_)));
+    if is_sampler(&spec.kind) && below {
         return Err(super::unsupported(format!(
             "a [{}] aggregation [{}] below a [nested] or [reverse_nested] aggregation is not supported yet",
             spec.kind.name(),
@@ -172,21 +172,44 @@ fn child_scores(parents: &[Vec<i32>], children: &[Vec<i32>], scores: &[Vec<(i32,
 /// Hands the request's scores to each sampler of the tree; below a
 /// global aggregation, the scores of its own query (GlobalAggregator's
 /// weight over match_all, filtered, with a boost of 1: each doc 1.0).
-pub(super) fn attach_scores(specs: &[AggSpec], resolved: &mut [Resolved], scores: &Scores) {
+/// `roots`: the scores of the root documents the tree collects from
+pub(super) fn attach_scores(specs: &[AggSpec], resolved: &mut [Resolved], scores: &Scores, roots: &Scores) {
     for (spec, r) in specs.iter().zip(resolved) {
         if scored_kind(&spec.kind) || spec.script.is_some() {
             r.scores = Some(scores.clone());
         }
-        let below = match spec.kind {
-            AggKind::Global => Arc::new(r.docs[0].iter().map(|leaf| leaf.iter().map(|&d| (d, 1.0)).collect()).collect()),
+        let (below, below_roots) = match spec.kind {
+            AggKind::Global => {
+                let ones: Scores = Arc::new(r.docs[0].iter().map(|leaf| leaf.iter().map(|&d| (d, 1.0)).collect()).collect());
+                (ones.clone(), ones)
+            }
             // NestedAggregator: the sub-aggregations read the score of the
             // parent doc each child doc belongs to (its scorer stays on
             // the parent; the buffering collector caches its score)
-            AggKind::Nested(_) if r.docs.len() == 2 => Arc::new(child_scores(&r.docs[0], &r.docs[1], scores)),
-            _ => scores.clone(),
+            AggKind::Nested(_) if r.docs.len() == 2 => (Arc::new(child_scores(&r.docs[0], &r.docs[1], scores)), roots.clone()),
+            // ReverseNestedAggregator passes its scorer on: the nested
+            // aggregation's cached score, its block's root document's
+            AggKind::ReverseNested(_) if r.docs.len() == 1 => (Arc::new(block_root_scores(&r.docs[0], roots)), roots.clone()),
+            _ => (scores.clone(), roots.clone()),
         };
-        attach_scores(&spec.subs, &mut r.subs, &below);
+        attach_scores(&spec.subs, &mut r.subs, &below, &below_roots);
     }
+}
+
+/// Per leaf, each doc with the score of its block's root document (the
+/// first root at or after it), when that root has one.
+fn block_root_scores(docs: &[Vec<i32>], roots: &[Vec<(i32, f32)>]) -> Vec<Vec<(i32, f32)>> {
+    docs.iter()
+        .zip(roots)
+        .map(|(docs, scored)| {
+            docs.iter()
+                .filter_map(|&d| {
+                    let at = scored.partition_point(|&(r, _)| r < d);
+                    scored.get(at).map(|&(_, score)| (d, score))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// SamplerAggregator over one bucket's docs: its best `shard_size`
@@ -618,6 +641,15 @@ pub(super) fn reduce_diversified(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_nested_docs_take_their_roots_scores() {
+        // roots 2 (scored 2.5) and 6 (scored 1.0); level docs 1 and 5,
+        // and the roots themselves
+        let roots = vec![vec![(2, 2.5), (6, 1.0)]];
+        assert_eq!(block_root_scores(&[vec![1, 2, 5, 6]], &roots), vec![vec![(1, 2.5), (2, 2.5), (5, 1.0), (6, 1.0)]]);
+        assert_eq!(block_root_scores(&[vec![7]], &roots), vec![vec![]]);
+    }
 
     #[test]
     fn child_docs_take_their_parents_scores() {

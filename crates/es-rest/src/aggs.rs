@@ -2582,7 +2582,8 @@ pub fn collect(
     sampler::check_children(reader, specs)?;
     if needs_scores(specs) {
         let scores = scores.ok_or_else(|| internal("a sampler without the request's scores".into()))?;
-        sampler::attach_scores(specs, &mut resolved, &std::sync::Arc::new(scores.to_vec()));
+        let scores = std::sync::Arc::new(scores.to_vec());
+        sampler::attach_scores(specs, &mut resolved, &scores, &scores);
     }
     // AggregationPhase.executeInSortOrder: the docs TimeSeriesIndexSearcher visits
     let visited;
