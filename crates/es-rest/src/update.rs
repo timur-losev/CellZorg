@@ -52,7 +52,7 @@ use crate::admin::body_parse_error;
 use crate::aliases::{expect_start_object, unknown_field, xcp, Cursor, Kind};
 use crate::documents::{
     check_if_primary_term, check_if_seq_no, execute_writes, index_not_found_because, index_request_string, long_value,
-    parse_refresh, parse_routing, parse_version, request_timeout, shard_get, url_encode, ActiveShardWait, ItemOutcome, RefreshPolicy,
+    parse_refresh, parse_routing_or_slice, parse_version, request_timeout, shard_get, url_encode, ActiveShardWait, ItemOutcome, RefreshPolicy,
     VersionType, WriteItem, MATCH_ANY, UNASSIGNED_PRIMARY_TERM,
 };
 use crate::http::Response;
@@ -75,6 +75,8 @@ pub(crate) struct UpdateRequest {
     /// the request's routing: as given, then as resolveRequest resolves it
     /// for an alias
     pub(crate) routing: Option<String>,
+    /// UpdateRequest.isRoutingFromSlice: the routing is the `_slice`
+    pub(crate) routing_from_slice: bool,
     /// the routing RestUpdateAction gives the doc request (as given; a
     /// bulk line gives it none)
     doc_routing: Option<String>,
@@ -127,6 +129,7 @@ impl UpdateRequest {
             index_missing: false,
             id,
             routing: None,
+            routing_from_slice: false,
             doc_routing: None,
             script: None,
             scripted_upsert: false,
@@ -384,7 +387,9 @@ pub fn update_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let mut r = UpdateRequest::new(req.param("index").unwrap_or_default(), req.param("id").unwrap_or_default());
     // UpdateRequest.routing and the doc's IndexRequest.routing: an empty
     // routing is none
-    r.routing = parse_routing(req)?.filter(|r| !r.is_empty());
+    let (routing, routing_from_slice) = parse_routing_or_slice(req)?;
+    r.routing = routing.filter(|r| !r.is_empty());
+    r.routing_from_slice = routing_from_slice;
     r.doc_routing = r.routing.clone();
     let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
@@ -443,6 +448,8 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait: &Act
     }
     auto_create(node, &r.index)?;
     let (svc, routing) = resolve_target(node, &r.index, r.routing.clone())?;
+    // TransportUpdateAction.requireSliceRoutingWhenEnabled
+    crate::documents::require_slice_routing(&svc, r.routing_from_slice, r.routing.as_deref(), "update request", &r.index)?;
     // resolveRequest sets the routing on the request (which the Location
     // header reads back)
     r.routing = routing;
@@ -609,6 +616,23 @@ fn compile_update_script(flavor: crate::write_script::Flavor, script: &crate::sc
 /// against a found document): prepareUpsert for a missing document, else
 /// prepareUpdateIndexRequest. `r.routing` is the routing as resolved.
 pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared, EsException> {
+    // UpdateHelper.prepare: the requests it builds take their routing from
+    // the slice when the update's does, or in a slice-enabled index
+    let routing_from_slice = r.routing_from_slice || (svc.mapping().slice_enabled && r.routing.is_some());
+    Ok(match prepare_requests(r, svc)? {
+        Prepared::Index(mut item) => {
+            item.routing_from_slice = routing_from_slice;
+            Prepared::Index(item)
+        }
+        Prepared::Delete { mut item, source } => {
+            item.routing_from_slice = routing_from_slice;
+            Prepared::Delete { item, source }
+        }
+        noop => noop,
+    })
+}
+
+fn prepare_requests(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared, EsException> {
     let shard = svc.shard_for(&r.id, r.routing.as_deref())?;
     let shard_error = |e: EsException| e.with_shard(svc.name(), svc.uuid(), shard);
     // UpdateNotSupportedException, before the document is read
@@ -666,6 +690,10 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
         item.source = source;
         return Ok(Prepared::Index(item));
     };
+    // calculateRouting: a slice-enabled index's _slice stands for _routing
+    if g.routing.is_none() {
+        g.routing = g.slice.clone();
+    }
     if g.source.is_empty() || !svc.mapping().source_enabled() {
         return Err(shard_error(EsException::new("document_source_missing_exception", format!("[{}]: document source missing", r.id), 400)));
     }

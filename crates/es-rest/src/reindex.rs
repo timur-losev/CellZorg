@@ -288,8 +288,7 @@ fn parse_source(req: &RestRequest, node: &JNode, parsed: &mut Parsed) -> Result<
     }
     if let Some(i) = source.iter().position(|(k, _)| k == SLICE_FIELD) {
         match &source[i].1.val {
-            // SliceIndexing: this node has no slice indexing
-            JVal::Str(_) => return Err(EsException::illegal_argument(format!("request does not support [{SLICE_FIELD}]"))),
+            JVal::Str(_) => return Err(crate::documents::slice_not_served("a reindex source")),
             JVal::Null => {}
             _ => return Err(EsException::illegal_argument(format!("[{SLICE_FIELD}] must be a string value"))),
         }
@@ -338,8 +337,7 @@ fn parse_dest(c: &mut Cursor, parsed: &mut Parsed) -> Result<(), EsException> {
             match field {
                 "index" => parsed.dest_index = Some(text),
                 "routing" => parsed.dest_routing = Some(text),
-                // SliceIndexing: this node has no slice indexing
-                "_slice" => return Err(EsException::illegal_argument(format!("request does not support [{SLICE_FIELD}]"))),
+                "_slice" => return Err(crate::documents::slice_not_served("a reindex destination")),
                 // IndexRequest.opType(String)
                 "op_type" => {
                     parsed.create = match text.to_lowercase().as_str() {

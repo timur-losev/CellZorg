@@ -138,13 +138,14 @@ fn metadata_body(m: &Mapping, name: &str, d: bool) -> Option<Value> {
         }
         // RoutingFieldMapper: required, doc_values
         "_routing" => {
-            let required = m.metadata.routing_required();
+            let required = m.routing_required();
+            let required_configured = required != m.default_routing_required();
             let doc_values = m.routing_doc_values();
             let doc_values_configured = doc_values != m.default_routing_doc_values();
-            if !required && !doc_values_configured {
+            if !required_configured && !doc_values_configured {
                 return None;
             }
-            if d || required {
+            if d || required_configured {
                 out.insert("required".into(), Value::Bool(required));
             }
             if d || doc_values_configured {

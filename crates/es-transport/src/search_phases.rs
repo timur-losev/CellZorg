@@ -926,6 +926,9 @@ pub struct ShardSearchRequest {
     pub wait_for_checkpoint: i64,
     pub wait_for_checkpoints_timeout: TimeValue,
     pub force_synthetic_source: bool,
+    /// the search's slices (SliceIndexing.toSearchSlice form: `_all` or
+    /// the slices), None when the search named none
+    pub slice_routing: Option<String>,
     pub split_shard_count_summary: Option<i32>,
     pub original_indices: OriginalIndices,
 }
@@ -1140,9 +1143,8 @@ impl ShardSearchRequest {
         let wait_for_checkpoint = input.read_long()?;
         let wait_for_checkpoints_timeout = TimeValue::read(input)?;
         let force_synthetic_source = input.read_bool()?;
-        if version.supports(self::version("search_slice_routing_state")) && input.read_optional_string()?.is_some() {
-            return not_supported("the slice routing of a shard search request");
-        }
+        let slice_routing =
+            if version.supports(self::version("search_slice_routing_state")) { input.read_optional_string()? } else { None };
         let split_shard_count_summary = read_split(input, version)?;
         let original_indices = OriginalIndices::read(input, version)?;
         // the coordinating node (for a chunked fetch to stream back to)
@@ -1171,6 +1173,7 @@ impl ShardSearchRequest {
             wait_for_checkpoint,
             wait_for_checkpoints_timeout,
             force_synthetic_source,
+            slice_routing,
             split_shard_count_summary,
             original_indices,
         })

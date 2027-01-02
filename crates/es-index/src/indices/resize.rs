@@ -315,7 +315,7 @@ impl IndicesService {
         }
         let routing = IndexRouting::from_metadata(&meta).map_err(EsException::illegal_argument)?;
         let split = source_shards < target_shards;
-        let routing_required = mapping.metadata.routing_required();
+        let routing_required = mapping.routing_required();
         let has_nested = mapping.has_nested();
 
         let path = self.env.index_path(&uuid);

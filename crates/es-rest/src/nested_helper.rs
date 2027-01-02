@@ -442,13 +442,19 @@ impl ReaderRewrite for DeferredNestedJoin {
 /// both the query and the alias filter might match nested documents) and
 /// the alias filter.
 pub fn build_filtered_query(query: Query, alias_filter: Option<Query>, types: &FieldTypes) -> Query {
-    build_filtered_query_sliced(query, alias_filter, None, types)
+    build_filtered_query_sliced(query, alias_filter, None, None, types)
 }
 
 /// buildFilteredQuery with the slice's filter (SliceBuilder.toFilter) after
 /// the aliases': a shard outside the slice runs that filter alone (a
 /// MatchNoDocsQuery).
-pub fn build_filtered_query_sliced(query: Query, alias_filter: Option<Query>, slice: Option<Query>, types: &FieldTypes) -> Query {
+pub fn build_filtered_query_sliced(
+    query: Query,
+    alias_filter: Option<Query>,
+    slice: Option<Query>,
+    slice_filter: Option<Query>,
+    types: &FieldTypes,
+) -> Query {
     if let Some(Query::MatchNone) = slice {
         return Query::MatchNone;
     }
@@ -461,6 +467,8 @@ pub fn build_filtered_query_sliced(query: Query, alias_filter: Option<Query>, sl
     }
     filters.extend(alias_filter);
     filters.extend(slice);
+    // SearchExecutionContext.sliceFilter
+    filters.extend(slice_filter);
     if filters.is_empty() {
         return query;
     }

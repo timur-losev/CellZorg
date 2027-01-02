@@ -861,8 +861,8 @@ impl Mapping {
         // the metadata mappers the update configures, in the order their
         // builders are registered
         let default_id_mode = merged.default_id_mode();
-        let default_routing_doc_values = merged.default_routing_doc_values();
-        merge_metadata(&mut merged.metadata, &incoming.metadata, default_id_mode, default_routing_doc_values)?;
+        let default_routing = (merged.default_routing_required(), merged.default_routing_doc_values());
+        merge_metadata(&mut merged.metadata, &incoming.metadata, default_id_mode, default_routing)?;
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
         }
@@ -909,7 +909,7 @@ fn merge_metadata(
     existing: &mut crate::mapping::MetadataMappers,
     incoming: &crate::mapping::MetadataMappers,
     default_id_mode: crate::mapping::IdMode,
-    default_routing_doc_values: bool,
+    (default_routing_required, default_routing_doc_values): (bool, bool),
 ) -> Result<(), MergeError> {
     let conflict = |mapper: &str, param: &str, from: bool, to: bool| {
         MergeError::IllegalArgument(format!(
@@ -920,7 +920,8 @@ fn merge_metadata(
     // parameters it leaves out take their defaults (isConfigured, then
     // FieldMapper.Builder.merge)
     if incoming.routing_required.is_some() || incoming.routing_doc_values.is_some() {
-        let (from, to) = (existing.routing_required(), incoming.routing_required.unwrap_or(false));
+        let from = existing.routing_required.unwrap_or(default_routing_required);
+        let to = incoming.routing_required.unwrap_or(default_routing_required);
         if from != to {
             return Err(conflict("_routing", "required", from, to));
         }

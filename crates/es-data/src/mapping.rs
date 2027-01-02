@@ -1247,6 +1247,11 @@ pub struct Mapping {
     /// (SeqNoFieldMapper.UNSEARCHABLE) and the sequence numbers stay inside
     /// the engine
     pub seq_no_disabled: bool,
+    /// IndexSettings.isSliceEnabled() (index.slice.enabled, not parsed from
+    /// the mapping): documents are named by their id and slice
+    /// (SliceIdFieldMapper), keep `_routing` (the slice) in doc values and
+    /// carry the `_slice_key` (SliceKeyFieldMapper)
+    pub slice_enabled: bool,
     /// the root `_meta` object, if given
     pub meta: Option<serde_json::Map<String, Value>>,
     /// RootObjectMapper date_detection / numeric_detection when explicit
@@ -2745,6 +2750,7 @@ impl Mapping {
             doc_values_skipper: false,
             seq_no_doc_values_only: false,
             seq_no_disabled: false,
+            slice_enabled: false,
             meta: None,
             date_detection: None,
             numeric_detection: None,
@@ -3213,8 +3219,13 @@ impl Mapping {
         self.id_mode() == IdMode::Columnar
     }
 
-    /// The `_id` mapper's mode: the mapping's, else its default.
+    /// The `_id` mapper's mode: the mapping's, else its default (always
+    /// the default in a slice-enabled index, whose SliceIdFieldMapper
+    /// takes no parameters).
     pub fn id_mode(&self) -> IdMode {
+        if self.slice_enabled {
+            return self.default_id_mode();
+        }
         self.metadata.id_mode.unwrap_or(self.default_id_mode())
     }
 
@@ -3225,11 +3236,21 @@ impl Mapping {
         self.metadata.routing_doc_values.unwrap_or(self.default_routing_doc_values())
     }
 
-    /// RoutingFieldMapper.PARSER's default: doc values in a strictly
-    /// columnar index (index.slice.enabled, which also turns them on, is
-    /// not served).
+    /// RoutingFieldMapper.PARSER's default: doc values in a slice-enabled
+    /// or strictly columnar index.
     pub fn default_routing_doc_values(&self) -> bool {
-        self.mode.columnar.is_some()
+        self.slice_enabled || self.mode.columnar.is_some()
+    }
+
+    /// RoutingFieldMapper.required(): the mapping's, else its default.
+    pub fn routing_required(&self) -> bool {
+        self.metadata.routing_required.unwrap_or(self.default_routing_required())
+    }
+
+    /// RoutingFieldMapper.PARSER's default: required in a slice-enabled
+    /// index.
+    pub fn default_routing_required(&self) -> bool {
+        self.slice_enabled
     }
 
     /// ProvidedIdFieldMapper.Builder's default mode

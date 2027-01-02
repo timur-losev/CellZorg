@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/query/SearchExecutionContext.java (sliceFilter), index/SliceSelection.java,
+//     search/fetch/subphase/FetchFieldsPhase.java (the _slice metadata field)
 //   search/rescore/RescorePhase.java (validateSort, rewriteTopFieldDocs)
 //   search/aggregations/metrics/TopHitsAggregator.java (buildAggregation:
 //     a bucket's top docs rescored and fetched on the shard),
@@ -508,6 +510,14 @@ fn shard_exception_of(e: EsException, target: &Target) -> EsException {
     }
 }
 
+/// A request's slice provenance and description, for SliceIndexing's
+/// routing checks.
+#[derive(Clone, Copy)]
+pub(crate) struct SliceCheck {
+    pub(crate) from_slice: bool,
+    pub(crate) request: &'static str,
+}
+
 /// A concrete index a search reaches.
 struct Target<'n> {
     name: String,
@@ -754,6 +764,8 @@ impl Target<'_> {
                     script_fields: Vec::new(),
                     no_metadata,
                     synthetic_id: false,
+                    slice_enabled: false,
+                    slice_in_fields: false,
                     version: false,
                     seq_no: false,
                     seq_no_disabled: false,
@@ -763,6 +775,7 @@ impl Target<'_> {
             }
         };
         let mapping = svc.mapping();
+        let slice_in_fields = mapping.slice_enabled && fields.is_some_and(|f| f.iter().any(|f| f.field == es_data::slice::FIELD_NAME));
         let patterns: Option<Vec<String>> = fields.map(|f| f.iter().map(|f| f.field.clone()).collect());
         let size_named = fields.and_then(|f| f.iter().find(|f| f.field == es_data::mapping::size::NAME));
         // a source the synthetic loader rebuilds (MappingLookup.newSourceLoader
@@ -830,6 +843,8 @@ impl Target<'_> {
             script_fields: Vec::new(),
             no_metadata,
             synthetic_id,
+            slice_enabled: mapping.slice_enabled,
+            slice_in_fields,
             version: false,
             seq_no: false,
             seq_no_disabled: mapping.seq_no_disabled,
@@ -1071,6 +1086,9 @@ impl Target<'_> {
 struct Translated {
     main: MainPlan,
     alias_filter: Option<Query>,
+    /// SearchExecutionContext.sliceFilter: the documents of the slices the
+    /// request names (None: not restricted to named slices)
+    slice_filter: Option<Query>,
     /// the alias filters as the request cache keys them (ShardSearchRequest's
     /// AliasFilter)
     alias_key: String,
@@ -1223,6 +1241,7 @@ impl Translated {
         // an index with nested objects, no non-nested filter (a knn query
         // might match nested documents) wraps it
         let top_level = self.alias_filter.is_none()
+            && self.slice_filter.is_none()
             && self.rank_docs.is_none()
             && self.slice.is_none()
             && self.knn.is_empty()
@@ -1303,7 +1322,8 @@ impl Translated {
             .collect();
         let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
         let combined = build_deferred(combined, reader).map_err(search_failure(&combined_query))?;
-        let filtered = crate::nested_helper::build_filtered_query_sliced(combined, self.alias_filter.clone(), slice, &types);
+        let filtered =
+            crate::nested_helper::build_filtered_query_sliced(combined, self.alias_filter.clone(), slice, self.slice_filter.clone(), &types);
         Ok((filtered, named))
     }
 }
@@ -1321,7 +1341,8 @@ impl Translated {
             .collect::<Result<Vec<_>, _>>()?;
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
-        let global = crate::nested_helper::build_filtered_query_sliced(Query::MatchAll, self.alias_filter.clone(), slice, &types);
+        let global =
+            crate::nested_helper::build_filtered_query_sliced(Query::MatchAll, self.alias_filter.clone(), slice, self.slice_filter.clone(), &types);
         Ok(crate::aggs::AggQueries { filters, global, shard_seed: 0, main: None, time_series: false, top: Default::default() })
     }
 }
@@ -1502,6 +1523,8 @@ struct ShardRequest {
     skip_inner_hits: bool,
     /// a compound retriever's rank docs, which the query is built around
     rank_docs: Option<Arc<crate::compound_retriever::RankDocsPlan>>,
+    /// ShardSearchRequest.sliceRouting (SearchRequest.searchSlice)
+    slice: Option<String>,
 }
 
 impl ShardRequest {
@@ -1539,6 +1562,7 @@ impl ShardRequest {
             index_boosts: HashMap::new(),
             skip_inner_hits: params.skip_inner_hits,
             rank_docs: params.rank_docs.clone(),
+            slice: es_data::slice::to_search_slice(params.routing.as_deref(), params.routing_from_slice),
         };
         let mut request = request;
         if is_search && body_names_pit(&params.body) {
@@ -1547,7 +1571,7 @@ impl ShardRequest {
                 is_scroll,
                 index,
                 params.indices_options,
-                params.routing.as_deref(),
+                params.routing.as_deref().filter(|_| !params.routing_from_slice),
                 params.preference.is_some(),
             );
         }
@@ -1710,13 +1734,31 @@ impl ShardRequest {
             (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
             _ => None,
         };
-        let alias_key = match (project, &target.filtering) {
+        let mut alias_key = match (project, &target.filtering) {
             (Some(project), Some(aliases)) => {
                 let sources = crate::aliases::alias_filter_sources(project, &target.name, aliases)?;
                 serde_json::to_string(&sources).map_err(internal)?
             }
             _ => String::new(),
         };
+        // DefaultSearchContext: the slices the request reads (one that
+        // names none reads every slice), and SearchExecutionContext
+        // .sliceFilter over them: RoutingFieldType's term(s) query, none on
+        // an index without slices
+        let slice_filter = match es_data::slice::restricted_slices(self.slice.as_deref()).map_err(EsException::illegal_argument)? {
+            None => None,
+            Some(names) => Some(match target.mapping().is_some_and(|m| m.slice_enabled) {
+                true => {
+                    let single = names.len() == 1;
+                    dsl::routing_terms_query(names, single, &types).map_err(|e| shard_exception_of(crate::action::dsl_exception(e), target))?
+                }
+                false => Query::MatchNone,
+            }),
+        };
+        // ShardSearchRequest.cacheKey: the slice routing is part of it
+        if let Some(slice) = &self.slice {
+            alias_key.push_str(&format!("|slice:{slice}"));
+        }
         let (mapping, uuid) = (target.mapping(), target.uuid());
         let plan = |request: &KnnRequest, k: i32, num_candidates: i32| {
             let filter = alias_filter.as_ref();
@@ -1935,7 +1977,8 @@ impl ShardRequest {
         // what the slice hashes
         let slice = match &parsed.slice {
             Some(spec) => {
-                let hashing = spec.hashing(&types, self.scroll)?;
+                let slice_enabled = mapping.as_deref().is_some_and(|m| m.slice_enabled);
+                let hashing = spec.hashing(&types, self.scroll, slice_enabled)?;
                 let by_shard = kinds.limits.version_created < crate::slice::SHARD_OBLIVIOUS_SLICING || !self.scroll;
                 Some((spec.clone(), hashing, by_shard))
             }
@@ -1961,6 +2004,7 @@ impl ShardRequest {
             slice,
             main,
             alias_filter,
+            slice_filter,
             alias_key,
             knn,
             kinds,
@@ -2244,7 +2288,8 @@ impl Node {
         r: &crate::pit::OpenRequest,
     ) -> Result<(Vec<crate::pit::PitShard>, Vec<String>, usize, usize), EsException> {
         let index = r.indices.join(",");
-        let (project, targets) = self.search_targets(Some(&index), r.routing.as_deref(), r.options, false)?;
+        let check = SliceCheck { from_slice: r.routing_from_slice, request: "search request" };
+        let (project, targets) = self.search_targets(Some(&index), r.routing.as_deref(), Some(check), r.options, false)?;
         if let Some(blocked) = read_blocked(&targets) {
             return Err(blocked);
         }
@@ -2411,7 +2456,7 @@ impl Node {
         // IndicesService.indexServiceSafe, then the shard
         crate::shard_get::index_service_safe(self, shard_id)?;
         let options = IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED;
-        let (_, targets) = self.search_targets(Some(&shard_id.index), None, options, false)?;
+        let (_, targets) = self.search_targets(Some(&shard_id.index), None, None, options, false)?;
         let not_found = || {
             EsException::new("shard_not_found_exception", "no such shard", 404).with_shard(
                 &shard_id.index,
@@ -2532,6 +2577,7 @@ impl Node {
             track_total_hits_up_to,
             total_hits_as_int,
             routing,
+            routing_from_slice,
             preference,
             fetch_source,
             fetch_fields,
@@ -2625,8 +2671,9 @@ impl Node {
             }
             _ => {
                 let options = indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
+                let check = SliceCheck { from_slice: routing_from_slice, request: "search request" };
                 let (project, targets) =
-                    self.search_targets(index.as_deref(), routing.as_deref(), options, req.origin.is_some())?;
+                    self.search_targets(index.as_deref(), routing.as_deref(), Some(check), options, req.origin.is_some())?;
                 (project, targets, None)
             }
         };
@@ -4654,7 +4701,8 @@ impl Node {
         routing: Option<&str>,
         options: IndicesOptions,
     ) -> Result<(Option<Project>, Vec<(String, Vec<u32>)>), EsException> {
-        let (project, targets) = self.search_targets(index, routing, options, false)?;
+        let check = SliceCheck { from_slice: false, request: "search shards request" };
+        let (project, targets) = self.search_targets(index, routing, Some(check), options, false)?;
         let mut out = Vec::with_capacity(targets.len());
         for t in &targets {
             out.push((t.name.clone(), t.shards()?));
@@ -4669,16 +4717,24 @@ impl Node {
         &self,
         index: &str,
         routing: Option<&str>,
+        routing_from_slice: bool,
         options: IndicesOptions,
         system_access: bool,
     ) -> Result<(), EsException> {
-        self.search_targets(Some(index), routing, options, system_access).map(|_| ())
+        let check = SliceCheck { from_slice: routing_from_slice, request: "search request" };
+        self.search_targets(Some(index), routing, Some(check), options, system_access).map(|_| ())
     }
 
+    /// The concrete indices a search reaches, each with its alias filters
+    /// and routing. `slice_check`: the request's slice and routing checked
+    /// against the indices (SliceIndexing
+    /// .validateAndResolveSliceRoutingRequirement), for a request that
+    /// makes that check.
     fn search_targets(
         &self,
         index: Option<&str>,
         routing: Option<&str>,
+        slice_check: Option<SliceCheck>,
         options: IndicesOptions,
         system_access: bool,
     ) -> Result<(Option<Project>, Vec<Target<'_>>), EsException> {
@@ -4704,6 +4760,15 @@ impl Node {
         let mut project = Project::from_node(self)?;
         project.system_access = system_access;
         let concrete = concrete_index_names(&project, options, true, &expressions)?;
+        // TransportSearchAction.validateAndResolveSearchSliceRouting (and
+        // the search shards and validate query actions' checks): a routing
+        // not from a slice is refused when a slice-enabled index is searched
+        if let Some(check) = slice_check.filter(|_| es_data::feature_flags::slice_indexing()) {
+            let any_slice_enabled = concrete.iter().any(|n| project.indices.get(n).is_some_and(|m| m.slice_enabled()));
+            let target = if expressions.is_empty() { concrete.join(",") } else { expressions.join(",") };
+            es_data::slice::validate_and_resolve_slice_routing_requirement(any_slice_enabled, check.from_slice, routing, check.request, &target)
+                .map_err(EsException::illegal_argument)?;
+        }
         let resolved = resolve_expressions(&project, &expressions)?;
         let routings = resolve_search_routing(&project, routing, &expressions)?;
         let mut targets = Vec::with_capacity(concrete.len());
@@ -4763,8 +4828,11 @@ impl Node {
         }
         // the single index (and its alias routing) a get by id reads
         let (svc, routing) = crate::documents::resolve_get_target(self, &index, routing)?;
+        if svc.mapping().slice_enabled {
+            return Err(EsException::not_supported("explaining a document of a slice-enabled index is not supported yet"));
+        }
         let options = IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED;
-        let (project, targets) = self.search_targets(Some(&index), None, options, req.origin.is_some())?;
+        let (project, targets) = self.search_targets(Some(&index), None, None, options, req.origin.is_some())?;
         let Some(target) = targets.into_iter().find(|t| t.name == svc.name()) else {
             return Err(EsException::index_not_found(svc.name()));
         };
@@ -4820,6 +4888,7 @@ impl Node {
                     fetch.as_ref().is_none_or(|f| f.fetch),
                     &g.stored,
                     g.routing.as_deref(),
+                    g.slice.as_deref(),
                     &g.ignored,
                 )?;
                 let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g, fetch.as_ref())?;
@@ -4904,6 +4973,14 @@ struct FetchPlan {
     no_metadata: bool,
     /// a time_series index with synthetic ids (its _id is not stored)
     synthetic_id: bool,
+    /// a slice-enabled index: the stored _id is the compound of id and
+    /// slice (SliceIdFieldType.decodeStoredId strips the slice), and the
+    /// routing shows as `_slice`
+    slice_enabled: bool,
+    /// FetchFieldsPhase: the `fields` option names `_slice` on a
+    /// slice-enabled index, which then shows it among the hit's fields
+    /// rather than its metadata
+    slice_in_fields: bool,
     /// FetchVersionPhase and SeqNoPrimaryTermPhase run (the request's
     /// version and seq_no_primary_term options)
     version: bool,
@@ -5517,12 +5594,12 @@ fn root_document(
     let fetch = &stored[&(shard, leaf_idx)];
     let vectors =
         es_data::vector_value::doc_vectors(&|f| plan.loader.nested_chain(f), &fetch.vectors, fetch.nested.as_ref(), local);
-    let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
+    let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).map(|id| strip_slice(plan, id)).unwrap_or_default();
     let mut loaded = None;
     for sf in &fetch.docs[local] {
         let name = seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
         match (name, &sf.value) {
-            (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
+            (Some("_id"), StoredValue::Binary(b)) => id = decode_stored_id(plan, b),
             (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() && plan.source_enabled => {
                 loaded = plan.source_phase.load(b, &plan.loader, &vectors, true)?
             }
@@ -6100,6 +6177,20 @@ pub(crate) fn runtime_values(
         .collect()
 }
 
+/// MappedFieldType.decodeStoredId: the uid's id, its slice left out in a
+/// slice-enabled index (SliceIdFieldType).
+fn decode_stored_id(plan: &FetchPlan, uid: &[u8]) -> String {
+    strip_slice(plan, es_codec::uid::decode_id(uid))
+}
+
+/// SliceIdFieldMapper.stripSlice, in a slice-enabled index
+fn strip_slice(plan: &FetchPlan, id: String) -> String {
+    match plan.slice_enabled {
+        true => es_data::slice::split_compound(&id).0.to_string(),
+        false => id,
+    }
+}
+
 /// A document's stored values with their field names.
 fn named_stored(doc: &[StoredField], fields: &[core_codec_lucene::field_infos::FieldInfo]) -> Vec<(String, StoredValue)> {
     doc.iter()
@@ -6137,7 +6228,7 @@ fn fetch_hit(
     let local = (doc - leaf.doc_base) as usize;
     let doc = &fetch.docs[local];
     let vectors = es_data::vector_value::doc_vectors(&|f| loader.nested_chain(f), &fetch.vectors, fetch.nested.as_ref(), local);
-    let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
+    let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).map(|id| strip_slice(plan, id)).unwrap_or_default();
     let mut routing: Option<String> = fetch.routing_dv.as_ref().and_then(|(ords, terms)| {
         ords[local].first().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned())
     });
@@ -6156,7 +6247,7 @@ fn fetch_hit(
                 if !plan.no_metadata || !plan.script_fields.is_empty() {
                     crate::field_usage::stored_fields(&["_id"]);
                 }
-                id = es_codec::uid::decode_id(b)
+                id = decode_stored_id(plan, b)
             }
             (Some("_routing"), StoredValue::Str(s)) => {
                 if !plan.no_metadata {
@@ -6214,8 +6305,10 @@ fn fetch_hit(
         let names: Vec<String> = ignored.iter().map(|s| string(s)).collect();
         meta.push(("_ignored", format!("[{}]", names.join(","))));
     }
-    if let Some(r) = &routing {
-        meta.push(("_routing", string(r)));
+    // FetchFieldsPhase: a slice-enabled index hides _routing and surfaces
+    // the slice as `_slice` (among the fields when they name it)
+    if let Some(r) = routing.as_ref().filter(|_| !plan.slice_in_fields) {
+        meta.push((if plan.slice_enabled { es_data::slice::FIELD_NAME } else { "_routing" }, string(r)));
     }
     if let Some(v) = size {
         meta.push((es_data::mapping::size::NAME, v.to_string()));
@@ -6281,6 +6374,11 @@ fn fetch_hit(
         }
         None => Vec::new(),
     };
+    let mut fetched = fetched;
+    if let Some(r) = routing.as_ref().filter(|_| plan.slice_in_fields) {
+        let values = vec![crate::fetch_fields::Fetched::Str(r.clone())];
+        fetched.push(crate::fetch_fields::DocumentField { name: es_data::slice::FIELD_NAME.into(), values, ignored: Vec::new() });
+    }
     if !early.is_empty() || !fetched.is_empty() {
         let fields = crate::fetch_doc_fields::hit_fields(early, fetched, extra.serialized);
         crate::fetch_fields::render_keeping(&fields, &mut one, extra.empty_fields);
@@ -8147,6 +8245,7 @@ mod tests {
             index_boosts: HashMap::new(),
             skip_inner_hits: false,
             rank_docs: None,
+            slice: None,
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();

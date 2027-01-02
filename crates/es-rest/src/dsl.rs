@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java (RoutingFieldType.termQuery,
+//     termsQuery), index/mapper/SliceIdFieldMapper.java (SliceIdFieldType.termsQuery)
 //   server/src/main/java/org/elasticsearch/search/SearchService.java (ALLOW_EXPENSIVE_QUERIES), index/mapper/
 //     {StringFieldType,MappedFieldType,TextFamilyFieldType}.java and index/query/{NestedQueryBuilder,
 //     SearchExecutionContext}.java (allowExpensiveQueries and its refusals)
@@ -90,7 +92,7 @@ use es_data::java_time::TimeZone;
 use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{BinarySplit, Query};
+use core_codec_lucene::search::{BinarySplit, DvMatcher, Query};
 use serde_json::Value;
 
 use crate::multi_term::{failed, field_lookup, Lookup};
@@ -440,6 +442,9 @@ pub struct FieldMap {
     pub columnar_id: bool,
     /// RoutingFieldMapper with doc values: _routing in sorted doc values
     pub routing_doc_values: bool,
+    /// IndexSettings.isSliceEnabled: _id is SliceIdFieldMapper's, and a
+    /// term query on _routing reads _slice_key
+    pub slice_enabled: bool,
     /// IndexSettings.sequenceNumbersDisabled: _seq_no is
     /// SeqNoFieldMapper.UNSEARCHABLE
     pub seq_no_disabled: bool,
@@ -1244,6 +1249,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         .collect();
     fields.columnar_id = mapping.columnar_id();
     fields.routing_doc_values = mapping.routing_doc_values();
+    fields.slice_enabled = mapping.slice_enabled;
     fields.seq_no_disabled = mapping.seq_no_disabled;
     fields.source_stored = mapping.source_stored();
     fields.synthetic_source = match fields.source_stored || !mapping.source.mode.rebuilt() {
@@ -2536,7 +2542,12 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     false,
                     types,
                 )?,
-                FieldKind::Id => id_terms(arr)?,
+                FieldKind::Id => id_terms(arr, types)?,
+                FieldKind::Unsupported if field == ROUTING_FIELD => routing_terms_query(
+                    arr.iter().map(value_to_string).collect::<Result<_, _>>()?,
+                    false,
+                    types,
+                )?,
                 // MappedFieldType.termsQuery: termQuery of each value
                 FieldKind::Number(_) if types.is_murmur3(field) && !arr.is_empty() => return Err(murmur3_refusal(field, false)),
                 FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
@@ -2878,7 +2889,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     format!("Too many ids specified, allowed max result window is [{max}]"),
                 )));
             }
-            named(cx, "ids", name, Query::boosted(encoded_ids(&ids)?, boost))
+            named(cx, "ids", name, Query::boosted(encoded_ids(&ids, types)?, boost))
         }
         "bool" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[bool] malformed"))?;
@@ -3418,15 +3429,20 @@ pub(crate) fn operator_from_string(v: &Value) -> Result<String, DslError> {
 }
 
 /// AbstractIdFieldType.termsQuery: a TermInSetQuery over the encoded ids.
-fn id_terms(values: &[Value]) -> Result<Query, DslError> {
+fn id_terms(values: &[Value], types: &FieldTypes) -> Result<Query, DslError> {
     let ids: Vec<String> = values.iter().map(value_to_string).collect::<Result<_, _>>()?;
-    encoded_ids(&ids)
+    encoded_ids(&ids, types)
 }
 
 /// Uid.encodeId of each id. An empty one fails query creation, which
 /// SearchExecutionContext.toQuery wraps (ES reports it as a shard failure;
-/// the bare cause here, DIVERGENCES D-0001).
-pub(crate) fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
+/// the bare cause here, DIVERGENCES D-0001). On a slice-enabled index,
+/// SliceIdFieldType.termsQuery: each id's slice-free search term.
+pub(crate) fn encoded_ids(ids: &[String], types: &FieldTypes) -> Result<Query, DslError> {
+    let FieldTypes::Mapping(m) = types;
+    if m.slice_enabled {
+        return Ok(Query::TermSet { field: "_id".into(), terms: ids.iter().map(|i| es_data::slice::search_term(i)).collect() });
+    }
     if ids.iter().any(String::is_empty) {
         return Err(err("query_shard_exception", "failed to create query: Ids can't be empty"));
     }
@@ -3447,7 +3463,7 @@ fn murmur3_refusal(field: &str, range: bool) -> DslError {
 pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
     match types.kind(field) {
         // termQuery is termsQuery of the one value
-        FieldKind::Id => id_terms(std::slice::from_ref(value)),
+        FieldKind::Id => id_terms(std::slice::from_ref(value), types),
         FieldKind::Keyword | FieldKind::Text => string_term_query(field, value_to_string(value)?, types),
         FieldKind::FlattenedKeyed => types.flattened_key(field).expect("a key").term(&value_to_string(value)?),
         FieldKind::Number(_) if types.is_murmur3(field) => Err(murmur3_refusal(field, false)),
@@ -3492,6 +3508,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             Err(to_query_failure(types.unsearchable(field).expect("a failure")))
         }
         FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Ok(Query::MatchNone),
+        FieldKind::Unsupported if field == ROUTING_FIELD => routing_terms_query(vec![value_to_string(value)?], true, types),
         // ConstantFieldType.termQuery
         FieldKind::Unsupported if types.is_constant(field) => types.constant_query(field, &value_to_string(value)?, false),
         // IgnoredFieldType (a StringFieldType indexed with terms):
@@ -3544,6 +3561,49 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             _ => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
         },
     }
+}
+
+const ROUTING_FIELD: &str = "_routing";
+
+/// RoutingFieldType.termQuery (`single`) and termsQuery. Over terms: a
+/// TermQuery or a TermInSetQuery. With doc values: the slow exact (set)
+/// query on them, but on a slice-enabled index the exact query on
+/// `_slice_key` (the index's primary sort, holding the same content): one
+/// value's alone, several as a constant-score disjunction of them (a set
+/// query on the encoded keys past the clause limit).
+pub(crate) fn routing_terms_query(values: Vec<String>, single: bool, types: &FieldTypes) -> Result<Query, DslError> {
+    let FieldTypes::Mapping(m) = types;
+    if !m.routing_doc_values {
+        let mut terms: Vec<Vec<u8>> = values.into_iter().map(String::into_bytes).collect();
+        return Ok(match single {
+            true => Query::Term { field: ROUTING_FIELD.into(), term: terms.pop().expect("one value") },
+            false => Query::TermSet { field: ROUTING_FIELD.into(), terms },
+        });
+    }
+    // failIfNotIndexedNorDocValuesFallback: a field of only doc values
+    types.check_expensive(|| expensive::not_indexed(ROUTING_FIELD))?;
+    if m.slice_enabled && es_data::feature_flags::slice_indexing() {
+        let mut distinct: Vec<String> = Vec::new();
+        for v in values {
+            if !distinct.contains(&v) {
+                distinct.push(v);
+            }
+        }
+        let key = |v: &str| DvMatcher::Terms(vec![es_data::slice::encode_slice_key(v)]);
+        let exact = |v: &str| Query::DocValues { field: es_data::slice::SLICE_KEY_FIELD_NAME.into(), matcher: key(v) };
+        if single || distinct.len() == 1 {
+            return Ok(exact(&distinct[0]));
+        }
+        if distinct.len() > core_codec_lucene::intervals::max_clause_count() {
+            let keys = distinct.iter().map(|v| es_data::slice::encode_slice_key(v)).collect();
+            return Ok(Query::DocValues { field: es_data::slice::SLICE_KEY_FIELD_NAME.into(), matcher: DvMatcher::Terms(keys) });
+        }
+        let should = distinct.iter().map(|v| exact(v)).collect();
+        let disjunction = Query::Bool { must: Vec::new(), should, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 };
+        return Ok(Query::ConstantScore(Box::new(disjunction)));
+    }
+    let terms = values.into_iter().map(String::into_bytes).collect();
+    Ok(Query::DocValues { field: ROUTING_FIELD.into(), matcher: DvMatcher::Terms(terms) })
 }
 
 /// RankFeatureMetaFieldType.termQuery's refusal, wrapped by
@@ -4303,7 +4363,7 @@ mod tests {
     #[test]
     fn metadata_fields_and_registered_queries_are_refused_explicitly() {
         // a metadata field is not unmapped: matching nothing would be wrong
-        assert_eq!(failure(json!({"term": {"_routing": "r"}})).kind, "unsupported_query_exception");
+        assert_eq!(failure(json!({"term": {"_nested_path": "r"}})).kind, "unsupported_query_exception");
         assert_eq!(failure(json!({"terms": {"_index": ["i"]}})).kind, "unsupported_query_exception");
         // a field that is merely unmapped still matches nothing
         assert!(matches_none(json!({"term": {"_other": "v"}})));

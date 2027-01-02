@@ -572,6 +572,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-30 | 0b3b2ba: the jvm section of node info and stats from this process's own figures, retention lease expiry by the primary's view of its copies | 2575 of 2600 (99.0%): +3 (nodes.info jvm metric, nodes.stats response filtering, cluster.stats ccs stats), no regressions |
 | 2026-12-31 | b604529: the indexing memory controller, cluster setting defaults | 2578 of 2600 (99.2%): +3 (cluster.put_settings default settings, nodes.info _all and indices metrics), no regressions |
 | 2026-12-31 | include_defaults on the get field mapping API, its internal mappers | 2579 of 2600 (99.2%): +1 (indices.get_field_mapping include_defaults), no regressions |
+| 2027-01-02 | slice indexing: slice-enabled indices, `_slice` on the document APIs, search, count, msearch and point in time searches (the node runs with the slice_indexing feature flag, as the reference does) | 2585 of 2600 (99.4%): +6 (index/120_slice, search/351_point_in_time_slice), no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding

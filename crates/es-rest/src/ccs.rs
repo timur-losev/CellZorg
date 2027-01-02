@@ -1911,7 +1911,7 @@ pub(crate) fn search(
     // before any remote cluster is asked
     if let Some(l) = &local {
         let options = params.indices_options.unwrap_or(crate::indices_options::IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
-        node.check_search_indices(&l.join(","), params.routing.as_deref(), options, req.origin.is_some())?;
+        node.check_search_indices(&l.join(","), params.routing.as_deref(), params.routing_from_slice, options, req.origin.is_some())?;
     }
     // SearchTelemetryListener: the telemetry of a search that names a
     // remote cluster, recorded when it ends

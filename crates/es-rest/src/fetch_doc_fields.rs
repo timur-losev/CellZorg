@@ -1246,13 +1246,15 @@ pub(crate) struct GetFields {
 /// its type (unmapped names drop out), metadata fields apart; then
 /// _ignored from its doc values when asked for. `stored`: the document's
 /// stored fields other than _id and _source (read when names were
-/// given); `routing`: its _routing.
+/// given); `routing`: its _routing; `slice`: a slice-enabled index's
+/// slice, always shown as the `_slice` metadata field.
 pub(crate) fn get_fields(
     mapping: &Mapping,
     requested: Option<&[String]>,
     fetch_source: bool,
     stored: &[(String, StoredValue)],
     routing: Option<&str>,
+    slice: Option<&str>,
     ignored: &[String],
 ) -> Result<GetFields, EsException> {
     for name in requested.unwrap_or_default() {
@@ -1261,7 +1263,11 @@ pub(crate) fn get_fields(
         }
     }
     if !fetch_source && requested.is_none_or(|r| r.is_empty()) {
-        return Ok(GetFields::default());
+        let mut out = GetFields::default();
+        if let Some(s) = slice {
+            out.meta.push(slice_field(s));
+        }
+        return Ok(out);
     }
     let routing_only: Vec<(String, StoredValue)>;
     let (requested, stored) = match requested {
@@ -1304,6 +1310,12 @@ pub(crate) fn get_fields(
         let values = ignored.iter().map(|s| Fetched::Str(s.clone())).collect();
         out.meta.push(DocumentField { name: "_ignored".to_string(), values, ignored: Vec::new() });
     }
+    // ShardGetService: a slice-enabled index surfaces its slice (the
+    // _routing doc values) as `_slice`, and never `_routing`
+    if let Some(s) = slice {
+        meta.insert(es_data::slice::FIELD_NAME);
+        out.meta.push(slice_field(s));
+    }
     let order = |set: &JavaHashSet, fields: Vec<DocumentField>| -> Vec<DocumentField> {
         let mut slots: Vec<Option<DocumentField>> = fields.into_iter().map(Some).collect();
         set.iter()
@@ -1314,6 +1326,11 @@ pub(crate) fn get_fields(
             .collect()
     };
     Ok(GetFields { meta: order(&meta, out.meta), doc: order(&doc, out.doc) })
+}
+
+/// The `_slice` metadata field of a get
+fn slice_field(slice: &str) -> DocumentField {
+    DocumentField { name: es_data::slice::FIELD_NAME.to_string(), values: vec![Fetched::Str(slice.to_string())], ignored: Vec::new() }
 }
 
 #[cfg(test)]
@@ -1360,17 +1377,17 @@ mod tests {
         ];
         let names = |fields: &[DocumentField]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         let asked = ["l".to_string(), "k".to_string(), "_ignored".to_string(), "nope".to_string()];
-        let got = get_fields(&mapping, Some(&asked), false, &stored, Some("r"), &["x".to_string()]).unwrap();
+        let got = get_fields(&mapping, Some(&asked), false, &stored, Some("r"), None, &["x".to_string()]).unwrap();
         assert_eq!(names(&got.meta), vec!["_routing", "_ignored"]);
         assert_eq!(names(&got.doc), vec!["k", "l"]);
         assert!(matches!(got.doc[1].values[..], [Fetched::Long(3), Fetched::Long(1)]));
         // the routing comes along unasked, unless nothing is loaded
-        assert_eq!(names(&get_fields(&mapping, Some(&[]), true, &stored, Some("r"), &[]).unwrap().meta), vec!["_routing"]);
-        assert_eq!(names(&get_fields(&mapping, None, true, &[], Some("r"), &[]).unwrap().meta), vec!["_routing"]);
-        assert!(get_fields(&mapping, Some(&[]), false, &stored, Some("r"), &[]).unwrap().meta.is_empty());
-        assert!(get_fields(&mapping, None, false, &[], Some("r"), &[]).unwrap().meta.is_empty());
+        assert_eq!(names(&get_fields(&mapping, Some(&[]), true, &stored, Some("r"), None, &[]).unwrap().meta), vec!["_routing"]);
+        assert_eq!(names(&get_fields(&mapping, None, true, &[], Some("r"), None, &[]).unwrap().meta), vec!["_routing"]);
+        assert!(get_fields(&mapping, Some(&[]), false, &stored, Some("r"), None, &[]).unwrap().meta.is_empty());
+        assert!(get_fields(&mapping, None, false, &[], Some("r"), None, &[]).unwrap().meta.is_empty());
         // an object fails the get
-        let e = get_fields(&mapping, Some(&["o".to_string()]), false, &stored, None, &[]).unwrap_err();
+        let e = get_fields(&mapping, Some(&["o".to_string()]), false, &stored, None, None, &[]).unwrap_err();
         assert_eq!(e.reason, "field [o] isn't a leaf field");
         // computeIfAbsent puts a new key at the head of its bucket: four
         // names of one bucket come back reversed
@@ -1381,7 +1398,7 @@ mod tests {
         }}))
         .unwrap();
         let asked: Vec<String> = ["t", "d", "T", "D"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(names(&get_fields(&m, Some(&asked), false, &four, None, &[]).unwrap().doc), vec!["D", "T", "d", "t"]);
+        assert_eq!(names(&get_fields(&m, Some(&asked), false, &four, None, None, &[]).unwrap().doc), vec!["D", "T", "d", "t"]);
         // the source of a get naming stored fields
         assert!(get_fetch_source(None, None).is_none());
         assert!(get_fetch_source(None, Some(&["_source".to_string()])).is_none());

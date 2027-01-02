@@ -538,6 +538,7 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     apply_slots(&mut params, slots);
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
+    params.routing_from_slice = request.routing_from_slice;
     params.preference = request.preference.clone();
     params.request_cache = request.request_cache;
     params.batched_reduce_size = Some(request.batched_reduce_size);

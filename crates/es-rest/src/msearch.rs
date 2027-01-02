@@ -46,7 +46,7 @@ use crate::indices_options::{node_boolean_value, split_string_by_comma, IndicesO
 use crate::action::Node;
 use crate::rest::{failure_xcontent, parse_boolean, RestRequest};
 use crate::search_params::{
-    content_or_source_param, max_concurrent_shard_requests, read_search_params, search_routing, SearchParams,
+    content_or_source_param, max_concurrent_shard_requests, read_search_params, search_routing_or_slice, SearchParams,
     DEFAULT_MAX_CONCURRENT_SHARD_REQUESTS, DEFAULT_PRE_FILTER_SHARD_SIZE,
 };
 
@@ -60,12 +60,17 @@ struct Item {
     template: Option<crate::search_template::TemplateRequest>,
 }
 
+/// MultiSearchRequest.ROUTING_AND_SLICE_COMBINATION_ERROR
+const ROUTING_AND_SLICE_COMBINATION_ERROR: &str = "[routing] and [_slice] cannot be combined in the same _msearch request";
+
 /// The parameters an item's header can set, over the outer request's.
 #[derive(Clone, Default)]
 struct Header {
     indices: Option<Vec<String>>,
     search_type: Option<String>,
     routing: Option<String>,
+    /// SearchRequest.isRoutingFromSlice: the routing is the `_slice`
+    routing_from_slice: bool,
     preference: Option<String>,
     request_cache: Option<bool>,
     allow_partial_search_results: Option<bool>,
@@ -224,7 +229,8 @@ impl Node {
         // SearchParamsParser.parseCcsMinimizeRoundtrips: how remote
         // clusters are queried; a local-only search is the same either way
         req.param_as_bool("ccs_minimize_roundtrips", true)?;
-        let routing = search_routing(req)?;
+        // SliceIndexing.parseParamRoutingOrSliceWithProvenance
+        let (routing, routing_from_slice) = search_routing_or_slice(req)?;
         if !req.has_content() && !req.has_param("source") {
             return Err(EsException::new("parse_exception", "request body or source parameter is required", 400));
         }
@@ -232,7 +238,8 @@ impl Node {
         // the response parameters, which every item renders with
         let total_hits_as_int = req.param("rest_total_hits_as_int");
         let typed_keys = req.param("typed_keys");
-        let outer = Header { indices, search_type, routing, ..Header::default() };
+        let outer = Header { indices, search_type, routing, routing_from_slice, ..Header::default() };
+        let top_level_has_routing = !outer.routing_from_slice && outer.routing.is_some();
 
         let mut items: Vec<Item> = Vec::new();
         // each item's SearchRequest.validate errors, gathered
@@ -247,6 +254,7 @@ impl Node {
             }
             let mut wildcards: Option<Vec<String>> = None;
             let (mut ignore_unavailable, mut allow_no_indices, mut ignore_throttled) = (None, None, None);
+            let (mut routing_provided, mut slice_provided) = (false, false);
             if next > from {
                 for (key, value) in header_fields(&data[from..next])? {
                     match key.as_str() {
@@ -265,10 +273,25 @@ impl Node {
                         }
                         "request_cache" | "requestCache" => header.request_cache = Some(node_boolean(&value, &key)?),
                         "preference" => header.preference = java_string(&value),
-                        "routing" => header.routing = java_string(&value),
+                        "routing" => {
+                            if slice_provided || outer.routing_from_slice {
+                                return Err(EsException::illegal_argument(ROUTING_AND_SLICE_COMBINATION_ERROR));
+                            }
+                            header.routing = java_string(&value);
+                            routing_provided = true;
+                        }
+                        // parseSearchRoutingOrSlice
                         "_slice" => {
-                            // the slice feature flag is off in release builds
-                            return Err(EsException::not_supported("[_slice] in a multi-search header is not supported"));
+                            if routing_provided || top_level_has_routing {
+                                return Err(EsException::illegal_argument(ROUTING_AND_SLICE_COMBINATION_ERROR));
+                            }
+                            if !es_data::feature_flags::slice_indexing() {
+                                return Err(EsException::illegal_argument("request does not support [_slice]"));
+                            }
+                            let slice = java_string(&value).unwrap_or_default();
+                            header.routing = es_data::slice::parse_search_slice(&slice).map_err(EsException::illegal_argument)?;
+                            header.routing_from_slice = true;
+                            slice_provided = true;
                         }
                         "allow_partial_search_results" => {
                             // nodeBooleanValue(value, null): the name prints as null
@@ -332,8 +355,16 @@ impl Node {
             if let Some(t) = &header.search_type {
                 params.insert("search_type".to_string(), t.clone());
             }
-            if let Some(r) = &header.routing {
-                params.insert("routing".to_string(), r.clone());
+            match header.routing_from_slice {
+                true => {
+                    let slice = header.routing.clone().unwrap_or_else(|| es_data::slice::SLICE_ALL.to_string());
+                    params.insert(es_data::slice::FIELD_NAME.to_string(), slice);
+                }
+                false => {
+                    if let Some(r) = &header.routing {
+                        params.insert("routing".to_string(), r.clone());
+                    }
+                }
             }
             if let Some(p) = &header.preference {
                 params.insert("preference".to_string(), p.clone());

@@ -1111,9 +1111,15 @@ impl IndexService {
 
     /// IndexRouting.IdAndRoutingOnly.checkRoutingRequired: an index whose
     /// mapping requires _routing refuses an operation by id without one
-    /// (RoutingMissingException; a time_series index never requires it).
+    /// (RoutingMissingException, SliceMissingException in a slice-enabled
+    /// index; a time_series index never requires it).
     pub fn check_routing_required(&self, id: &str, routing: Option<&str>) -> Result<(), EsException> {
-        if routing.is_none() && self.mapping().metadata.routing_required() {
+        let mapping = self.mapping();
+        if routing.is_none() && mapping.slice_enabled && mapping.routing_required() {
+            return Err(EsException::new("slice_missing_exception", format!("slice is required for [{}]/[{id}]", self.name), 400)
+                .with_index(&self.name, "_na_"));
+        }
+        if routing.is_none() && mapping.routing_required() {
             return Err(EsException::new("routing_missing_exception", format!("routing is required for [{}]/[{id}]", self.name), 400)
                 .with_index(&self.name, "_na_"));
         }
@@ -3039,6 +3045,7 @@ impl IndicesService {
         mapping.doc_values_skipper = crate::settings::doc_values_skipper(&given_setting)?;
         mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&given_setting)?;
         mapping.seq_no_disabled = crate::settings::sequence_numbers_disabled(&given_setting)?;
+        mapping.slice_enabled = crate::settings::slice_enabled(&given_setting);
         let routing_paths = crate::time_series::routing_paths(
             settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_ROUTING_PATH).map(|(_, raw)| raw),
         );
@@ -4634,7 +4641,7 @@ pub(crate) fn check_partition_size(index: &str, partition: i32, routing_num_shar
 /// DocumentMapper.validate: a partitioned index's mapping requires
 /// _routing.
 pub(crate) fn check_partitioned_mapping(index: &str, partition: i32, mapping: &Mapping) -> Result<(), EsException> {
-    if partition != 1 && !mapping.metadata.routing_required() {
+    if partition != 1 && !mapping.routing_required() {
         return Err(EsException::illegal_argument(format!(
             "mapping type [_doc] must have routing required for partitioned index [{index}]"
         )));
@@ -4870,6 +4877,7 @@ pub(crate) fn build_mapping(meta: &IndexMetadata) -> Result<Mapping, (EsExceptio
         .map_err(|e| (e, "settings"))?;
     mapping.seq_no_disabled = crate::settings::sequence_numbers_disabled(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| (e, "settings"))?;
+    mapping.slice_enabled = crate::settings::slice_enabled(&|k| meta.setting(k).map(str::to_string));
     mapping.time_series =
         time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta), meta_tsid_dimensions(meta))
             .map_err(|e| (e, "settings"))?;

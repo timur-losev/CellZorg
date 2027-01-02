@@ -129,14 +129,42 @@ pub fn parse_refresh(v: Option<String>) -> Result<RefreshPolicy, EsException> {
     }
 }
 
-/// SliceIndexing.parseRoutingOrSliceWithProvenance with the slice feature
-/// flag off.
-pub fn parse_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
+/// SliceIndexing.parseRoutingOrSliceWithProvenance: the routing, and
+/// whether it is the `_slice` (which needs the slice_indexing feature
+/// flag).
+pub fn parse_routing_or_slice(req: &RestRequest) -> Result<(Option<String>, bool), EsException> {
     let routing = req.param("routing");
-    if req.param("_slice").is_some() {
+    let slice = req.param(es_data::slice::FIELD_NAME);
+    if slice.is_some() && !es_data::feature_flags::slice_indexing() {
         return Err(EsException::illegal_argument("request does not support [_slice]"));
     }
-    Ok(routing)
+    if let Some(s) = &slice {
+        es_data::slice::validate_user_slice_value(s).map_err(EsException::illegal_argument)?;
+    }
+    if slice.is_some() && routing.is_some() {
+        return Err(EsException::illegal_argument("[routing] is not allowed together with [_slice]"));
+    }
+    Ok(match slice {
+        Some(s) => (Some(s), true),
+        None => (routing, false),
+    })
+}
+
+/// The refusal of a `_slice` on an API whose slice handling is not served
+/// yet: Elasticsearch's own with the slice_indexing feature flag off.
+pub fn slice_not_served(what: &str) -> EsException {
+    match es_data::feature_flags::slice_indexing() {
+        true => EsException::not_supported(format!("[_slice] on {what} is not supported yet")),
+        false => EsException::illegal_argument("request does not support [_slice]"),
+    }
+}
+
+/// parse_routing_or_slice for an API whose `_slice` is not served yet.
+pub fn parse_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
+    match parse_routing_or_slice(req)? {
+        (_, true) => Err(EsException::not_supported(format!("[_slice] on [{}] is not supported yet", req.path))),
+        (routing, false) => Ok(routing),
+    }
 }
 
 /// IndexRequest.setIfSeqNo / setIfPrimaryTerm argument checks
@@ -171,6 +199,8 @@ pub struct WriteItem {
     pub index: String,
     pub id: Option<String>,
     pub routing: Option<String>,
+    /// DocWriteRequest.isRoutingFromSlice: the routing is the `_slice`
+    pub routing_from_slice: bool,
     pub create: bool,
     pub delete: bool,
     pub version: i64,
@@ -203,6 +233,7 @@ impl WriteItem {
             index,
             id: None,
             routing: None,
+            routing_from_slice: false,
             create: false,
             delete: false,
             version: MATCH_ANY,
@@ -958,11 +989,48 @@ pub fn execute_writes_with_ingest(
             ));
         }
     }
+    // TransportBulkAction.preprocessBulkRequest, over the items still in
+    // the request
+    if es_data::feature_flags::slice_indexing() {
+        let project = Project::from_node(node)?;
+        for (i, item) in items.iter().enumerate() {
+            if ingest_failures[i].is_none() && !ingest.dropped[i] {
+                require_slice_routing_when_enabled(&project, item)?;
+            }
+        }
+    }
     let mut outcomes = write_items(node, items, ingest_failures, now, refresh, wait)?;
     for (i, outcome) in dropped {
         outcomes[i] = outcome;
     }
     Ok((outcomes, ingest.took_millis))
+}
+
+/// SliceIndexing.validateSliceRoutingRequirement of a bulk item whose
+/// target's write index is (or is not) slice-enabled.
+fn item_slice_requirement(item: &WriteItem, slice_enabled: bool) -> Result<(), EsException> {
+    es_data::slice::validate_slice_routing_requirement(slice_enabled, item.routing_from_slice, item.routing.as_deref(), "bulk item", &item.index)
+        .map_err(EsException::illegal_argument)
+}
+
+/// TransportBulkAction.requireSliceRoutingWhenEnabled: an item whose
+/// target exists (its date math resolved) takes `_slice` when that
+/// target's write index is slice-enabled, and only then; a target to be
+/// auto-created is checked once it is created (the shard's parse).
+fn require_slice_routing_when_enabled(project: &Project, item: &WriteItem) -> Result<(), EsException> {
+    let concrete = crate::resolver::resolve_date_math(&item.index)?;
+    if project.lookup_exists(&concrete) {
+        let slice_enabled = project.write_index_meta(&concrete).is_some_and(|m| m.slice_enabled());
+        es_data::slice::validate_slice_routing_requirement(
+            slice_enabled,
+            item.routing_from_slice,
+            item.routing.as_deref(),
+            "bulk item",
+            &item.index,
+        )
+        .map_err(EsException::illegal_argument)?;
+    }
+    Ok(())
 }
 
 /// TransportAbstractBulkAction's ingest failure handler with
@@ -1153,6 +1221,10 @@ fn write_items(
             // resolveWriteIndexAbstraction resolves the name's date math
             match node.resolve(&target_name) {
                 Some(Resolved::Managed(svc)) => {
+                    // TransportBulkAction.requireSliceRoutingWhenEnabled,
+                    // once BulkOperation resolved the target (an index it
+                    // created included)
+                    item_slice_requirement(&item, svc.mapping().slice_enabled)?;
                     if let Some(p) = project() {
                         prohibit_append_writes_in_backing_indices(&p, &item, &svc)?;
                     }
@@ -1181,6 +1253,7 @@ fn write_items(
                 if item.create && (p.data_streams.contains_key(&target_name) || p.aliases.get(&target_name).is_some_and(|a| a.data_stream)) {
                     cached_data_streams.insert(item.index.clone());
                 }
+                item_slice_requirement(&item, p.write_index_meta(&target_name).is_some_and(|m| m.slice_enabled()))?;
                 // TransportBulkAction.prohibitCustomRoutingOnDataStream, once
                 // the abstraction resolved (which only a create does for a
                 // data stream)
@@ -1721,7 +1794,13 @@ fn write_op(item: &WriteItem, auto_generated_id_timestamp: i64) -> WriteOp<'_> {
     let if_seq_no = (item.if_seq_no != UNASSIGNED_SEQ_NO).then_some((item.if_seq_no, item.if_primary_term));
     let (version, version_type) = (item.version, item.version_type);
     if item.delete {
-        WriteOp::Delete(DeleteOp { id: id.expect("a delete names its document"), if_seq_no, version, version_type })
+        WriteOp::Delete(DeleteOp {
+            id: id.expect("a delete names its document"),
+            routing: item.routing.as_deref(),
+            if_seq_no,
+            version,
+            version_type,
+        })
     } else {
         WriteOp::Index(IndexOp {
             id,
@@ -1755,6 +1834,7 @@ fn execute_update(
     // the concrete index and the routing as BulkOperation resolved them
     update.index = item.index.clone();
     update.routing = item.routing.clone();
+    update.routing_from_slice = item.routing_from_slice;
     let mut retries = 0;
     loop {
         match prepare(&update, svc)? {
@@ -1835,7 +1915,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     crate::streams::validate_index_params(node, &index, &params_used)?;
     let mut item = WriteItem::new(index);
     item.id = req.param("id");
-    item.routing = parse_routing(req)?;
+    (item.routing, item.routing_from_slice) = parse_routing_or_slice(req)?;
     item.pipeline = req.param("pipeline");
     item.source = source;
     let (timeout_ms, timeout) = request_timeout(req)?;
@@ -1904,11 +1984,12 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
 /// RestDeleteAction.prepareRequest (+ the transport action's validation and
 /// execution).
 pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
-    let routing = parse_routing(req)?;
+    let (routing, routing_from_slice) = parse_routing_or_slice(req)?;
     let mut item = WriteItem::new(req.param("index").unwrap_or_default());
     item.delete = true;
     item.id = req.param("id");
     item.routing = routing;
+    item.routing_from_slice = routing_from_slice;
     let (timeout_ms, timeout) = request_timeout(req)?;
     let refresh = parse_refresh(req.param("refresh"))?;
     item.version = parse_version(req)?;
@@ -1940,7 +2021,7 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
 
 /// RestGetAction.prepareRequest + TransportGetAction on the shard.
 pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Response, EsException> {
-    let routing = parse_routing(req)?;
+    let (routing, routing_from_slice) = parse_routing_or_slice(req)?;
     let index = req.param("index").unwrap_or_default();
     let id = req.param("id").unwrap_or_default();
     let refresh = req.param_as_bool("refresh", false)?;
@@ -1983,6 +2064,8 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
         return Err(EsException::not_supported(msg));
     }
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
+    // TransportGetAction.requireSliceRoutingWhenEnabled
+    require_slice_routing(&svc, routing_from_slice, routing.as_deref(), "get request", &index)?;
     let index = svc.name().to_string();
     let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
     let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), force_synthetic);
@@ -2004,6 +2087,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
             fetch.as_ref().is_none_or(|f| f.fetch),
             &g.stored,
             g.routing.as_deref(),
+            g.slice.as_deref(),
             &g.ignored,
         )?),
         None => None,
@@ -2036,6 +2120,23 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
 /// and checkRequestBlock (READ): the index service a get by id reads and
 /// the routing it reads with. A closed index fails later, as the resolver
 /// would have failed it, never on its closed block.
+/// SliceIndexing.validateSliceRoutingRequirement against the index `svc`
+/// serves, when the slice_indexing feature flag is on: `request` names the
+/// request, `target` the index as the request gives it.
+pub(crate) fn require_slice_routing(
+    svc: &IndexService,
+    routing_from_slice: bool,
+    routing: Option<&str>,
+    request: &str,
+    target: &str,
+) -> Result<(), EsException> {
+    if !es_data::feature_flags::slice_indexing() {
+        return Ok(());
+    }
+    es_data::slice::validate_slice_routing_requirement(svc.mapping().slice_enabled, routing_from_slice, routing, request, target)
+        .map_err(EsException::illegal_argument)
+}
+
 pub(crate) fn resolve_get_target(node: &Node, index: &str, routing: Option<String>) -> Result<(Arc<IndexService>, Option<String>), EsException> {
     let (svc, routing) = resolve_get_index(node, index, routing)?;
     read_block(&svc)?;
@@ -2148,10 +2249,12 @@ pub(crate) fn shard_get_with_source(
     let metrics = shard.engine.metrics().clone();
     metrics.get.current.inc(1);
     let started = std::time::Instant::now();
+    // the document's uid (id and slice in a slice-enabled index)
+    let key = shard.engine.uid_key(id, routing).map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id))?;
     let found = if realtime {
-        shard.engine.get_with_source(id, stored_fields, source)
+        shard.engine.get_with_source(&key, stored_fields, source)
     } else {
-        shard.engine.get_from_searcher_with_source(id, source)
+        shard.engine.get_from_searcher_with_source(&key, source)
     };
     let searched = shard.engine.doc_count(es_index::engine::Scope::Internal) > 0;
     drop(shard);
@@ -2212,6 +2315,7 @@ pub(crate) fn shard_get_fetch(
             fetch.as_ref().is_none_or(|f| f.fetch),
             &g.stored,
             g.routing.as_deref(),
+            g.slice.as_deref(),
             &g.ignored,
         )?),
         None => None,
@@ -2277,6 +2381,9 @@ pub(crate) fn get_result_embedded(
         None => {
             if let Some(r) = &g.routing {
                 b.push_str(&format!(r#","_routing":{}"#, string(r)));
+            }
+            if let Some(s) = &g.slice {
+                b.push_str(&format!(r#","_slice":{}"#, string(s)));
             }
         }
     }
@@ -2463,6 +2570,8 @@ pub(crate) fn bool_value(v: &JVal) -> Result<bool, EsException> {
 struct BulkDefaults {
     index: Option<String>,
     routing: Option<String>,
+    /// the default routing is the request's `_slice`
+    routing_from_slice: bool,
     pipeline: Option<String>,
     require_alias: bool,
     require_data_stream: bool,
@@ -2574,6 +2683,9 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
     let mut item = WriteItem::new(d.index.clone().unwrap_or_default());
     item.index_missing = d.index.is_none();
     item.routing = d.routing.clone();
+    item.routing_from_slice = d.routing_from_slice;
+    let mut routing_provided = false;
+    let mut slice_provided = false;
     item.pipeline = d.pipeline.clone();
     item.require_alias = d.require_alias;
     item.require_data_stream = d.require_data_stream;
@@ -2625,8 +2737,30 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
                                 item.index_missing = false;
                             }
                             "_id" => item.id = Some(text),
-                            "routing" => item.routing = Some(text),
-                            "_slice" => return Err(EsException::illegal_argument("request does not support [_slice]")),
+                            "routing" => {
+                                if slice_provided || d.routing_from_slice {
+                                    return Err(EsException::illegal_argument(format!(
+                                        "Action/metadata line [{line}] contains both [routing] and [_slice]"
+                                    )));
+                                }
+                                item.routing = Some(text);
+                                item.routing_from_slice = false;
+                                routing_provided = true;
+                            }
+                            "_slice" => {
+                                if !es_data::feature_flags::slice_indexing() {
+                                    return Err(EsException::illegal_argument("request does not support [_slice]"));
+                                }
+                                es_data::slice::validate_user_slice_value(&text).map_err(EsException::illegal_argument)?;
+                                if routing_provided {
+                                    return Err(EsException::illegal_argument(format!(
+                                        "Action/metadata line [{line}] contains both [routing] and [_slice]"
+                                    )));
+                                }
+                                item.routing = Some(text);
+                                item.routing_from_slice = true;
+                                slice_provided = true;
+                            }
                             "op_type" => op_type = Some(text),
                             "version" => item.version = action_long_value(v)?,
                             "version_type" => item.version_type = VersionType::from_string(&text)?,
@@ -2777,6 +2911,7 @@ pub(crate) fn simulate_items(content: &[u8], index: Option<String>, pipeline: Op
     let defaults = BulkDefaults {
         index,
         routing: None,
+        routing_from_slice: false,
         pipeline,
         require_alias: false,
         require_data_stream: false,
@@ -2801,7 +2936,7 @@ pub(crate) fn simulate_items(content: &[u8], index: Option<String>, pipeline: Op
 pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let started = Instant::now();
     let default_index = req.param("index");
-    let default_routing = parse_routing(req)?;
+    let (default_routing, default_routing_from_slice) = parse_routing_or_slice(req)?;
     // the FetchSourceContext of update items with no `_source` of their own
     let default_fetch = FetchSourceContext::parse_from_rest_request(req)?;
     let default_pipeline = req.param("pipeline");
@@ -2819,6 +2954,7 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let defaults = BulkDefaults {
         index: default_index,
         routing: default_routing,
+        routing_from_slice: default_routing_from_slice,
         pipeline: default_pipeline,
         require_alias,
         require_data_stream,
@@ -2871,6 +3007,7 @@ mod tests {
         BulkDefaults {
             index: Some("d".into()),
             routing: None,
+            routing_from_slice: false,
             pipeline: None,
             require_alias: false,
             require_data_stream: false,

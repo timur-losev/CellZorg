@@ -167,6 +167,11 @@ fn setting_is_true(settings: &Settings, key: &str) -> bool {
 }
 
 impl IndexMeta {
+    /// IndexSettings.SLICE_ENABLED of the index
+    pub fn slice_enabled(&self) -> bool {
+        setting_is_true(&self.settings, es_index::settings::INDEX_SLICE_ENABLED)
+    }
+
     /// The index's cluster blocks (from its state and index.blocks.*
     /// settings).
     pub fn blocks(&self) -> Vec<&'static ClusterBlock> {
@@ -366,6 +371,23 @@ impl Project {
             return Some(Abstraction::DataStream(ds));
         }
         self.aliases.get(name).map(Abstraction::Alias)
+    }
+
+    /// whether an index, alias or data stream is named `name`
+    /// (ProjectMetadata.getIndicesLookup().get(name) != null)
+    pub(crate) fn lookup_exists(&self, name: &str) -> bool {
+        self.lookup(name).is_some()
+    }
+
+    /// IndexAbstraction.getWriteIndex of the index, alias or data stream
+    /// `name` names, when there is one
+    pub(crate) fn write_index_meta(&self, name: &str) -> Option<&IndexMeta> {
+        let write = match self.lookup(name)? {
+            Abstraction::Index(meta) => return Some(meta),
+            Abstraction::Alias(a) => a.write_index.clone()?,
+            Abstraction::DataStream(ds) => ds.indices.last().cloned()?,
+        };
+        self.indices.get(&write)
     }
 
     /// IndexAbstraction.Alias.getFailureIndices: the failure indices of a

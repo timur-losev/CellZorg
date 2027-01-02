@@ -132,10 +132,13 @@ impl SliceSpec {
 
     /// SliceBuilder.createSliceQuery's checks of the field, against the
     /// index's field types: what the slice hashes.
-    pub(crate) fn hashing(&self, types: &FieldTypes, is_scroll: bool) -> Result<Hashing, EsException> {
+    /// `slice_enabled`: the index is slice-enabled, so only the _id search
+    /// terms are hashed (TermFilter.SLICED_ID_TERMS).
+    pub(crate) fn hashing(&self, types: &FieldTypes, is_scroll: bool, slice_enabled: bool) -> Result<Hashing, EsException> {
         match self.field.as_deref() {
             // DocIdSliceQuery: a point in time search
             None if !is_scroll => Ok(Hashing::DocId),
+            None | Some("_id") if slice_enabled => Ok(Hashing::SlicedIdTerms),
             None | Some("_id") => Ok(Hashing::IdTerms),
             Some(field) => {
                 if !types.is_metadata(field) && !types.is_field_mapped(field) {
@@ -189,11 +192,15 @@ impl SliceSpec {
 }
 
 /// What a slice of an index's documents hashes (createSliceQuery):
-/// TermsSliceQuery over `_id` (every term: the index is never
-/// slice-enabled here, TermFilter.ALL_TERMS) or DocValuesSliceQuery.
+/// TermsSliceQuery over `_id` (every term, TermFilter.ALL_TERMS; in a
+/// slice-enabled index the per-document search terms, SLICED_ID_TERMS) or
+/// DocValuesSliceQuery.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Hashing {
     IdTerms,
+    /// TermFilter.SLICED_ID_TERMS: the terms whose last byte is `#` (a
+    /// compound term ends with a character of its slice, never `#`)
+    SlicedIdTerms,
     DocValues(String),
     /// DocIdSliceQuery: a contiguous range of the reader's doc ids (a
     /// point in time search without a field)
@@ -254,11 +261,13 @@ impl ReaderRewrite for SliceQuery {
                 // TermsSliceQuery.build: each term's documents when the
                 // term hashes into the slice (documents without a term are
                 // in no slice)
-                Hashing::IdTerms => {
+                Hashing::IdTerms | Hashing::SlicedIdTerms => {
+                    let sliced = self.hashing == Hashing::SlicedIdTerms;
                     let states: Vec<_> = match leaf.seg.field_data("_id")? {
                         Some(data) => data
                             .terms
                             .iter()
+                            .filter(|(term, _)| !sliced || term.last() == Some(&b'#'))
                             .filter(|(term, _)| self.contains(murmurhash3_x86_32(term, TERMS_SEED) as i64))
                             .map(|(_, state)| state.clone())
                             .collect(),

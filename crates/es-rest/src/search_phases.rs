@@ -685,7 +685,8 @@ fn shard_search_of(r: &ShardSearchRequest) -> es_transport::search::SearchReques
         parent_task: None,
         search_type: r.search_type,
         indices: r.original_indices.indices.clone(),
-        routing: None,
+        // the slices the shard filters by (SliceIndexing.sliceToRouting)
+        routing: r.slice_routing.clone().filter(|s| s != es_data::slice::SLICE_ALL),
         preference: None,
         scroll: None,
         source: r.source.clone(),
@@ -704,7 +705,7 @@ fn shard_search_of(r: &ShardSearchRequest) -> es_transport::search::SearchReques
         wait_for_checkpoints_timeout: es_transport::search::TimeValue { duration: 30, unit: 3 },
         force_synthetic_source: r.force_synthetic_source,
         project_routing: None,
-        routing_from_slice: false,
+        routing_from_slice: r.slice_routing.is_some(),
     }
 }
 
@@ -966,7 +967,11 @@ fn query_shard(
     });
     source.pit = None;
     search.source = Some(source);
-    search.routing = None;
+    // the shard is picked by its preference; slices stay, for the shard's
+    // slice filter (ShardSearchRequest.sliceRouting)
+    if !search.routing_from_slice {
+        search.routing = None;
+    }
     if pit.is_some() {
         search.indices = Vec::new();
         search.preference = None;

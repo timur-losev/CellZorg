@@ -1248,16 +1248,40 @@ pub const INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS: &str = "index.logsdb.route_on_sort_
 
 /// IndexSettings.SLICE_ENABLED (Property.IndexScope, Property.Final): a
 /// boolean, false by default. Its validator refuses true while the
-/// slice_indexing feature flag is off, as it is in a release build and on
-/// this node, so a slice-enabled index cannot be created here.
+/// slice_indexing feature flag is off, as it is in a release build unless
+/// the es.slice_indexing_feature_flag_enabled system property is true.
 pub const INDEX_SLICE_ENABLED: &str = "index.slice.enabled";
 
-/// SLICE_ENABLED's parser and validator with the feature flag off.
-pub fn validate_slice_enabled(value: &str) -> Result<(), EsException> {
-    if parse_bool_setting(value)? {
+/// SLICE_ENABLED's parser and validator (with this node's feature flag);
+/// Ok(the value).
+pub fn validate_slice_enabled(value: &str) -> Result<bool, EsException> {
+    validate_slice_enabled_with(value, es_data::feature_flags::slice_indexing())
+}
+
+/// SLICE_ENABLED's parser and validators, the slice_indexing feature flag
+/// given: true needs the flag, and is refused with index.mode=time_series.
+pub fn validate_slice_enabled_with(value: &str, flag: bool) -> Result<bool, EsException> {
+    let enabled = parse_bool_setting(value)?;
+    if enabled && !flag {
         return Err(EsException::illegal_argument(format!(
             "unknown setting [{INDEX_SLICE_ENABLED}] please check that any required plugins are installed, \
              or check the breaking changes documentation for removed settings"
+        )));
+    }
+    Ok(enabled)
+}
+
+/// IndexSettings.isSliceEnabled: the setting as validated when the index
+/// was created (false unless true).
+pub fn slice_enabled(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(INDEX_SLICE_ENABLED).is_some_and(|v| v == "true")
+}
+
+/// SLICE_ENABLED's validator against index.mode
+pub fn validate_slice_with_mode(enabled: bool, mode: IndexMode) -> Result<(), EsException> {
+    if enabled && mode == IndexMode::TimeSeries {
+        return Err(EsException::illegal_argument(format!(
+            "The setting [{INDEX_SLICE_ENABLED}] cannot be used with [{INDEX_MODE}=time_series]."
         )));
     }
     Ok(())
@@ -2078,7 +2102,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 }
                 INDEX_SLICE_ENABLED => {
                     let text = raw.as_text().expect("not null");
-                    validate_slice_enabled(&text)?;
+                    validate_slice_with_mode(validate_slice_enabled(&text)?, read_mode()?)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if COLUMNAR_MAPPING_SETTINGS.contains(&k) => {
@@ -2356,14 +2380,20 @@ mod tests {
 
     #[test]
     fn slice_enabled_is_refused_with_the_feature_flag_off() {
-        assert_eq!(validate_slice_enabled("false"), Ok(()));
+        assert_eq!(validate_slice_enabled_with("false", false), Ok(false));
+        assert_eq!(validate_slice_enabled_with("true", true), Ok(true));
         assert_eq!(
-            validate_slice_enabled("true").unwrap_err().reason,
+            validate_slice_with_mode(true, IndexMode::TimeSeries).unwrap_err().reason,
+            "The setting [index.slice.enabled] cannot be used with [index.mode=time_series]."
+        );
+        assert_eq!(validate_slice_with_mode(true, IndexMode::Logsdb), Ok(()));
+        assert_eq!(
+            validate_slice_enabled_with("true", false).unwrap_err().reason,
             "unknown setting [index.slice.enabled] please check that any required plugins are installed, \
              or check the breaking changes documentation for removed settings"
         );
         assert_eq!(
-            validate_slice_enabled("yes").unwrap_err().reason,
+            validate_slice_enabled_with("yes", true).unwrap_err().reason,
             "Failed to parse value [yes] as only [true] or [false] are allowed."
         );
         assert!(is_create_index_setting(INDEX_SLICE_ENABLED));

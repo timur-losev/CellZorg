@@ -49,6 +49,9 @@ pub struct SearchParams {
     pub total_hits_as_int: bool,
     /// the routing values (comma-separated) that pick the shards searched
     pub routing: Option<String>,
+    /// SearchRequest.isRoutingFromSlice: the routing values are the slices
+    /// `_slice` named (with no values: every slice)
+    pub routing_from_slice: bool,
     /// the `preference` of the shard copies searched (`_shards:` picks
     /// shards too)
     pub preference: Option<String>,
@@ -295,15 +298,33 @@ fn indices_options(req: &RestRequest) -> Result<IndicesOptions, EsException> {
     IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED)
 }
 
-/// SliceIndexing.parseSearchRoutingOrSliceWithProvenance(request, true):
-/// the routing values, which pick the shards searched.
+/// The routing of a search-family API whose `_slice` is not served yet.
 pub(crate) fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
     let routing = req.param("routing");
     if req.has_param("_slice") {
-        // the slice feature flag is off in release builds
-        return Err(EsException::illegal_argument("request does not support [_slice]"));
+        return Err(crate::documents::slice_not_served(&format!("[{}]", req.path)));
     }
     Ok(routing)
+}
+
+/// SliceIndexing.parseSearchRoutingOrSliceWithProvenance(request, true)
+/// (parseParamRoutingOrSliceWithProvenance likewise): the routing values,
+/// which pick the shards searched, and whether they came from `_slice` (a
+/// path segment or the parameter).
+pub(crate) fn search_routing_or_slice(req: &RestRequest) -> Result<(Option<String>, bool), EsException> {
+    let routing = req.param("routing");
+    if !req.has_param("_slice") {
+        return Ok((routing, false));
+    }
+    if !es_data::feature_flags::slice_indexing() {
+        return Err(EsException::illegal_argument("request does not support [_slice]"));
+    }
+    if routing.is_some() {
+        return Err(EsException::illegal_argument("[routing] is not allowed together with [_slice]"));
+    }
+    let slice = req.param("_slice").unwrap_or_default();
+    let routing = es_data::slice::parse_search_slice(&slice).map_err(EsException::illegal_argument)?;
+    Ok((routing, true))
 }
 
 /// RestRequest.contentOrSourceParam, for handlers that read it: the body,
@@ -489,15 +510,18 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     // back in parseSearchRequest
     p.request_cache = req.param_as_opt_bool("request_cache")?;
     p.scroll = req.param_as_time("scroll")?;
-    p.routing = search_routing(req)?;
+    (p.routing, p.routing_from_slice) = search_routing_or_slice(req)?;
     // a point-in-time search takes its slice from the `pit` object
-    // (SliceIndexing.parsePitSearchSlice), refused while the slice feature
-    // flag is off, as in a release build
-    if crate::pit::body_pit(&p.body).is_some_and(|pit| pit.slice.is_some()) {
+    // (SliceIndexing.parsePitSearchSlice)
+    if let Some(slice) = crate::pit::body_pit(&p.body).and_then(|pit| pit.slice) {
         if p.routing.is_some() {
             return Err(EsException::illegal_argument("[routing] is not allowed together with [_slice]"));
         }
-        return Err(EsException::illegal_argument("request does not support [_slice]"));
+        if !es_data::feature_flags::slice_indexing() {
+            return Err(EsException::illegal_argument("request does not support [_slice]"));
+        }
+        p.routing = es_data::slice::parse_search_slice(&slice).map_err(EsException::illegal_argument)?;
+        p.routing_from_slice = true;
     }
     p.preference = req.param("preference");
     p.indices_options = Some(indices_options(req)?);
@@ -699,7 +723,7 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
     if !req.has_content() && !req.has_param("source") {
         p.q = url_query(req)?;
     }
-    p.routing = search_routing(req)?;
+    (p.routing, p.routing_from_slice) = search_routing_or_slice(req)?;
     // paramAsFloat("min_score", -1f): -1 is none
     p.min_score = req.param_as_float("min_score")?.filter(|s| *s != -1.0);
     p.preference = req.param("preference");

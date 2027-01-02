@@ -161,8 +161,9 @@ fn supported_capabilities(api: &str) -> &'static [&'static str] {
         // RestPutSynonymsAction (SynonymCapabilities)
         "synonyms.put_synonym" => &["synonyms_refresh_param"],
         // RestCreateIndexAction (CreateIndexCapabilities; not
-        // columnar_index_modes, logsdb_index_mode, slice_indexing,
-        // vectordb_*_index_mode, among others)
+        // columnar_index_modes, logsdb_index_mode, vectordb_*_index_mode,
+        // among others; slice_indexing with its feature flag, in
+        // check_supported)
         "indices.create" => &[
             "disable_sequence_numbers",
             "doc_values_on_failure",
@@ -251,7 +252,9 @@ fn check_supported(route: Option<&'static SpecRoute>, served: bool, parameters: 
     };
     let params_ok = supported_query_parameters(route.api).is_none_or(|p| parameters.iter().all(|x| p.contains(&x.as_str())));
     let caps = supported_capabilities(route.api);
-    params_ok && capabilities.iter().all(|c| caps.contains(&c.as_str()))
+    // CreateIndexCapabilities: slice_indexing while the feature flag is on
+    let flagged = |c: &str| route.api == "indices.create" && c == "slice_indexing" && es_data::feature_flags::slice_indexing();
+    params_ok && capabilities.iter().all(|c| caps.contains(&c.as_str()) || flagged(c))
 }
 
 /// RestNodesCapabilitiesAction.prepareRequest, the nodes action on this

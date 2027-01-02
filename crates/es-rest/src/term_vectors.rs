@@ -513,7 +513,7 @@ pub fn term_vectors(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let index = r.index.clone().expect("validated");
     let (svc, routing) = resolve_get_target(node, &index, r.routing.clone())?;
     r.routing = routing;
-    slice_requirement(&r, &index, "term vectors request")?;
+    slice_requirement(&svc, &r, &index, "term vectors request")?;
     // shards(): an artificial document without routing goes to the first
     // shard (OperationRouting.searchShards, sorted by shard id)
     let shard = match (&r.doc, &r.routing) {
@@ -530,9 +530,13 @@ pub fn term_vectors(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     Ok(Response::json(200, body))
 }
 
-/// SliceIndexing.validateSliceRoutingRequirement: no index of this node
-/// has [index.slice.enabled]
-fn slice_requirement(r: &TvRequest, index: &str, what: &str) -> Result<(), EsException> {
+/// SliceIndexing.validateSliceRoutingRequirement, for an index that is not
+/// slice-enabled; the term vectors of a slice-enabled index are not served
+/// yet.
+fn slice_requirement(svc: &IndexService, r: &TvRequest, index: &str, what: &str) -> Result<(), EsException> {
+    if svc.mapping().slice_enabled {
+        return Err(EsException::not_supported("term vectors of a slice-enabled index are not supported yet"));
+    }
     if r.routing_from_slice {
         return Err(EsException::illegal_argument(format!(
             "[_slice] is not allowed when [index.slice.enabled] is false for {what} targeting [{index}]"
@@ -655,7 +659,7 @@ fn multi_item(node: &Node, r: &mut TvRequest, index: &str, id: &str) -> Result<S
     }
     let (svc, routing) = resolve_get_index(node, index, r.routing.clone()).map_err(|e| (index.to_string(), e))?;
     r.routing = routing;
-    slice_requirement(r, index, "mtermvectors request").map_err(|e| (index.to_string(), e))?;
+    slice_requirement(&svc, r, index, "mtermvectors request").map_err(|e| (index.to_string(), e))?;
     let concrete = svc.name().to_string();
     // OperationRouting.shardId: a RoutingMissingException names the
     // concrete index (an artificial document's counter id included)
@@ -869,7 +873,7 @@ fn mlt_item(
     }
     let (svc, routing) = resolve_get_index(node, index, r.routing.clone())?;
     r.routing = routing;
-    slice_requirement(r, index, "mtermvectors request")?;
+    slice_requirement(&svc, r, index, "mtermvectors request")?;
     svc.check_routing_required(id, r.routing.as_deref())?;
     let shard = svc.id_shard(id, r.routing.as_deref())?;
     read_block(&svc)?;

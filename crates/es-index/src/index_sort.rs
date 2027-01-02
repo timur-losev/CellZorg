@@ -152,6 +152,39 @@ fn list_text<T: AsRef<str>>(items: &[T]) -> String {
 /// reads the sort defaults, then the IndexSortConfig constructor) from
 /// settings whose sort settings each parsed. Empty: no index sort.
 pub fn sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Vec<SortSpec>, EsException> {
+    let slice_enabled = matches!(get(crate::settings::INDEX_SLICE_ENABLED), Some(RawSetting::Str("true")));
+    // validateSortSettings: a slice-enabled index's sort names none of the
+    // fields the slice occupies
+    if slice_enabled {
+        let reserved = |f: &str| {
+            f == "_routing"
+                || f == es_data::slice::FIELD_NAME
+                || f == es_data::slice::SLICE_KEY_FIELD_NAME
+                || f == es_data::slice::SLICE_HASH_FIELD_NAME
+        };
+        if get_as_list(get(INDEX_SORT_FIELD)).unwrap_or_default().iter().any(|f| reserved(f)) {
+            return Err(EsException::illegal_argument(format!(
+                "setting [{INDEX_SORT_FIELD}] must not contain [_routing], [{}], [{}] or [{}] when [{}] is true",
+                es_data::slice::FIELD_NAME,
+                es_data::slice::SLICE_KEY_FIELD_NAME,
+                es_data::slice::SLICE_HASH_FIELD_NAME,
+                crate::settings::INDEX_SLICE_ENABLED
+            )));
+        }
+    }
+    let mut specs = configured_sort_specs(get)?;
+    // prependSliceKeySort: the slice key first, ascending, MIN, missing
+    // (tombstones) last
+    if slice_enabled {
+        let key = SortSpec { field: es_data::slice::SLICE_KEY_FIELD_NAME.into(), reverse: false, max: false, missing_first: false };
+        specs.insert(0, key);
+    }
+    Ok(specs)
+}
+
+/// sort_specs without the slice key: the sort the settings configure (or
+/// the index mode's default).
+fn configured_sort_specs<'a>(get: &dyn Fn(&str) -> Option<RawSetting<'a>>) -> Result<Vec<SortSpec>, EsException> {
     let field_given = get(INDEX_SORT_FIELD).is_some();
     let mode_text = match get(crate::settings::INDEX_MODE) {
         Some(RawSetting::Str(m)) => Some(m),
@@ -346,9 +379,12 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
     let mut sort = Vec::with_capacity(specs.len());
     for s in specs {
         let field = s.field.as_str();
-        // the _tsid of a time_series index: SortedOrdinalsIndexFieldData
-        // .sortField, a plain STRING sort
-        if field == es_data::document::TSID_FIELD && mapping.time_series.is_some() {
+        // the _tsid of a time_series index, the _slice_key of a
+        // slice-enabled one: SortedOrdinalsIndexFieldData.sortField, a
+        // plain STRING sort
+        if (field == es_data::document::TSID_FIELD && mapping.time_series.is_some())
+            || (field == es_data::slice::SLICE_KEY_FIELD_NAME && mapping.slice_enabled)
+        {
             let last = !s.missing_first ^ s.reverse;
             sort.push(SortField::Plain {
                 field: field.to_string(),

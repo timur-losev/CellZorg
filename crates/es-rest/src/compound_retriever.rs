@@ -186,6 +186,7 @@ impl Node {
                     indices,
                     options: outer.indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED),
                     routing: outer.routing.clone(),
+                    routing_from_slice: outer.routing_from_slice,
                     preference: outer.preference.clone(),
                     keep_alive_ms: settings.default_keep_alive_ms(),
                     index_filter: None,

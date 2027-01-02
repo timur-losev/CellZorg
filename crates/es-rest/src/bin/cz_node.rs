@@ -6,6 +6,9 @@
 //        cz-node <listen-addr> <index-name>=<shard-index-dir> ... [-E key=value ...]
 // -E sets a node setting (node.name, cluster.name), as on Elasticsearch's
 // command line; both `-E key=value` and `-Ekey=value` are accepted.
+// -Dkey=value sets a system property, as the JVM options of Elasticsearch
+// do: the -D options of ES_JAVA_OPTS first, then those of the command
+// line (a feature flag reads es.<name>_feature_flag_enabled).
 // Without a listen address the node starts as Elasticsearch does: the
 // http.* and network.* settings place the HTTP server (by default the
 // loopback addresses, on the first free port of 9200-9300), and the data
@@ -34,13 +37,23 @@ fn main() {
     }
     let mut args = Vec::new();
     let mut settings = Vec::new();
+    let mut jvm_options: Vec<String> =
+        std::env::var("ES_JAVA_OPTS").unwrap_or_default().split_whitespace().map(str::to_string).collect();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.strip_prefix("-E") {
             Some("") => settings.push(it.next().unwrap_or_default()),
             Some(kv) => settings.push(kv.to_string()),
+            None if a.starts_with("-D") => jvm_options.push(a),
             None => args.push(a),
         }
+    }
+    es_data::feature_flags::set_system_properties(es_data::feature_flags::system_properties_of(
+        jvm_options.iter().map(String::as_str),
+    ));
+    if let Err(e) = es_data::feature_flags::check_flags() {
+        eprintln!("{e}");
+        std::process::exit(1);
     }
     // the test form names its listen address first
     let listen = match args.first() {

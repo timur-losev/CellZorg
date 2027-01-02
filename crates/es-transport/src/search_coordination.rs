@@ -170,7 +170,7 @@ impl ShardSearchRequest {
         self.wait_for_checkpoints_timeout.write(out);
         out.write_bool(self.force_synthetic_source);
         if version.supports(self::version("search_slice_routing_state")) {
-            out.write_optional_string(None);
+            out.write_optional_string(self.slice_routing.as_deref());
         }
         write_split(self.split_shard_count_summary, out, version)?;
         self.original_indices.write(out, version);

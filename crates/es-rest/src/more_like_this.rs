@@ -446,7 +446,7 @@ fn to_query(b: &Builder, types: &FieldTypes) -> Result<Query, DslError> {
     if !b.include && types.has_mappings() {
         let ids: Vec<String> = like_items.iter().filter(|i| i.doc.is_none()).filter_map(|i| i.id.clone()).collect();
         if !ids.is_empty() {
-            must_not.push(crate::dsl::encoded_ids(&ids)?);
+            must_not.push(crate::dsl::encoded_ids(&ids, types)?);
         }
     }
     Ok(Query::Bool { must: Vec::new(), should: vec![custom(mlt)], must_not, filter: Vec::new(), minimum_should_match: 0 })

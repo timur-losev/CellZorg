@@ -27,7 +27,7 @@ use es_index::errors::EsException;
 use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{Cursor, Kind};
-use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, read_block, resolve_get_index, VersionType};
+use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing_or_slice, read_block, resolve_get_index, VersionType};
 use crate::fetch_doc_fields::GetFields;
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
@@ -62,6 +62,8 @@ struct Defaults {
     stored_fields: Option<Vec<String>>,
     fetch_source: Option<FetchSource>,
     routing: Option<String>,
+    /// the default routing is the request's `_slice`
+    routing_from_slice: bool,
 }
 
 fn parsing(loc: (usize, usize), message: impl Into<String>) -> EsException {
@@ -135,7 +137,7 @@ fn parse_documents(c: &mut Cursor, d: &Defaults, items: &mut Vec<Item>) -> Resul
             index: d.index.clone(),
             id: None,
             routing: d.routing.clone(),
-            routing_from_slice: false,
+            routing_from_slice: d.routing_from_slice,
             stored_fields: None,
             version: -3,
             version_type: VersionType::Internal,
@@ -307,7 +309,7 @@ fn parse_ids(c: &mut Cursor, d: &Defaults, items: &mut Vec<Item>) -> Result<(), 
             index: d.index.clone(),
             id: Some(c.text()?),
             routing: d.routing.clone(),
-            routing_from_slice: false,
+            routing_from_slice: d.routing_from_slice,
             stored_fields: d.stored_fields.clone(),
             version: -3,
             version_type: VersionType::Internal,
@@ -319,31 +321,7 @@ fn parse_ids(c: &mut Cursor, d: &Defaults, items: &mut Vec<Item>) -> Result<(), 
 
 /// SliceIndexing.validateUserSliceValue
 pub(crate) fn validate_user_slice_value(slice: &str) -> Result<(), EsException> {
-    const MAX_SLICE_VALUE_LENGTH: usize = 128;
-    if slice.is_empty() {
-        return Err(EsException::illegal_argument("invalid [_slice] value: value must be non-empty"));
-    }
-    // String.length(): UTF-16 code units
-    let len = slice.encode_utf16().count();
-    if len > MAX_SLICE_VALUE_LENGTH {
-        return Err(EsException::illegal_argument(format!(
-            "invalid [_slice] value [{slice}]: length [{len}] exceeds max [{MAX_SLICE_VALUE_LENGTH}]"
-        )));
-    }
-    if slice == "_all" {
-        return Err(EsException::illegal_argument(format!("invalid [_slice] value [{slice}]: value is reserved")));
-    }
-    // [a-zA-Z0-9](?:[a-zA-Z0-9._:-]*[a-zA-Z0-9])?
-    let b = slice.as_bytes();
-    let edge = |c: u8| c.is_ascii_alphanumeric();
-    let inner = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-');
-    let valid = edge(b[0]) && edge(b[b.len() - 1]) && b.iter().all(|&c| inner(c));
-    if !valid {
-        return Err(EsException::illegal_argument(format!(
-            "invalid [_slice] value [{slice}]: only [a-zA-Z0-9._:-] are allowed and max length is [{MAX_SLICE_VALUE_LENGTH}]"
-        )));
-    }
-    Ok(())
+    es_data::slice::validate_user_slice_value(slice).map_err(EsException::illegal_argument)
 }
 
 /// RestMultiGetAction, then TransportMultiGetAction
@@ -359,14 +337,14 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
     }
     let stored_fields = req.param("stored_fields").map(|s| split_string_by_comma(&s));
     let fetch_source = FetchSource::parse_from_rest_request(req)?;
-    // SliceIndexing.parseRoutingOrSliceWithProvenance, slices off
-    let routing = parse_routing(req)?;
+    // SliceIndexing.parseRoutingOrSliceWithProvenance
+    let (routing, routing_from_slice) = parse_routing_or_slice(req)?;
     // RestRequest.contentOrSourceParam
     if !req.has_content() && !req.has_param("source") {
         return Err(parse_exception("request body or source parameter is required"));
     }
     let body = content_or_source_param(req)?;
-    let defaults = Defaults { index: req.param("index"), stored_fields, fetch_source, routing };
+    let defaults = Defaults { index: req.param("index"), stored_fields, fetch_source, routing, routing_from_slice };
     let mut items = Vec::new();
     parse_body(&body, &defaults, &mut items)?;
     req.finish_prepare()?;
@@ -428,14 +406,15 @@ fn get_item(
     force_synthetic: bool,
 ) -> Result<(String, Option<GetResult>, Option<Vec<u8>>, Option<GetFields>), (String, EsException)> {
     let (svc, routing) = resolve_get_index(node, index, item.routing.clone()).map_err(|e| (index.to_string(), e))?;
-    // SliceIndexing.validateSliceRoutingRequirement: no index of this node
-    // has [index.slice.enabled]
-    if item.routing_from_slice {
-        let e = EsException::illegal_argument(format!(
-            "[_slice] is not allowed when [index.slice.enabled] is false for mget request targeting [{index}]"
-        ));
-        return Err((index.to_string(), e));
-    }
+    // SliceIndexing.validateSliceRoutingRequirement
+    es_data::slice::validate_slice_routing_requirement(
+        svc.mapping().slice_enabled,
+        item.routing_from_slice,
+        routing.as_deref(),
+        "mget request",
+        index,
+    )
+    .map_err(|e| (index.to_string(), EsException::illegal_argument(e)))?;
     let concrete = svc.name().to_string();
     // OperationRouting.shardId: a RoutingMissingException names the
     // concrete index
@@ -474,7 +453,7 @@ mod tests {
 
     #[test]
     fn items_and_defaults() {
-        let d = Defaults { index: Some("i".into()), stored_fields: None, fetch_source: None, routing: Some("r".into()) };
+        let d = Defaults { index: Some("i".into()), stored_fields: None, fetch_source: None, routing: Some("r".into()), routing_from_slice: false };
         let mut items = Vec::new();
         parse_body(br#"{"docs":[{"_id":"1","_source":false},{"_index":"j","_id":2}],"ids":["3"]}"#, &d, &mut items).unwrap();
         assert_eq!(items.len(), 3);

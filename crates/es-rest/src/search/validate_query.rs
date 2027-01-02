@@ -71,6 +71,8 @@ impl Node {
         let Some(query) = query else {
             return Err(EsException::validation(&["query cannot be null".to_string()]));
         };
+        // validateAndResolveSliceRouting checks the request's own routing
+        let check = routing.is_some().then_some(super::SliceCheck { from_slice: false, request: "validate query request" });
         // the shards: a random routing value picks one of each index
         // unless all are asked for
         let routing = match routing {
@@ -78,7 +80,7 @@ impl Node {
             None if all_shards => None,
             None => Some(random_routing().to_string()),
         };
-        let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), options, req.origin.is_some())?;
+        let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), check, options, req.origin.is_some())?;
         if let Some(blocked) = read_blocked(&targets) {
             return Err(blocked);
         }

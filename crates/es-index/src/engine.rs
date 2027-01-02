@@ -251,6 +251,9 @@ pub struct IndexResult {
 #[derive(Debug, Clone)]
 pub struct DeleteOp<'a> {
     pub id: &'a str,
+    /// the request's routing (a slice-enabled index's slice, part of the
+    /// document's uid)
+    pub routing: Option<&'a str>,
     /// if_seq_no / if_primary_term (both or neither)
     pub if_seq_no: Option<(i64, i64)>,
     pub version: i64,
@@ -423,6 +426,9 @@ pub struct GetResult {
     pub seq_no: i64,
     pub primary_term: i64,
     pub routing: Option<String>,
+    /// a slice-enabled index's slice (ShardGetService: the _routing doc
+    /// values surfaced as `_slice`, never as `_routing`)
+    pub slice: Option<String>,
     pub source: Vec<u8>,
     /// the document's vectors of the mapping's dense_vector fields (full
     /// path, the nested objects they sit in, bytes in the binary doc
@@ -673,6 +679,9 @@ struct SegmentDocs {
     /// the delete and no-op tombstones (SeqNoFieldMapper's _tombstone doc
     /// values), by doc
     tombstone: Vec<bool>,
+    /// a slice-enabled index's slices (its _routing doc values), by doc;
+    /// empty in other indices
+    slices: Vec<Option<String>>,
 }
 
 /// TsidExtractingIdFieldMapper.createSyntheticId over a segment's doc
@@ -1231,7 +1240,9 @@ impl Engine {
                 Operation::Index { uid, seq_no, primary_term, version, source, routing, auto_generated_id_timestamp } => {
                     let id = es_codec::uid::decode_id(&uid);
                     let seq = SeqNos { version, seq_no, primary_term };
-                    let parsed = parse_routed_document(&self.mapping, Some(&id), routing.as_deref(), &source, &seq)
+                    // the id without a slice-enabled index's slice
+                    let user_id = self.user_id_of(&id).to_string();
+                    let parsed = parse_routed_document(&self.mapping, Some(&user_id), routing.as_deref(), &source, &seq)
                         .map_err(|e| format!("translog replay of [{id}]: {}: {}", e.error_type, e.reason))?;
                     // the mapping update of an operation is persisted before
                     // the operation is written, so a replay never needs one
@@ -1495,10 +1506,12 @@ impl Engine {
         if let Some(update) = parsed.dynamic_update.take() {
             return Err(EngineError::MappingUpdateRequired(update));
         }
-        // Engine.Index names the parsed document's id
-        let id = std::mem::take(&mut parsed.id);
+        // Engine.Index names the parsed document's id; its uid is the
+        // compound of id and slice in a slice-enabled index
+        let user_id = std::mem::take(&mut parsed.id);
+        let id = self.uid_key(&user_id, op.routing)?;
         let description = std::mem::take(&mut parsed.description);
-        self.last_parsed_id = Some(id.clone());
+        self.last_parsed_id = Some(user_id.clone());
         let mut block = parsed.into_block();
         let nested = block.len() as u32 - 1;
 
@@ -1612,7 +1625,34 @@ impl Engine {
         let tlog = self.track_translog_location.then_some(location);
         self.put_index(id.clone(), VersionValue { version, seq_no, term: self.primary_term, loc: Some(addr), nested, time: 0, tlog });
         self.advance(seq_no);
-        Ok(IndexResult { id, version, seq_no, primary_term: self.primary_term, created: not_found_or_deleted })
+        Ok(IndexResult { id: user_id, version, seq_no, primary_term: self.primary_term, created: not_found_or_deleted })
+    }
+
+    /// The key of document `id` in the version map, the translog and the
+    /// _id terms (Engine.Operation.uid, as a string): `id#slice` in a
+    /// slice-enabled index (Uid.create), else the id.
+    pub fn uid_key(&self, id: &str, routing: Option<&str>) -> Result<String, EngineError> {
+        if !self.mapping.slice_enabled {
+            return Ok(id.to_string());
+        }
+        match routing {
+            Some(slice) if !slice.is_empty() => Ok(es_data::slice::compound_id(id, slice)),
+            Some(_) => Err(EngineError::Document(es_data::document::DocError::iae(
+                "slice must not be empty for compound _id encoding",
+            ))),
+            None => Err(EngineError::Document(es_data::document::DocError::iae(
+                "unable to create _id as slice is enabled but slice is null",
+            ))),
+        }
+    }
+
+    /// The id of a uid key (Uid.fromTerm(term, sliceEnabled).id()).
+    fn user_id_of<'k>(&self, key: &'k str) -> &'k str {
+        if self.mapping.slice_enabled {
+            es_data::slice::split_compound(key).0
+        } else {
+            key
+        }
     }
 
     /// The _id the last index operation's parse derived, if it parsed (the
@@ -1628,9 +1668,10 @@ impl Engine {
         if self.mapping.seq_no_disabled && op.if_seq_no.is_some() {
             return Err(EngineError::OccNotSupported);
         }
+        let key = self.uid_key(op.id, op.routing)?;
         self.vm.enforce();
         // planDeletionAsPrimary
-        let current = self.resolve_doc_version(op.id)?;
+        let current = self.resolve_doc_version(&key)?;
         let current_version = current.map_or(NOT_FOUND, |v| v.version);
         let currently_deleted = current.is_none_or(|v| v.is_delete());
         check_if_seq_no(op.id, op.if_seq_no, current)?;
@@ -1644,7 +1685,7 @@ impl Engine {
         self.max_seq_no_of_updates_or_deletes = self.max_seq_no_of_updates_or_deletes.max(seq_no);
 
         // deleteInLucene: the tombstone, soft-updating a live document
-        let mut fields = delete_tombstone_in(&self.mapping, op.id, &SeqNos { version, seq_no, primary_term: self.primary_term })
+        let mut fields = delete_tombstone_in(&self.mapping, &key, &SeqNos { version, seq_no, primary_term: self.primary_term })
             .map_err(EngineError::Document)?;
         fields.push(soft_deletes_field());
         let added = if currently_deleted {
@@ -1658,9 +1699,9 @@ impl Engine {
                 op.id
             ))
         })?;
-        self.put_delete(op.id.to_string(), version, seq_no, self.primary_term);
+        self.put_delete(key.clone(), version, seq_no, self.primary_term);
         self.translog.add(&Operation::Delete {
-            uid: es_codec::uid::encode_id(op.id),
+            uid: es_codec::uid::encode_id(&key),
             seq_no,
             primary_term: self.primary_term,
             version,
@@ -2391,7 +2432,20 @@ impl Engine {
         }
         // a _routing kept in sorted doc values (RoutingFieldMapper with
         // doc values) is not read here: ShardGetService visits stored
-        // fields only, so a get shows no _routing for it
+        // fields only, so a get shows no _routing for it; a slice-enabled
+        // index reads it as the `_slice`
+        if self.mapping.slice_enabled {
+            docs.slices = match handle
+                .ordinal_dv_by_doc("_routing")
+                .map_err(|e| format!("doc values [_routing] of segment [{}]: {e}", r.name))?
+            {
+                Some((ords, terms)) => ords
+                    .iter()
+                    .map(|o| o.first().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned()))
+                    .collect(),
+                None => vec![None; max_doc],
+            };
+        }
         docs.ignored = handle
             .ordinal_dv_by_doc("_ignored")
             .map_err(|e| format!("doc values [_ignored] of segment [{}]: {e}", r.name))?
@@ -2684,11 +2738,16 @@ impl Engine {
                             false => (Vec::new(), Vec::new()),
                         };
                         let synthesized = self.synthesizes(request);
+                        let (routing, slice) = match self.mapping.slice_enabled {
+                            true => (None, routing),
+                            false => (routing, None),
+                        };
                         return Ok(Some(GetResult {
                             version,
                             seq_no,
                             primary_term,
                             routing,
+                            slice,
                             source,
                             vectors,
                             stored,
@@ -2719,6 +2778,7 @@ impl Engine {
             seq_no: v.seq_no,
             primary_term: v.term,
             routing: d.routing.clone(),
+            slice: docs.slices.get(loc.doc as usize).cloned().flatten(),
             source,
             vectors: docs.vectors_of(&self.mapping, loc.doc as usize),
             stored: d.others.clone(),
@@ -2816,7 +2876,8 @@ impl Engine {
         source: &[u8],
     ) -> Result<Vec<u8>, EngineError> {
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
-        let parsed = parse_routed_document(&self.mapping, Some(id), routing, source, &seq)
+        // a translog operation names its document by its uid key
+        let parsed = parse_routed_document(&self.mapping, Some(self.user_id_of(id)), routing, source, &seq)
             .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
         loader.synthesize(&DocView::from_block(&parsed.fields, &parsed.nested)).map_err(synth_error)
     }
@@ -2832,7 +2893,8 @@ impl Engine {
         source: &[u8],
     ) -> Result<(Vec<(String, StoredValue)>, Vec<String>), EngineError> {
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
-        let parsed = parse_routed_document(&self.mapping, Some(id), routing, source, &seq)
+        // a translog operation names its document by its uid key
+        let parsed = parse_routed_document(&self.mapping, Some(self.user_id_of(id)), routing, source, &seq)
             .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
         let mut stored = Vec::new();
         let mut ignored: Vec<Vec<u8>> = Vec::new();
@@ -2872,7 +2934,7 @@ impl Engine {
             return Vec::new();
         }
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
-        let Ok(parsed) = parse_routed_document(&self.mapping, Some(id), routing, source, &seq) else {
+        let Ok(parsed) = parse_routed_document(&self.mapping, Some(self.user_id_of(id)), routing, source, &seq) else {
             return Vec::new();
         };
         // the block: the nested documents, then the root
@@ -2997,6 +3059,7 @@ impl Engine {
                     seq_no: docs.seq_no[d],
                     primary_term: docs.term[d],
                     routing: docs.stored[d].routing.clone(),
+                    slice: docs.slices.get(d).cloned().flatten(),
                     source: docs.stored[d].source()?,
                     vectors: docs.vectors_of(&self.mapping, d),
                     stored: docs.stored[d].others.clone(),
@@ -3103,7 +3166,7 @@ mod tests {
     }
 
     fn del(id: &str) -> DeleteOp<'_> {
-        DeleteOp { id, if_seq_no: None, version: crate::version_type::MATCH_ANY, version_type: VersionType::Internal }
+        DeleteOp { id, routing: None, if_seq_no: None, version: crate::version_type::MATCH_ANY, version_type: VersionType::Internal }
     }
 
     fn commit_of(shard: &Path, generation: u64) -> segment_infos::SegmentInfos {
@@ -3295,6 +3358,29 @@ mod tests {
         assert_eq!(e.get_with_source("1", false, &forced).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
         assert_eq!(e.get_from_searcher_with_source("1", &forced).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"t":"a","n":[3,1]}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn slices_scope_the_uid() {
+        let shard = temp_shard("slices");
+        let mut m = (*mapping()).clone();
+        m.slice_enabled = true;
+        let mut e = Engine::create(&shard, 1, Arc::new(m), EngineSettings::default()).unwrap();
+        let a = e.index(&IndexOp { routing: Some("a"), ..op("1", br#"{"t":"a"}"#) }).unwrap();
+        let b = e.index(&IndexOp { routing: Some("b"), ..op("1", br#"{"t":"b"}"#) }).unwrap();
+        assert_eq!((a.id.as_str(), a.created, b.id.as_str(), b.created), ("1", true, "1", true));
+        assert_eq!(e.get("1#a").unwrap().unwrap().slice.as_deref(), Some("a"));
+        assert!(e.get("1#a").unwrap().unwrap().routing.is_none());
+        assert!(e.index(&op("1", b"{}")).is_err());
+        let d = e.delete(&DeleteOp { routing: Some("b"), ..del("1") }).unwrap();
+        assert!(d.found);
+        assert!(e.get("1#b").unwrap().is_none());
+        assert!(e.refresh(Scope::External).unwrap());
+        let got = e.get_from_searcher("1#a").unwrap().unwrap();
+        assert_eq!((got.source.as_slice(), got.slice.as_deref()), (br#"{"t":"a"}"#.as_slice(), Some("a")));
+        assert!(e.get_from_searcher("1#b").unwrap().is_none());
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

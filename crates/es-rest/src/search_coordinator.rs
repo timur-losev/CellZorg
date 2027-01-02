@@ -219,6 +219,8 @@ impl Plan<'_> {
             wait_for_checkpoint: UNASSIGNED_SEQ_NO,
             wait_for_checkpoints_timeout: self.search.wait_for_checkpoints_timeout,
             force_synthetic_source: self.search.force_synthetic_source,
+            // ShardSearchRequest: SearchRequest.searchSlice
+            slice_routing: es_data::slice::to_search_slice(self.search.routing.as_deref(), self.search.routing_from_slice),
             split_shard_count_summary: Some(self.split_summary(shard_index)),
             original_indices: self.original_of(shard_index),
         }

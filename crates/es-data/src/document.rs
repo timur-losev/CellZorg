@@ -21,6 +21,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (postParse,
 //     addSyntheticIdFieldsToNestedDocs)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesRoutingHashFieldMapper.java (postParse)
+//   server/src/main/java/org/elasticsearch/index/mapper/SliceIdFieldMapper.java (preParse, postParse,
+//     nestedIdentityTerm)
+//   server/src/main/java/org/elasticsearch/index/mapper/SliceKeyFieldMapper.java (postParse)
 //   server/src/main/java/org/elasticsearch/index/mapper/TsidExtractingIdFieldMapper.java (createField,
 //     documentDescription)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java (postParse,
@@ -232,7 +235,8 @@ impl DocError {
     pub(crate) fn parsing_at(node: &Node, reason: impl Into<String>) -> Self {
         DocError { parse_location: Some((node.line, node.column)), ..Self::new("parsing_exception", reason) }
     }
-    pub(crate) fn iae(reason: impl Into<String>) -> Self {
+    /// An IllegalArgumentException (Java's, rendered as one).
+    pub fn iae(reason: impl Into<String>) -> Self {
         Self::new("illegal_argument_exception", reason)
     }
     fn parsing(location: &str, reason: impl Into<String>) -> Self {
@@ -1386,24 +1390,18 @@ pub fn parse_request_document(
             let cause = DocError::new("illegal_state_exception", "_id should have been set on the coordinating node");
             return Err(failed_to_parse(&location, cause));
         };
-        ctx.fields.push(provided_id_field(mapping, id));
+        if mapping.slice_enabled {
+            // SliceIdFieldMapper.preParse
+            let Some(slice) = routing else {
+                return Err(DocError::iae("unable to create _id as slice is enabled but slice is null"));
+            };
+            ctx.fields.extend(slice_id_fields(mapping, id, slice));
+        } else {
+            ctx.fields.push(provided_id_field(mapping, id));
+        }
     }
     if let Some(r) = routing.filter(|_| time_series.is_none()) {
-        let mut routing_field = DocField::new("_routing");
-        if mapping.routing_doc_values() {
-            // SortedDocValuesField.indexedField: sorted doc values with a
-            // skip index, nothing indexed or stored, no _field_names entry
-            routing_field.doc_value = Some(DocValue::Sorted(r.as_bytes().to_vec()));
-            routing_field.dv_skip_index = true;
-            ctx.fields.push(routing_field);
-        } else {
-            // StringField(_routing, routing, Store.YES), then its
-            // _field_names entry
-            routing_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(r.as_bytes().to_vec())));
-            routing_field.stored = Some(StoredW::Str(r.to_string()));
-            ctx.fields.push(routing_field);
-            ctx.add_to_field_names("_routing");
-        }
+        ctx.fields.extend(routing_fields(mapping, r));
     }
     if ctx.synthetic {
         // SourceFieldMapper.preParse: no _source; with synthetic recovery
@@ -1501,6 +1499,21 @@ pub fn parse_request_document(
     if ctx.mapping.metadata.size_enabled() {
         ctx.fields.extend(size_fields(source.len()));
     }
+    // SliceKeyFieldMapper.postParse: the slice key of the root, and of the
+    // nested documents (added to them below, after their _seq_no)
+    let slice_key = match (ctx.mapping.slice_enabled, routing) {
+        (false, _) => None,
+        (true, Some(slice)) => Some(slice_key_field(slice)),
+        (true, None) => {
+            return Err(DocError::iae(format!(
+                "unable to create [{}] as slice is enabled but slice is null",
+                crate::slice::SLICE_KEY_FIELD_NAME
+            )))
+        }
+    };
+    if let Some(key) = &slice_key {
+        ctx.fields.push(key.clone());
+    }
     // SourceFieldMapper.postParse; a document that updates the mapping is
     // parsed again once the update is applied, and only then indexed
     if ctx.mapping.source.mode == SourceMode::ColumnarStored && ctx.dynamic.created.is_empty() {
@@ -1514,7 +1527,11 @@ pub fn parse_request_document(
     // documents carry the _id binary doc values too (the documents of one
     // block share a field schema)
     if let (true, Some(id)) = (mapping.columnar_id() && time_series.is_none(), id) {
-        let uid = es_codec::uid::encode_id(id);
+        // SliceIdFieldMapper.postParse: the compound id
+        let uid = match routing.filter(|_| mapping.slice_enabled) {
+            Some(slice) => crate::slice::encode_compound_id(id, slice),
+            None => es_codec::uid::encode_id(id),
+        };
         for doc in &mut nested {
             let mut id_dv = DocField::new("_id");
             id_dv.doc_value = Some(DocValue::Binary(uid.clone()));
@@ -1523,6 +1540,9 @@ pub fn parse_request_document(
     }
     for doc in &mut nested {
         doc.push(seq_no_field(seq.seq_no, dv_only));
+        if let Some(key) = &slice_key {
+            doc.push(key.clone());
+        }
     }
     let (doc_id, description) = match time_series {
         Some(ts) => time_series_post_parse(&mut ctx, ts, id, routing, &mut nested, &root)?,
@@ -2087,11 +2107,21 @@ fn in_nested_doc(
         ));
     }
     // IdFieldMapper.nestedIdentityTerm: the request's _id (a time_series
-    // index adds the derived one after parsing)
-    let mut first = Vec::with_capacity(2);
+    // index adds the derived one after parsing; SliceIdFieldMapper's is
+    // the compound id)
+    let mut first = Vec::with_capacity(3);
+    // createNestedContext: a slice-enabled index's nested documents carry
+    // the routing too (RoutingFieldMapper.addRoutingField)
+    if let Some(r) = ctx.routing.filter(|_| ctx.mapping.slice_enabled) {
+        first.extend(routing_fields(ctx.mapping, r));
+    }
     if let (None, Some(id)) = (&ctx.mapping.time_series, ctx.id) {
+        let identity = match ctx.routing.filter(|_| ctx.mapping.slice_enabled) {
+            Some(slice) => crate::slice::encode_compound_id(id, slice),
+            None => es_codec::uid::encode_id(id),
+        };
         let mut id_field = DocField::new("_id");
-        id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(es_codec::uid::encode_id(id))));
+        id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(identity)));
         first.push(id_field);
     }
     let mut path = DocField::new(NESTED_PATH);
@@ -2147,7 +2177,12 @@ fn in_nested_doc(
     ctx.pending_contexts = rest;
     resolve_contexts(ctx.mapping, &ctx.dynamic, &mut doc, mine)?;
     finish_binary_doc_values(&mut doc, binary_dv);
-    let copies = || doc.iter().filter(|f| f.name != NESTED_PATH && f.name != "_id").cloned();
+    // DocumentParser.addFields: not the nested path, the _id, nor (slice
+    // indexing) the _routing
+    let slice_enabled = ctx.mapping.slice_enabled;
+    let copies = || {
+        doc.iter().filter(|f| f.name != NESTED_PATH && f.name != "_id" && !(slice_enabled && f.name == "_routing")).cloned()
+    };
     if includes.include_in_parent {
         ctx.fields.extend(copies());
     }
@@ -2235,6 +2270,51 @@ fn provided_id_field(mapping: &Mapping, id: &str) -> DocField {
     id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
     id_field.doc_value = Some(DocValue::Binary(uid));
     id_field
+}
+
+/// RoutingFieldMapper.addRoutingField: sorted doc values with a skip index
+/// (SortedDocValuesField.indexedField: nothing indexed or stored, no
+/// _field_names entry), else StringField(_routing, routing, Store.YES) and
+/// its _field_names entry.
+fn routing_fields(mapping: &Mapping, routing: &str) -> Vec<DocField> {
+    let mut routing_field = DocField::new("_routing");
+    if mapping.routing_doc_values() {
+        routing_field.doc_value = Some(DocValue::Sorted(routing.as_bytes().to_vec()));
+        routing_field.dv_skip_index = true;
+        return vec![routing_field];
+    }
+    routing_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(routing.as_bytes().to_vec())));
+    routing_field.stored = Some(StoredW::Str(routing.to_string()));
+    let mut names = DocField::new("_field_names");
+    names.invert = Some((IndexOptions::Docs, true, InvertValue::Term(b"_routing".to_vec())));
+    vec![routing_field, names]
+}
+
+/// SliceIdFieldMapper.preParse: the slice-free search term, the compound
+/// term (the engine's uid), and the compound kept as a stored field, or as
+/// binary doc values when the index uses columnar ids by default.
+fn slice_id_fields(mapping: &Mapping, id: &str, slice: &str) -> [DocField; 3] {
+    let compound = crate::slice::encode_compound_id(id, slice);
+    let mut search = DocField::new("_id");
+    search.invert = Some((IndexOptions::Docs, true, InvertValue::Term(crate::slice::search_term(id))));
+    let mut term = DocField::new("_id");
+    term.invert = Some((IndexOptions::Docs, true, InvertValue::Term(compound.clone())));
+    let mut value = DocField::new("_id");
+    if mapping.columnar_id() {
+        value.doc_value = Some(DocValue::Binary(compound));
+    } else {
+        value.stored = Some(StoredW::Bin(compound));
+    }
+    [search, term, value]
+}
+
+/// SliceKeyFieldMapper.postParse's field: SortedDocValuesField.indexedField
+/// of the slice key.
+fn slice_key_field(slice: &str) -> DocField {
+    let mut key = DocField::new(crate::slice::SLICE_KEY_FIELD_NAME);
+    key.doc_value = Some(DocValue::Sorted(crate::slice::encode_slice_key(slice)));
+    key.dv_skip_index = true;
+    key
 }
 
 /// ParsedDocument.deleteTombstone for the index `mapping` belongs to: a
@@ -7524,6 +7604,38 @@ mod tests {
         assert!(lookup(&explicit, "metricset").index);
         assert_eq!(crate::mapping_source::mapping_source(&explicit)["_doc"]["properties"]["metricset"]["index"], json!(true));
         assert_eq!(crate::mapping_source::mapping_source(&m)["_doc"]["properties"]["metricset"].get("index"), None);
+    }
+
+    #[test]
+    fn slice_enabled_documents_carry_the_compound_id_and_the_slice_key() {
+        let mut m = Mapping::parse(&json!({"properties": {"v": {"type": "keyword"}, "n": {"type": "nested"}}})).unwrap();
+        m.slice_enabled = true;
+        let parsed = parse_routed_document(&m, Some("1"), Some("a"), br#"{"v":"x","n":[{"k":"y"}]}"#, &SEQ).unwrap();
+        let root = names(&parsed.fields);
+        assert_eq!(&root[..4], ["_id", "_id", "_id", "_routing"]);
+        assert_eq!(root.last().map(String::as_str), Some(crate::slice::SLICE_KEY_FIELD_NAME));
+        let term = |f: &DocField| match &f.invert {
+            Some((_, _, InvertValue::Term(t))) => t.clone(),
+            _ => panic!("a term"),
+        };
+        assert_eq!(term(&parsed.fields[0]), es_codec::uid::encode_id("1#"));
+        assert_eq!(term(&parsed.fields[1]), es_codec::uid::encode_id("1#a"));
+        assert!(matches!(&parsed.fields[2].stored, Some(StoredW::Bin(b)) if b == &es_codec::uid::encode_id("1#a")));
+        // the nested document: the routing and the compound identity first,
+        // the slice key after its _seq_no; no _routing copied to the root
+        let nested = names(&parsed.nested[0]);
+        assert_eq!(&nested[..3], ["_routing", "_id", NESTED_PATH]);
+        assert_eq!(term(&parsed.nested[0][1]), es_codec::uid::encode_id("1#a"));
+        assert_eq!(nested.iter().rev().take(3).collect::<Vec<_>>(), ["_version", crate::slice::SLICE_KEY_FIELD_NAME, "_seq_no"]);
+        assert_eq!(root.iter().filter(|n| *n == "_routing").count(), 1);
+        let Some(DocValue::Sorted(key)) = &parsed.fields.last().unwrap().doc_value else { panic!("a sorted slice key") };
+        assert_eq!(key, &crate::slice::encode_slice_key("a"));
+        // no slice: refused
+        let e = parse_routed_document(&m, Some("1"), None, br#"{"v":"x"}"#, &SEQ).unwrap_err();
+        assert_eq!(e.reason, "unable to create _id as slice is enabled but slice is null");
+        // the tombstone of the uid key
+        let tombstone = delete_tombstone_in(&m, "1#a", &SEQ).unwrap();
+        assert_eq!(term(tombstone.last().unwrap()), es_codec::uid::encode_id("1#a"));
     }
 
     #[test]

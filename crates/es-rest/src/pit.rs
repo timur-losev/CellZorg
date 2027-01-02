@@ -47,7 +47,7 @@ use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::rest::RestRequest;
 use crate::scroll::{base64_url_decode, base64_url_encode, write_string, write_vint, Input};
-use crate::search_params::{content_or_source_param, max_concurrent_shard_requests, search_routing};
+use crate::search_params::{content_or_source_param, max_concurrent_shard_requests, search_routing_or_slice};
 
 /// SearchService.KEEPALIVE_INTERVAL_SETTING's default
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(60);
@@ -473,10 +473,9 @@ impl Node {
     /// each checked against the keep alive limit when the search extends
     /// it. A context this node does not hold fails its shard.
     pub(crate) fn take_pit_contexts(&self, spec: PitSpec) -> Result<PitRun, EsException> {
+        // the pit's `_slice` is the search's (RestSearchAction), which the
+        // shards filter by
         let shards = decode_id(&spec.id)?;
-        if spec.slice.is_some() {
-            return Err(EsException::not_supported("[_slice] in a point in time is not supported yet"));
-        }
         let mut entries: Vec<&PitShard> = shards.iter().collect();
         entries.sort_by(|a, b| a.shard.cmp(&b.shard).then_with(|| a.index.cmp(&b.index)).then_with(|| a.uuid.cmp(&b.uuid)));
         let mut run = PitRun { spec, contexts: Vec::with_capacity(entries.len()), registry: self.pits.clone() };
@@ -545,6 +544,8 @@ pub(crate) struct OpenRequest {
     pub indices: Vec<String>,
     pub options: IndicesOptions,
     pub routing: Option<String>,
+    /// OpenPointInTimeRequest.isRoutingFromSlice
+    pub routing_from_slice: bool,
     pub preference: Option<String>,
     pub keep_alive_ms: i64,
     /// the body's index_filter, as a search body's query
@@ -604,7 +605,8 @@ impl Node {
     pub(crate) fn open_point_in_time(&self, req: &RestRequest) -> Result<Response, EsException> {
         let indices = split_string_by_comma(&req.param("index").unwrap_or_default());
         let options = IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED)?;
-        let routing = search_routing(req)?;
+        // SliceIndexing.parseParamRoutingOrSliceWithProvenance
+        let (routing, routing_from_slice) = search_routing_or_slice(req)?;
         let preference = req.param("preference");
         let keep_alive_ms = match req.param("keep_alive") {
             Some(v) => Some(parse_time_value(&v, "keep_alive")?),
@@ -638,6 +640,7 @@ impl Node {
             indices,
             options,
             routing,
+            routing_from_slice,
             preference,
             keep_alive_ms: keep_alive_ms.expect("validated"),
             index_filter,

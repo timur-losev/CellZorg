@@ -359,7 +359,7 @@ pub fn validate_timestamp_field(mapping: &Mapping) -> Result<(), EsException> {
 /// temporality field (when the setting names one that is mapped) that is a
 /// keyword dimension.
 pub fn validate_mapping(mapping: &Mapping, temporality_field: Option<&str>) -> Result<(), EsException> {
-    if mapping.metadata.routing_required() {
+    if mapping.routing_required() {
         return Err(routing_forbidden());
     }
     let Some(name) = temporality_field.filter(|f| !f.is_empty()) else {
