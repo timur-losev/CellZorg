@@ -7,6 +7,9 @@
 //     (the index.similarity. group setting's validator)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
+// The Lucene constructors' parameter checks it applies (NormalizationH1, H2, H3,
+// Z, LMDirichletSimilarity, LMJelinekMercerSimilarity) are ported with the
+// similarities in core-codec-lucene's similarities.rs.
 
 //! An index's similarities (SimilarityService): the ones its
 //! `index.similarity.<name>.*` settings define, BM25 and boolean, and the
@@ -14,7 +17,12 @@
 
 use std::collections::BTreeMap;
 
-use core_codec_lucene::search::{FieldSimilarity, PerFieldSimilarity};
+use core_codec_lucene::explain::{ExplValue, Explanation};
+use core_codec_lucene::search::{FieldSimilarity, PerFieldSimilarity, SimScorer};
+use core_codec_lucene::similarities::{
+    AfterEffect, BaseSimilarity, BasicModel, Distribution, Independence, Lambda, Normalization,
+};
+use core_codec_lucene::statistics::TermStats;
 use es_codec::index_metadata::SettingValue;
 
 use crate::analysis::{AnalysisError, ComponentSettings};
@@ -68,18 +76,41 @@ impl IndexSimilarities {
                     assert_settings_subset_of("boolean", s, &[])?;
                     FieldSimilarity::Boolean
                 }
-                // the other built-in types (DFR, IB, LMDirichlet,
-                // LMJelinekMercer, DFI, scripted) are not ported yet
+                "DFR" => dfr(s)?,
+                "IB" => ib(s)?,
+                "DFI" => {
+                    assert_settings_subset_of("DFI", s, &["independence_measure"])?;
+                    FieldSimilarity::Base(BaseSimilarity::Dfi { independence: parse_independence(s)? })
+                }
+                "LMDirichlet" => {
+                    assert_settings_subset_of("LMDirichlet", s, &["mu"])?;
+                    let mu = get_as_float(s, "mu", 2000.0)?;
+                    if !mu.is_finite() || mu < 0.0 {
+                        return Err(AnalysisError::iae(format!(
+                            "illegal mu value: {}, must be a non-negative finite value",
+                            crate::java_fmt::java_float(mu)
+                        )));
+                    }
+                    FieldSimilarity::Base(BaseSimilarity::LmDirichlet { mu })
+                }
+                "LMJelinekMercer" => {
+                    assert_settings_subset_of("LMJelinekMercer", s, &["lambda"])?;
+                    let lambda = get_as_float(s, "lambda", 0.1)?;
+                    if lambda.is_nan() || lambda <= 0.0 || lambda > 1.0 {
+                        return Err(AnalysisError::iae("lambda must be in the range (0 .. 1]"));
+                    }
+                    FieldSimilarity::Base(BaseSimilarity::LmJelinekMercer { lambda })
+                }
+                // scripted similarities are not ported yet
                 other => {
                     return Err(AnalysisError::NotSupported(format!(
                         "similarity [{name}] of type [{other}] is not supported yet"
                     )))
                 }
             };
-            // validateSimilarity holds for BM25 and boolean whatever their
-            // parameters (scores are never negative, never decrease with
-            // the frequency and never increase with the norm); only the
-            // types above wrap in NonNegativeScoresSimilarity
+            // validateSimilarity; the built-in types are trusted, none
+            // wraps in NonNegativeScoresSimilarity
+            validate_similarity(similarity)?;
             custom.insert(name.clone(), similarity);
         }
         Ok(IndexSimilarities { custom })
@@ -141,6 +172,176 @@ fn bm25(s: &ComponentSettings) -> Result<FieldSimilarity, AnalysisError> {
     Ok(legacy_bm25(k1, b, discount_overlaps))
 }
 
+/// The keys of SimilarityProviders' Map.of tables as their keySet prints
+/// them (a Map.of iterates in an order salted per JVM start; this is the
+/// order a 9.6.0 node printed, DIVERGENCES D-0014).
+const BASIC_MODELS: [&str; 4] = ["in", "g", "ine", "if"];
+const AFTER_EFFECTS: [&str; 2] = ["l", "b"];
+const INDEPENDENCE_MEASURES: [&str; 3] = ["standardized", "saturated", "chisquared"];
+
+/// SimilarityProviders.createDfrSimilarity
+fn dfr(s: &ComponentSettings) -> Result<FieldSimilarity, AnalysisError> {
+    assert_settings_subset_of(
+        "DFR",
+        s,
+        &["basic_model", "after_effect", "normalization", "normalization.h1.c", "normalization.h2.c", "normalization.h3.c", "normalization.z.z"],
+    )?;
+    // parseBasicModel: a legacy model is refused for an index of this
+    // version; no model at all is a null key Map.of rejects
+    let basic_model = match crate::analysis::get(s, "basic_model").as_deref() {
+        None => return Err(null_key()),
+        Some("g") => BasicModel::G,
+        Some("if") => BasicModel::IF,
+        Some("in") => BasicModel::In,
+        Some("ine") => BasicModel::Ine,
+        Some(legacy @ ("be" | "d" | "p")) => {
+            return Err(AnalysisError::iae(format!("Basic model [{legacy}] isn't supported anymore, please use another model.")))
+        }
+        Some(other) => {
+            return Err(AnalysisError::iae(format!("Unsupported BasicModel [{other}], expected one of [{}]", BASIC_MODELS.join(", "))))
+        }
+    };
+    let after_effect = match crate::analysis::get(s, "after_effect").as_deref() {
+        None => return Err(null_key()),
+        Some("b") => AfterEffect::B,
+        Some("l") => AfterEffect::L,
+        Some("no") => return Err(AnalysisError::iae("After effect [no] isn't supported anymore, please use another effect.")),
+        Some(other) => {
+            return Err(AnalysisError::iae(format!("Unsupported AfterEffect [{other}], expected one of [{}]", AFTER_EFFECTS.join(", "))))
+        }
+    };
+    let normalization = parse_normalization(s)?;
+    Ok(FieldSimilarity::Base(BaseSimilarity::Dfr { basic_model, after_effect, normalization }))
+}
+
+/// SimilarityProviders.createIBSimilarity
+fn ib(s: &ComponentSettings) -> Result<FieldSimilarity, AnalysisError> {
+    assert_settings_subset_of(
+        "IB",
+        s,
+        &["distribution", "lambda", "normalization", "normalization.h1.c", "normalization.h2.c", "normalization.h3.c", "normalization.z.z"],
+    )?;
+    let distribution = match crate::analysis::get(s, "distribution").as_deref() {
+        None => return Err(null_key()),
+        Some("ll") => Distribution::LL,
+        Some("spl") => Distribution::SPL,
+        Some(other) => return Err(AnalysisError::iae(format!("Unsupported Distribution [{other}]"))),
+    };
+    let lambda = match crate::analysis::get(s, "lambda").as_deref() {
+        None => return Err(null_key()),
+        Some("df") => Lambda::DF,
+        Some("ttf") => Lambda::TTF,
+        Some(other) => return Err(AnalysisError::iae(format!("Unsupported Lambda [{other}]"))),
+    };
+    let normalization = parse_normalization(s)?;
+    Ok(FieldSimilarity::Base(BaseSimilarity::Ib { distribution, lambda, normalization }))
+}
+
+/// SimilarityProviders.parseIndependence
+fn parse_independence(s: &ComponentSettings) -> Result<Independence, AnalysisError> {
+    match crate::analysis::get(s, "independence_measure").as_deref() {
+        None => Err(null_key()),
+        Some("standardized") => Ok(Independence::Standardized),
+        Some("saturated") => Ok(Independence::Saturated),
+        Some("chisquared") => Ok(Independence::ChiSquared),
+        Some(other) => Err(AnalysisError::iae(format!(
+            "Unsupported IndependenceMeasure [{other}], expected one of [{}]",
+            INDEPENDENCE_MEASURES.join(", ")
+        ))),
+    }
+}
+
+/// SimilarityProviders.parseNormalization, then the normalization's
+/// constructor checks.
+fn parse_normalization(s: &ComponentSettings) -> Result<Normalization, AnalysisError> {
+    let non_negative = |name: &str, v: f32| -> Result<f32, AnalysisError> {
+        if !v.is_finite() || v < 0.0 {
+            return Err(AnalysisError::iae(format!(
+                "illegal {name} value: {}, must be a non-negative finite value",
+                crate::java_fmt::java_float(v)
+            )));
+        }
+        Ok(v)
+    };
+    match crate::analysis::get(s, "normalization").as_deref() {
+        Some("no") => Ok(Normalization::No),
+        Some("h1") => Ok(Normalization::H1 { c: non_negative("c", get_as_float(s, "normalization.h1.c", 1.0)?)? }),
+        Some("h2") => Ok(Normalization::H2 { c: non_negative("c", get_as_float(s, "normalization.h2.c", 1.0)?)? }),
+        Some("h3") => Ok(Normalization::H3 { mu: non_negative("mu", get_as_float(s, "normalization.h3.c", 800.0)?)? }),
+        Some("z") => {
+            let z = get_as_float(s, "normalization.z.z", 0.30)?;
+            if z.is_nan() || z <= 0.0 || z >= 0.5 {
+                return Err(AnalysisError::iae(format!(
+                    "illegal z value: {}, must be in the range (0 .. 0.5)",
+                    crate::java_fmt::java_float(z)
+                )));
+            }
+            Ok(Normalization::Z { z })
+        }
+        other => Err(AnalysisError::iae(format!("Unsupported Normalization [{}]", other.unwrap_or("null")))),
+    }
+}
+
+/// Map.get(null) on a Map.of table (ImmutableCollections.MapN.probe): a
+/// NullPointerException with the JDK's helpful message.
+fn null_key() -> AnalysisError {
+    AnalysisError::Wrapped {
+        kind: "null_pointer_exception",
+        reason: "Cannot invoke \"Object.hashCode()\" because \"pk\" is null".to_string(),
+        cause: None,
+    }
+}
+
+/// SimilarityService.validateSimilarity: over fixed statistics (1100
+/// documents with the field, 3000 tokens, a term in 100 documents 130
+/// times, boost 2), scores are never negative, never decrease as the
+/// frequency grows (norm of a length of 20) and never increase as the
+/// norm grows (frequency 1, lengths 1 to 10).
+fn validate_similarity(similarity: FieldSimilarity) -> Result<(), AnalysisError> {
+    let scorer = SimScorer::for_stats(similarity, 2.0, 1100, 3000, &[TermStats { doc_freq: 100, total_term_freq: 130 }])
+        .expect("a term with documents");
+    let state = |length: i64| core_codec_lucene::indexing_chain::InvertState { length, ..Default::default() };
+    let norm_of = |length: i64| similarity.compute_norm(core_codec_lucene::indexing_chain::IndexOptions::DocsAndFreqs, &state(length));
+    let explain = |freq: i32, norm: i64| scorer.explain(Explanation::matched(ExplValue::Int(freq), "term freq", vec![]), norm).to_java_string();
+    let norm = norm_of(20);
+    for freq in 1..=10 {
+        if scorer.score(freq as f32, norm) < 0.0 {
+            return Err(AnalysisError::iae(format!("Similarities should not return negative scores:\n{}", explain(freq, norm))));
+        }
+    }
+    let mut previous = 0f32;
+    for freq in 1..=10 {
+        let score = scorer.score(freq as f32, norm);
+        if score < previous {
+            return Err(AnalysisError::iae(format!(
+                "Similarity scores should not decrease when term frequency increases:\n{}\n{}",
+                explain(freq - 1, norm),
+                explain(freq, norm)
+            )));
+        }
+        previous = score;
+    }
+    let (mut previous_norm, mut previous) = (0i64, f32::MAX);
+    for length in 1..=10 {
+        let norm = norm_of(length);
+        if (previous_norm as u64) > (norm as u64) {
+            // esoteric similarity, skip this check
+            break;
+        }
+        let score = scorer.score(1.0, norm);
+        if score > previous {
+            return Err(AnalysisError::iae(format!(
+                "Similarity scores should not increase when norm increases:\n{}\n{}",
+                explain(1, norm - 1),
+                explain(1, norm)
+            )));
+        }
+        previous = score;
+        previous_norm = norm;
+    }
+    Ok(())
+}
+
 /// SimilarityProviders.assertSettingsIsSubsetOf for an index created by
 /// this version: the settings besides `type` the type does not read, as
 /// a HashSet prints them.
@@ -200,7 +401,76 @@ mod tests {
         match build(pairs).unwrap_err() {
             AnalysisError::IllegalArgument(r) | AnalysisError::NotSupported(r) => r,
             AnalysisError::Settings { reason, .. } => reason,
+            AnalysisError::Wrapped { kind, reason, .. } => format!("{kind}: {reason}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The failures of the SimilarityBase types ES2 (9.6.0) gives.
+    #[test]
+    fn base_failures() {
+        let x = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("index.similarity.x.type", pairs[0].1)];
+            all.extend(pairs[1..].iter().map(|(k, v)| (*k, *v)));
+            reason(&all)
+        };
+        let npe = "null_pointer_exception: Cannot invoke \"Object.hashCode()\" because \"pk\" is null";
+        let dfr = |m: &str, a: &str, n: &str| {
+            let mut p = vec![("", "DFR")];
+            if !m.is_empty() {
+                p.push(("index.similarity.x.basic_model", m));
+            }
+            if !a.is_empty() {
+                p.push(("index.similarity.x.after_effect", a));
+            }
+            if !n.is_empty() {
+                p.push(("index.similarity.x.normalization", n));
+            }
+            x(&p)
+        };
+        assert_eq!(dfr("", "", ""), npe);
+        assert_eq!(dfr("be", "b", "h1"), "Basic model [be] isn't supported anymore, please use another model.");
+        assert_eq!(dfr("x", "b", "h1"), "Unsupported BasicModel [x], expected one of [in, g, ine, if]");
+        assert_eq!(dfr("g", "no", "h1"), "After effect [no] isn't supported anymore, please use another effect.");
+        assert_eq!(dfr("g", "x", "h1"), "Unsupported AfterEffect [x], expected one of [l, b]");
+        assert_eq!(dfr("g", "b", ""), "Unsupported Normalization [null]");
+        let with = |n: &str, k: &str, v: &str| {
+            x(&[("", "DFR"), ("index.similarity.x.basic_model", "g"), ("index.similarity.x.after_effect", "b"), ("index.similarity.x.normalization", n), (k, v)])
+        };
+        assert_eq!(with("h1", "index.similarity.x.normalization.h1.c", "-1"), "illegal c value: -1.0, must be a non-negative finite value");
+        assert_eq!(with("z", "index.similarity.x.normalization.z.z", "0.7"), "illegal z value: 0.7, must be in the range (0 .. 0.5)");
+        assert_eq!(with("h3", "index.similarity.x.normalization.h3.c", "x"), "Failed to parse float setting [normalization.h3.c] with value [x]");
+        assert_eq!(with("h1", "index.similarity.x.zz", "1"), "Unknown settings for similarity of type [DFR]: [zz]");
+        let ib = |d: &str, l: &str| {
+            let mut p = vec![("", "IB"), ("index.similarity.x.normalization", "h1")];
+            if !d.is_empty() {
+                p.push(("index.similarity.x.distribution", d));
+            }
+            p.push(("index.similarity.x.lambda", l));
+            x(&p)
+        };
+        assert_eq!(ib("x", "df"), "Unsupported Distribution [x]");
+        assert_eq!(ib("ll", "x"), "Unsupported Lambda [x]");
+        assert_eq!(ib("", "df"), npe);
+        assert_eq!(
+            x(&[("", "DFI"), ("index.similarity.x.independence_measure", "x")]),
+            "Unsupported IndependenceMeasure [x], expected one of [standardized, saturated, chisquared]"
+        );
+        assert_eq!(x(&[("", "DFI")]), npe);
+        assert_eq!(x(&[("", "LMDirichlet"), ("index.similarity.x.mu", "-5")]), "illegal mu value: -5.0, must be a non-negative finite value");
+        assert_eq!(x(&[("", "LMJelinekMercer"), ("index.similarity.x.lambda", "0")]), "lambda must be in the range (0 .. 1]");
+        assert_eq!(x(&[("", "LMJelinekMercer"), ("index.similarity.x.lambda", "2")]), "lambda must be in the range (0 .. 1]");
+        assert_eq!(x(&[("", "LMDirichlet"), ("index.similarity.x.lambda", "2")]), "Unknown settings for similarity of type [LMDirichlet]: [lambda]");
+        assert_eq!(x(&[("", "scripted")]), "similarity [x] of type [scripted] is not supported yet");
+        // accepted, as a 9.6.0 node accepts them
+        for ok in [
+            &[("", "DFR"), ("index.similarity.x.basic_model", "in"), ("index.similarity.x.after_effect", "l"), ("index.similarity.x.normalization", "h1"), ("index.similarity.x.normalization.h1.c", "0")][..],
+            &[("", "IB"), ("index.similarity.x.distribution", "spl"), ("index.similarity.x.lambda", "ttf"), ("index.similarity.x.normalization", "no")][..],
+            &[("", "DFR"), ("index.similarity.x.basic_model", "if"), ("index.similarity.x.after_effect", "b"), ("index.similarity.x.normalization", "no")][..],
+        ] {
+            let mut all = vec![("index.similarity.x.type", ok[0].1)];
+            all.extend(ok[1..].iter().copied());
+            assert!(build(&all).is_ok(), "{ok:?}");
         }
     }
 

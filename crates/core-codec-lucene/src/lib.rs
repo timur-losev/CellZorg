@@ -53,6 +53,7 @@ pub mod uh_terms;
 pub mod vector_highlight;
 pub mod weight_explain;
 pub mod weight_tree;
+pub mod similarities;
 pub mod statistics;
 pub mod term_collector;
 pub mod memory_index;

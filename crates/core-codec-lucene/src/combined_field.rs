@@ -194,7 +194,9 @@ pub(crate) fn weight(
             sum_total_term_freq = (sum_total_term_freq as f64 + f64::from(*weight) * *sttf as f64) as i64;
         }
     }
-    Ok(Some(SimScorer::for_term(sim, boost, doc_freq as u64, doc_count as u64, sum_total_term_freq as u64)))
+    // TermStatistics(pseudo_term, docFreq, max(1, totalTermFreq))
+    let pseudo = crate::statistics::TermStats { doc_freq: doc_freq as u64, total_term_freq: total_term_freq.max(1) as u64 };
+    Ok(SimScorer::for_stats(sim, boost, doc_count as u64, sum_total_term_freq as u64, &[pseudo]))
 }
 
 /// SmallFloat.intToByte4 as a long (the byte, sign-extended).

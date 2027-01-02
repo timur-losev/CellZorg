@@ -1479,6 +1479,7 @@ pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
                 // exceptions that are not IllegalArgumentExceptions: a 500
                 // (ExceptionsHelper.status)
                 "runtime_exception"
+                | "null_pointer_exception"
                 | "array_index_out_of_bounds_exception"
                 | "index_out_of_bounds_exception"
                 | "string_index_out_of_bounds_exception" => {
