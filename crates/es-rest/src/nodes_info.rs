@@ -16,7 +16,7 @@
 //   plugins/PluginDescriptor.java (toXContent),
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
 // and modules/{aggregations,analysis-common,bitmap,data-streams,dot-prefix-validation,
-//   ingest-common,ingest-otel,lang-expression,lang-mustache,lang-painless,
+//   health-shards-availability,ingest-common,ingest-otel,lang-expression,lang-mustache,lang-painless,
 //   mapper-extras,parent-join,percolator,rank-eval,reindex,reindex-management,rest-root,
 //   runtime-fields-common,streams,transport-netty4,user-agent}/build.gradle (the esplugin descriptions and classnames)
 //
@@ -67,7 +67,7 @@ pub fn module_names() -> Vec<&'static str> {
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 21] = [
+const MODULES: [Module; 22] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -96,6 +96,12 @@ const MODULES: [Module; 21] = [
         name: "dot-prefix-validation",
         description: "Validation for dot-prefixed indices for non-operator users",
         classname: "org.elasticsearch.validation.DotPrefixValidationPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "health-shards-availability",
+        description: "Health report API extension providing the shards_availability output",
+        classname: "org.elasticsearch.health.plugin.ShardsAvailabilityPlugin",
         extended_plugins: &[],
     },
     Module {

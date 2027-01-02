@@ -178,6 +178,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "The shards_availability indicator of the health report is served by es-rest health_report.rs (see the server entry). Since 2027-01-02 nodes info lists the module, as Elasticsearch does."
   - name: modules-ingest-attachment
     es_path: modules/ingest-attachment
     files: 10
