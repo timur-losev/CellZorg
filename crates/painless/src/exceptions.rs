@@ -141,7 +141,7 @@ pub fn construct(class: &str, args: &[Value]) -> Option<Value> {
         Some(Value::Null) | None => None,
         Some(m) => Some(m.to_java_string()),
     };
-    Some(Value::Obj(crate::time::Obj::Exception(Rc::new(Thrown { class, message }))))
+    Some(Value::Obj(crate::time::Obj::Exception(Rc::new(Thrown { class, message, at: None }))))
 }
 
 /// A thrown exception as the error the script ends with: its kind the
@@ -179,6 +179,10 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
 pub struct Thrown {
     pub class: &'static str,
     pub message: Option<String>,
+    /// where the script constructed it: the JVM fills the stack trace in
+    /// as a Throwable is constructed, and the script position of a
+    /// failure is its top script frame's
+    pub at: Option<usize>,
 }
 
 /// The exception a catch of `class` takes the error as, if it is one the
@@ -192,7 +196,7 @@ pub fn caught(c: &Cause, class: &str) -> Option<Value> {
     if !supertypes(thrown).is_some_and(|s| s.contains(&class)) {
         return None;
     }
-    Some(Value::Obj(crate::time::Obj::Exception(Rc::new(Thrown { class: thrown, message: c.reason.clone() }))))
+    Some(Value::Obj(crate::time::Obj::Exception(Rc::new(Thrown { class: thrown, message: c.reason.clone(), at: None }))))
 }
 
 /// Throwable.toString: the class name, then the message

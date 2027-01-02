@@ -36,6 +36,21 @@ pub struct CollectionStats {
     pub sum_doc_freq: u64,
 }
 
+/// The statistics of a field a similarity's scorer reads
+/// (CollectionStatistics' docCount, sumDocFreq and sumTotalTermFreq).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FieldStats {
+    pub doc_count: u64,
+    pub sum_doc_freq: u64,
+    pub sum_total_term_freq: u64,
+}
+
+impl FieldStats {
+    pub fn of(c: &CollectionStats) -> FieldStats {
+        FieldStats { doc_count: c.doc_count, sum_doc_freq: c.sum_doc_freq, sum_total_term_freq: c.sum_total_term_freq }
+    }
+}
+
 /// Statistics a searcher reports, by term (field and bytes) and by field.
 #[derive(Debug, Clone, Default)]
 pub struct SearcherStatistics {

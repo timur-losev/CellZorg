@@ -3266,11 +3266,11 @@ impl Mapping {
         fn add(f: &FieldMapping, sims: &IndexSimilarities, out: &mut Vec<(String, FieldSimilarity)>) {
             if let (Some(name), false) = (&f.echo.similarity, matches!(f.kind, LeafKind::Flattened(_))) {
                 if let Some(sim) = sims.get(name) {
-                    out.push((f.full_path.clone(), sim));
+                    out.push((f.full_path.clone(), sim.clone()));
                     if let LeafKind::SearchAsYouType { max_shingle_size, .. } = &f.kind {
-                        out.push((prefix_field_name(&f.full_path), sim));
+                        out.push((prefix_field_name(&f.full_path), sim.clone()));
                         for n in 2..=*max_shingle_size as usize {
-                            out.push((shingle_field_name(&f.full_path, n), sim));
+                            out.push((shingle_field_name(&f.full_path, n), sim.clone()));
                         }
                     }
                 }
@@ -3294,7 +3294,7 @@ impl Mapping {
         let mut fields = Vec::new();
         walk(&self.root, sims, &mut fields);
         let bm25 = sims.get(crate::similarity::DEFAULT_SIMILARITY);
-        if sims.is_empty() && fields.iter().all(|(_, s)| Some(*s) == bm25) {
+        if sims.is_empty() && fields.iter().all(|(_, s)| Some(s) == bm25.as_ref()) {
             return None;
         }
         Some(sims.per_field(fields))

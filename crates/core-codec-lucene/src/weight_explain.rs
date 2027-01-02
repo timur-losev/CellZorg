@@ -226,13 +226,15 @@ fn phrase_explanation(
     let (Some(freqs), Some(scorer)) = (freqs, scorer) else {
         return Ok(Explanation::no_match("no matching terms", vec![]));
     };
+    // PhraseWeight.explain builds the segment's phrase matcher first
+    scorer.probe()?;
     let freq = match freqs.get(&at.doc) {
         None => return Ok(Explanation::no_match("no matching terms", vec![])),
         Some(None) => return Ok(Explanation::no_match("no matching phrase", vec![])),
         Some(Some(f)) => *f,
     };
     let freq = Explanation::float(freq, format!("phraseFreq={}", java_float(freq)), vec![]);
-    let score = scorer.explain(freq, norm(seg, field, at.doc)?);
+    let score = scorer.try_explain(freq, norm(seg, field, at.doc)?)?;
     Ok(weight_explanation(q, at.doc, score, cx))
 }
 
@@ -256,10 +258,16 @@ fn explain_in(
                 _ => (field.clone(), term.clone(), boost.to_bits()),
             };
             let scorer = scorers.get(&key).and_then(Option::as_ref);
+            // TermWeight.explain builds the segment's TermScorer first
+            if let Some(scorer) = scorer {
+                if seg.field_data(field)?.is_some_and(|d| d.terms.contains_key(term)) {
+                    scorer.probe()?;
+                }
+            }
             match (scorer, term_freq(seg, field, term, doc)?) {
                 (Some(scorer), Some(freq)) => {
                     let freq = Explanation::float(freq as f32, "freq, occurrences of term within document", vec![]);
-                    let score = scorer.explain(freq, norm(seg, field, doc)?);
+                    let score = scorer.try_explain(freq, norm(seg, field, doc)?)?;
                     Ok(weight_explanation(q, doc, score, cx))
                 }
                 _ => Ok(Explanation::no_match("no matching term", vec![])),
@@ -278,6 +286,12 @@ fn explain_in(
         // SynonymWeight.explain: the sum of the terms' freqs
         Query::Synonym { field, terms } => {
             let scorer = scorers.get(&marked_key(SYNONYM_KEY_MARK, field, terms.iter(), boost)).and_then(Option::as_ref);
+            // SynonymWeight.explain builds the segment's scorer first
+            if let Some(scorer) = scorer {
+                if seg.field_data(field)?.is_some_and(|d| terms.iter().any(|t| d.terms.contains_key(t))) {
+                    scorer.probe()?;
+                }
+            }
             let mut freq: Option<f32> = None;
             for t in terms {
                 if let Some(f) = term_freq(seg, field, t, doc)? {
@@ -287,7 +301,7 @@ fn explain_in(
             match (scorer, freq) {
                 (Some(scorer), Some(freq)) => {
                     let freq = Explanation::float(freq, format!("termFreq={}", java_float(freq)), vec![]);
-                    let score = scorer.explain(freq, norm(seg, field, doc)?);
+                    let score = scorer.try_explain(freq, norm(seg, field, doc)?)?;
                     Ok(weight_explanation(q, doc, score, cx))
                 }
                 _ => Ok(Explanation::no_match("no matching term", vec![])),
@@ -445,7 +459,7 @@ fn explain_in(
             match (scorer, crate::combined_field::leaf_freqs(seg, fields, terms)?.get(&doc)) {
                 (Some(scorer), Some(&(freq, norm))) => {
                     let freq = Explanation::float(freq, format!("termFreq={}", java_float(freq)), vec![]);
-                    let score = scorer.explain(freq, norm);
+                    let score = scorer.try_explain(freq, norm)?;
                     let desc = format!("weight({} in {doc}), result of:", query_string(q, "", cx.text));
                     Ok(Explanation::matched(score.value, desc, vec![score]))
                 }
@@ -469,7 +483,7 @@ fn explain_in(
                         None => 1,
                     };
                     let freq = Explanation::float(freq, format!("phraseFreq={}", java_float(freq)), vec![]);
-                    let score = scorer.explain(freq, norm);
+                    let score = scorer.try_explain(freq, norm)?;
                     Ok(weight_explanation(q, doc, score, cx))
                 }
                 // a weight without terms: no sim scorer

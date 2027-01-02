@@ -67,7 +67,7 @@ fn compile(script: &ComponentSettings, filter: &str) -> Result<Arc<dyn TokenPred
 }
 
 /// Settings.toXContent: the flat keys as nested objects.
-fn structured(settings: &ComponentSettings) -> Value {
+pub(crate) fn structured(settings: &ComponentSettings) -> Value {
     let mut root = Map::new();
     for (key, value) in settings {
         let value = match value {
@@ -91,7 +91,7 @@ fn structured(settings: &ComponentSettings) -> Value {
 }
 
 /// An exception of the node's services, carried through analysis.
-fn rendered(e: EsException) -> AnalysisError {
+pub(crate) fn rendered(e: EsException) -> AnalysisError {
     AnalysisError::Rendered {
         kind: e.error_type,
         reason: e.reason,

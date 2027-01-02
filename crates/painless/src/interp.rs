@@ -258,7 +258,10 @@ impl<'p> Interp<'p> {
             },
             S::Throw { at, value } => {
                 let thrown = self.eval(value, locals)?;
-                self.at = Some(*at);
+                self.at = match &thrown {
+                    Value::Obj(crate::time::Obj::Exception(t)) => Some(t.at.unwrap_or(*at)),
+                    _ => Some(*at),
+                };
                 Err(match &thrown {
                     Value::Obj(crate::time::Obj::Exception(t)) => crate::exceptions::thrown_cause(t),
                     // the JVM's athrow of a null (its helpful message names
@@ -519,7 +522,13 @@ impl<'p> Interp<'p> {
                         }
                     }
                 }
-                lookup::construct(class, &args)
+                let mut made = lookup::construct(class, &args)?;
+                if let Value::Obj(crate::time::Obj::Exception(t)) = &mut made {
+                    if let Some(t) = std::rc::Rc::get_mut(t) {
+                        t.at = Some(*at);
+                    }
+                }
+                Ok(made)
             }
             E::Static { at, class, name, args } => {
                 self.at = Some(*at);

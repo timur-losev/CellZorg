@@ -2,6 +2,7 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/index/similarity/SimilarityService.java
 //   server/src/main/java/org/elasticsearch/index/similarity/SimilarityProviders.java
+//   server/src/main/java/org/elasticsearch/index/similarity/ScriptedSimilarityProvider.java
 //   server/src/main/java/org/elasticsearch/lucene/similarity/LegacyBM25Similarity.java
 //   server/src/main/java/org/elasticsearch/common/settings/IndexScopedSettings.java
 //     (the index.similarity. group setting's validator)
@@ -9,20 +10,25 @@
 // Method: direct-port
 // The Lucene constructors' parameter checks it applies (NormalizationH1, H2, H3,
 // Z, LMDirichletSimilarity, LMJelinekMercerSimilarity) are ported with the
-// similarities in core-codec-lucene's similarities.rs.
+// similarities in core-codec-lucene's similarities.rs. A scripted similarity's
+// scripts are compiled where the node's script service is (es-rest registers
+// the compiler with set_scripted_compiler).
 
 //! An index's similarities (SimilarityService): the ones its
 //! `index.similarity.<name>.*` settings define, BM25 and boolean, and the
 //! default its fields score with.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use core_codec_lucene::explain::{ExplValue, Explanation};
 use core_codec_lucene::search::{FieldSimilarity, PerFieldSimilarity, SimScorer};
 use core_codec_lucene::similarities::{
     AfterEffect, BaseSimilarity, BasicModel, Distribution, Independence, Lambda, Normalization,
 };
-use core_codec_lucene::statistics::TermStats;
+use core_codec_lucene::reader::BoxErr;
+use core_codec_lucene::scripted_similarity::ScriptedSimilarity;
+use core_codec_lucene::statistics::{FieldStats, TermStats};
 use es_codec::index_metadata::SettingValue;
 
 use crate::analysis::{AnalysisError, ComponentSettings};
@@ -38,6 +44,30 @@ pub const DEFAULT_SIMILARITY: &str = "BM25";
 
 /// SimilarityProviders.DISCOUNT_OVERLAPS
 const DISCOUNT_OVERLAPS: &str = "discount_overlaps";
+
+/// Settings.getAsSettings: the settings below `prefix.`, without it.
+fn sub_settings(s: &ComponentSettings, prefix: &str) -> ComponentSettings {
+    let dotted = format!("{prefix}.");
+    s.iter().filter_map(|(k, v)| k.strip_prefix(&dotted).map(|k| (k.to_string(), v.clone()))).collect()
+}
+
+/// ScriptedSimilarityProvider's compilation of a scripted similarity's
+/// scripts: Script.parse of its `script` settings (and of its
+/// `weight_script` settings, when they hold any), then ScriptService.compile
+/// in the similarity (and similarity_weight) context.
+pub type ScriptedCompiler =
+    fn(script: &ComponentSettings, weight_script: Option<&ComponentSettings>, discount_overlaps: bool) -> Result<ScriptedSimilarity, AnalysisError>;
+
+/// A script's failure as the index's similarities report it.
+pub type ScriptFailure = fn(BoxErr) -> AnalysisError;
+
+static SCRIPTED: OnceLock<(ScriptedCompiler, ScriptFailure)> = OnceLock::new();
+
+/// The node's compiler of scripted similarities (set once, when the node
+/// starts).
+pub fn set_scripted_compiler(compile: ScriptedCompiler, failure: ScriptFailure) {
+    let _ = SCRIPTED.set((compile, failure));
+}
 
 /// The similarities of an index: those its settings define, by name.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -101,16 +131,23 @@ impl IndexSimilarities {
                     }
                     FieldSimilarity::Base(BaseSimilarity::LmJelinekMercer { lambda })
                 }
-                // scripted similarities are not ported yet
-                other => {
-                    return Err(AnalysisError::NotSupported(format!(
-                        "similarity [{name}] of type [{other}] is not supported yet"
-                    )))
+                // ScriptedSimilarityProvider (no check of unknown settings)
+                _ => {
+                    let discount_overlaps = crate::analysis::get_as_boolean(s, DISCOUNT_OVERLAPS, true)?;
+                    let Some((compile, _)) = SCRIPTED.get() else {
+                        return Err(AnalysisError::NotSupported(format!(
+                            "similarity [{name}] of type [scripted] is not supported without a script service"
+                        )));
+                    };
+                    let script = sub_settings(s, "script");
+                    let weight_script = sub_settings(s, "weight_script");
+                    let weight_script = (!weight_script.is_empty()).then_some(&weight_script);
+                    FieldSimilarity::Scripted(Arc::new(compile(&script, weight_script, discount_overlaps)?))
                 }
             };
-            // validateSimilarity; the built-in types are trusted, none
-            // wraps in NonNegativeScoresSimilarity
-            validate_similarity(similarity)?;
+            // validateSimilarity; of the built-in types only the scripted
+            // one wraps in NonNegativeScoresSimilarity (its scorer)
+            validate_similarity(&similarity)?;
             custom.insert(name.clone(), similarity);
         }
         Ok(IndexSimilarities { custom })
@@ -129,14 +166,14 @@ impl IndexSimilarities {
             // validation already refuses)
             "BM25" => Some(legacy_bm25(1.2, 0.75, true)),
             "boolean" => Some(FieldSimilarity::Boolean),
-            _ => self.custom.get(name).copied(),
+            _ => self.custom.get(name).cloned(),
         }
     }
 
     /// SimilarityService.getDefaultSimilarity: the one named `default`,
     /// else BM25.
     pub fn default_similarity(&self) -> FieldSimilarity {
-        self.custom.get("default").copied().unwrap_or(legacy_bm25(1.2, 0.75, true))
+        self.custom.get("default").cloned().unwrap_or(legacy_bm25(1.2, 0.75, true))
     }
 
     /// SimilarityService.similarity with a field lookup
@@ -297,26 +334,47 @@ fn null_key() -> AnalysisError {
 /// times, boost 2), scores are never negative, never decrease as the
 /// frequency grows (norm of a length of 20) and never increase as the
 /// norm grows (frequency 1, lengths 1 to 10).
-fn validate_similarity(similarity: FieldSimilarity) -> Result<(), AnalysisError> {
-    let scorer = SimScorer::for_stats(similarity, 2.0, 1100, 3000, &[TermStats { doc_freq: 100, total_term_freq: 130 }])
+fn validate_similarity(similarity: &FieldSimilarity) -> Result<(), AnalysisError> {
+    let field = FieldStats { doc_count: 1100, sum_doc_freq: 2000, sum_total_term_freq: 3000 };
+    let failed = |e: BoxErr| match SCRIPTED.get() {
+        Some((_, failure)) => failure(e),
+        None => AnalysisError::iae(e.to_string()),
+    };
+    let scorer = SimScorer::for_stats(similarity.clone(), 2.0, field, &[TermStats { doc_freq: 100, total_term_freq: 130 }])
+        .map_err(failed)?
         .expect("a term with documents");
+    // the similarity's own scorer: a scripted one's before
+    // NonNegativeScoresSimilarity wraps it
+    let score = |freq: f32, norm: i64| -> Result<f32, AnalysisError> {
+        match scorer.scripted() {
+            Some(scripted) => scripted.unwrapped_score(freq, norm).map_err(failed),
+            None => Ok(scorer.score(freq, norm)),
+        }
+    };
+    let explain = |freq: i32, norm: i64| -> Result<String, AnalysisError> {
+        let freq = Explanation::matched(ExplValue::Int(freq), "term freq", vec![]);
+        Ok(match scorer.scripted() {
+            Some(scripted) => scripted.unwrapped_explain(&freq, norm).map_err(failed)?,
+            None => scorer.explain(freq, norm),
+        }
+        .to_java_string())
+    };
     let state = |length: i64| core_codec_lucene::indexing_chain::InvertState { length, ..Default::default() };
     let norm_of = |length: i64| similarity.compute_norm(core_codec_lucene::indexing_chain::IndexOptions::DocsAndFreqs, &state(length));
-    let explain = |freq: i32, norm: i64| scorer.explain(Explanation::matched(ExplValue::Int(freq), "term freq", vec![]), norm).to_java_string();
     let norm = norm_of(20);
     for freq in 1..=10 {
-        if scorer.score(freq as f32, norm) < 0.0 {
-            return Err(AnalysisError::iae(format!("Similarities should not return negative scores:\n{}", explain(freq, norm))));
+        if score(freq as f32, norm)? < 0.0 {
+            return Err(AnalysisError::iae(format!("Similarities should not return negative scores:\n{}", explain(freq, norm)?)));
         }
     }
     let mut previous = 0f32;
     for freq in 1..=10 {
-        let score = scorer.score(freq as f32, norm);
+        let score = score(freq as f32, norm)?;
         if score < previous {
             return Err(AnalysisError::iae(format!(
                 "Similarity scores should not decrease when term frequency increases:\n{}\n{}",
-                explain(freq - 1, norm),
-                explain(freq, norm)
+                explain(freq - 1, norm)?,
+                explain(freq, norm)?
             )));
         }
         previous = score;
@@ -328,12 +386,12 @@ fn validate_similarity(similarity: FieldSimilarity) -> Result<(), AnalysisError>
             // esoteric similarity, skip this check
             break;
         }
-        let score = scorer.score(1.0, norm);
+        let score = score(1.0, norm)?;
         if score > previous {
             return Err(AnalysisError::iae(format!(
                 "Similarity scores should not increase when norm increases:\n{}\n{}",
-                explain(1, norm - 1),
-                explain(1, norm)
+                explain(1, norm - 1)?,
+                explain(1, norm)?
             )));
         }
         previous = score;
@@ -461,7 +519,7 @@ mod tests {
         assert_eq!(x(&[("", "LMJelinekMercer"), ("index.similarity.x.lambda", "0")]), "lambda must be in the range (0 .. 1]");
         assert_eq!(x(&[("", "LMJelinekMercer"), ("index.similarity.x.lambda", "2")]), "lambda must be in the range (0 .. 1]");
         assert_eq!(x(&[("", "LMDirichlet"), ("index.similarity.x.lambda", "2")]), "Unknown settings for similarity of type [LMDirichlet]: [lambda]");
-        assert_eq!(x(&[("", "scripted")]), "similarity [x] of type [scripted] is not supported yet");
+        assert_eq!(x(&[("", "scripted")]), "similarity [x] of type [scripted] is not supported without a script service");
         // accepted, as a 9.6.0 node accepts them
         for ok in [
             &[("", "DFR"), ("index.similarity.x.basic_model", "in"), ("index.similarity.x.after_effect", "l"), ("index.similarity.x.normalization", "h1"), ("index.similarity.x.normalization.h1.c", "0")][..],

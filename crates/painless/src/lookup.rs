@@ -114,6 +114,10 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
     Some(match name {
         "Object" | "java.lang.Object" => types::OBJECT,
         "IntervalFilterScript.Interval" | INTERVAL => INTERVAL,
+        "ScriptedSimilarity.Query" | SIM_QUERY => SIM_QUERY,
+        "ScriptedSimilarity.Field" | SIM_FIELD => SIM_FIELD,
+        "ScriptedSimilarity.Term" | SIM_TERM => SIM_TERM,
+        "ScriptedSimilarity.Doc" | SIM_DOC => SIM_DOC,
         "String" | "java.lang.String" => types::STRING,
         "CharSequence" | "java.lang.CharSequence" => "java.lang.CharSequence",
         "Comparable" | "java.lang.Comparable" => "java.lang.Comparable",
@@ -295,10 +299,18 @@ pub const STATS_SUMMARY: &str = "org.elasticsearch.script.StatsSummary";
 /// canonical name
 pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.Interval";
 
+/// The statistics a scripted similarity's scripts read
+/// (ScriptedSimilarity$Query, $Field, $Term and $Doc, org.elasticsearch.txt),
+/// by their canonical names
+pub const SIM_QUERY: &str = "org.elasticsearch.index.similarity.ScriptedSimilarity.Query";
+pub const SIM_FIELD: &str = "org.elasticsearch.index.similarity.ScriptedSimilarity.Field";
+pub const SIM_TERM: &str = "org.elasticsearch.index.similarity.ScriptedSimilarity.Term";
+pub const SIM_DOC: &str = "org.elasticsearch.index.similarity.ScriptedSimilarity.Doc";
+
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::analysis::TOKEN | "java.lang.CharSequence" | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || crate::extractor::complete_class(class) || crate::math::complete_class(class) || class.ends_with("[]")
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | SIM_QUERY | SIM_FIELD | SIM_TERM | SIM_DOC | crate::analysis::TOKEN | "java.lang.CharSequence" | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || crate::extractor::complete_class(class) || crate::math::complete_class(class) || class.ends_with("[]")
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -310,6 +322,10 @@ fn class_extras(class: &str) -> impl Iterator<Item = &'static str> {
         SCRIPT_TERM_STATS => &[SCRIPT_TERM_STATS],
         STATS_SUMMARY => &[STATS_SUMMARY],
         INTERVAL => &[INTERVAL],
+        SIM_QUERY => &[SIM_QUERY],
+        SIM_FIELD => &[SIM_FIELD],
+        SIM_TERM => &[SIM_TERM],
+        SIM_DOC => &[SIM_DOC],
         _ => &[],
     };
     extras.iter().copied()
@@ -355,6 +371,13 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (STATS_SUMMARY, "getMin" | "getMax" | "getAverage" | "getSum", 0) => sig(&[], "double"),
         (STATS_SUMMARY, "getCount", 0) => sig(&[], "long"),
         (INTERVAL, "getStart" | "getEnd" | "getGaps", 0) => sig(&[], "int"),
+        (SIM_QUERY, "getBoost", 0) => sig(&[], "float"),
+        (SIM_FIELD, "getDocCount" | "getSumDocFreq" | "getSumTotalTermFreq", 0) => sig(&[], "long"),
+        (SIM_TERM, "getDocFreq" | "getTotalTermFreq", 0) => sig(&[], "long"),
+        (SIM_DOC, "getLength", 0) => sig(&[], "int"),
+        (SIM_DOC, "getFreq", 0) => sig(&[], "float"),
+        // Object.hashCode, which these classes keep (an identity hash)
+        (SIM_QUERY | SIM_FIELD | SIM_TERM | SIM_DOC, "hashCode", 0) => sig(&[], "int"),
         (FIELD, "isEmpty", 0) => sig(&[], "boolean"),
         (DENSE_VECTOR, "getMagnitude", 0) => sig(&[], "float"),
         (DENSE_VECTOR, "dotProduct" | "l1Norm" | "l2Norm" | "cosineSimilarity", 1) => sig(&["Object"], "double"),

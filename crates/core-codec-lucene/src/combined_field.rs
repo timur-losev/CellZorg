@@ -155,7 +155,7 @@ pub(crate) fn weight(
     let mut total_term_freq: i64 = 0;
     // per field: the searcher's docCount and sumTotalTermFreq (BM25 reads
     // neither maxDoc nor sumDocFreq)
-    let mut collection: Vec<(i64, i64)> = vec![(0, 0); fields.len()];
+    let mut collection: Vec<(i64, i64, i64)> = vec![(0, 0, 0); fields.len()];
     for (fi, (field, weight)) in fields.iter().enumerate() {
         let mut stats = vec![(0i64, 0i64); terms.len()];
         for leaf in reader.leaves.iter_mut() {
@@ -179,7 +179,7 @@ pub(crate) fn weight(
             }
         }
         if let Some(c) = crate::statistics::collection_statistics(reader, field)? {
-            collection[fi] = (c.doc_count as i64, c.sum_total_term_freq as i64);
+            collection[fi] = (c.doc_count as i64, c.sum_total_term_freq as i64, c.sum_doc_freq as i64);
         }
     }
     if doc_freq == 0 {
@@ -187,16 +187,22 @@ pub(crate) fn weight(
     }
     // mergeCollectionStatistics: the fields with documents
     // (IndexSearcher.collectionStatistics is null without)
-    let (mut doc_count, mut sum_total_term_freq) = (0i64, 0i64);
-    for ((_, weight), (dc, sttf)) in fields.iter().zip(&collection) {
+    let (mut doc_count, mut sum_total_term_freq, mut sum_doc_freq) = (0i64, 0i64, 0i64);
+    for ((_, weight), (dc, sttf, sdf)) in fields.iter().zip(&collection) {
         if *dc > 0 {
             doc_count = doc_count.max(*dc);
+            sum_doc_freq = sum_doc_freq.max(*sdf);
             sum_total_term_freq = (sum_total_term_freq as f64 + f64::from(*weight) * *sttf as f64) as i64;
         }
     }
     // TermStatistics(pseudo_term, docFreq, max(1, totalTermFreq))
     let pseudo = crate::statistics::TermStats { doc_freq: doc_freq as u64, total_term_freq: total_term_freq.max(1) as u64 };
-    Ok(SimScorer::for_stats(sim, boost, doc_count as u64, sum_total_term_freq as u64, &[pseudo]))
+    let field = crate::statistics::FieldStats {
+        doc_count: doc_count as u64,
+        sum_doc_freq: sum_doc_freq as u64,
+        sum_total_term_freq: sum_total_term_freq as u64,
+    };
+    SimScorer::for_stats(sim, boost, field, &[pseudo])
 }
 
 /// SmallFloat.intToByte4 as a long (the byte, sign-extended).
@@ -222,7 +228,7 @@ pub(crate) fn leaf_matches(
     terms: &[Vec<u8>],
     scorer: &SimScorer,
 ) -> Result<BTreeMap<i32, f32>, BoxErr> {
-    Ok(leaf_freqs(seg, fields, terms)?.into_iter().map(|(doc, (freq, norm))| (doc, scorer.score(freq, norm))).collect())
+    Ok(leaf_freqs(seg, fields, terms)?.into_iter().map(|(doc, (freq, norm))| (doc, scorer.try_score(freq, norm))).map(|(d, s)| Ok((d, s?))).collect::<Result<_, BoxErr>>()?)
 }
 
 /// Each document of the leaf holding a pair: its weighted frequency

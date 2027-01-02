@@ -14,6 +14,7 @@ mod agg_builders;
 pub mod aggs;
 pub mod aliases;
 pub mod analysis_scripts;
+pub mod similarity_scripts;
 pub mod index_time_scripts;
 pub mod percolator;
 pub(crate) mod query_analyzer;

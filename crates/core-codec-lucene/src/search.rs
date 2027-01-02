@@ -137,7 +137,7 @@ const BM25_B: f32 = 0.75;
 
 /// One field's similarity, as the searcher's PerFieldSimilarityWrapper
 /// gives it for the field.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FieldSimilarity {
     /// BM25Similarity(k1, b, discountOverlaps); `boost` multiplies the
     /// query boost before its scorer sees it (1 for Lucene's own,
@@ -148,6 +148,9 @@ pub enum FieldSimilarity {
     /// a similarity built on SimilarityBase (DFR, IB, DFI, the language
     /// models), which discounts overlaps
     Base(crate::similarities::BaseSimilarity),
+    /// Elasticsearch's ScriptedSimilarity (under
+    /// NonNegativeScoresSimilarity)
+    Scripted(std::sync::Arc<crate::scripted_similarity::ScriptedSimilarity>),
 }
 
 impl FieldSimilarity {
@@ -165,6 +168,7 @@ impl FieldSimilarity {
         let discount_overlaps = match self {
             FieldSimilarity::Bm25 { discount_overlaps, .. } => *discount_overlaps,
             FieldSimilarity::Boolean | FieldSimilarity::Base(_) => true,
+            FieldSimilarity::Scripted(scripted) => return scripted.compute_norm(state),
         };
         let num_terms = if index_options == crate::indexing_chain::IndexOptions::Docs {
             state.unique_term_count
@@ -187,7 +191,7 @@ pub struct PerFieldSimilarity {
 
 impl PerFieldSimilarity {
     pub fn get(&self, field: &str) -> FieldSimilarity {
-        self.fields.get(field).copied().unwrap_or(self.default)
+        self.fields.get(field).unwrap_or(&self.default).clone()
     }
 }
 
@@ -208,6 +212,8 @@ pub struct SimScorer {
     boolean: bool,
     /// SimilarityBase's scorer
     base: Option<crate::similarities::BaseScorer>,
+    /// a scripted similarity's scorer, whose scripts may fail
+    scripted: Option<crate::scripted_similarity::ScriptedScorer>,
 }
 
 impl SimScorer {
@@ -267,24 +273,37 @@ impl SimScorer {
     /// Similarity.scorer over the collection statistics and the term
     /// statistics of the terms with docFreq > 0 (their idfs, for BM25, a
     /// single term's as is and several summed; for SimilarityBase, a
-    /// scorer of each); none without such a term or without documents.
+    /// scorer of each; for a scripted similarity, the weight script run
+    /// for each); none without such a term or without documents.
     pub fn for_stats(
         sim: FieldSimilarity,
         boost: f32,
-        doc_count: u64,
-        sum_total_term_freq: u64,
+        field: crate::statistics::FieldStats,
         terms: &[crate::statistics::TermStats],
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, BoxErr> {
+        let crate::statistics::FieldStats { doc_count, sum_doc_freq, sum_total_term_freq } = field;
         let present: Vec<crate::statistics::TermStats> = terms.iter().copied().filter(|t| t.doc_freq > 0).collect();
         if present.is_empty() || doc_count == 0 {
-            return None;
+            return Ok(None);
+        }
+        if let FieldSimilarity::Scripted(similarity) = &sim {
+            let field = crate::scripted_similarity::ScriptField {
+                doc_count: doc_count as i64,
+                sum_doc_freq: sum_doc_freq as i64,
+                sum_total_term_freq: sum_total_term_freq as i64,
+            };
+            let scripted = crate::scripted_similarity::ScriptedScorer::new(similarity, boost, field, &present)?;
+            let mut scorer = Self::of(FieldSimilarity::Boolean, boost, crate::explain::Explanation::float(0.0, "", vec![]), 0, 0);
+            scorer.boolean = false;
+            scorer.scripted = Some(scripted);
+            return Ok(Some(scorer));
         }
         if let FieldSimilarity::Base(similarity) = sim {
             let stats = present
                 .iter()
                 .map(|t| crate::similarities::BasicStats::new(boost, doc_count, sum_total_term_freq, t.doc_freq, t.total_term_freq))
                 .collect();
-            return Some(SimScorer {
+            return Ok(Some(SimScorer {
                 weight: 0.0,
                 cache: [0f32; 256],
                 boost,
@@ -294,13 +313,14 @@ impl SimScorer {
                 b: 0.0,
                 boolean: false,
                 base: Some(crate::similarities::BaseScorer { similarity, stats }),
-            });
+                scripted: None,
+            }));
         }
         let idf = match present.as_slice() {
             [one] => Self::idf_explain(one.doc_freq, doc_count),
             all => Self::idf_explain_sum(&all.iter().map(|t| t.doc_freq).collect::<Vec<_>>(), doc_count),
         };
-        Some(Self::of(sim, boost, idf, doc_count, sum_total_term_freq))
+        Ok(Some(Self::of(sim, boost, idf, doc_count, sum_total_term_freq)))
     }
 
     /// Similarity.scorer. BM25Similarity.scorer: BM25Scorer, weight =
@@ -318,11 +338,16 @@ impl SimScorer {
         let (k1, b, factor) = match sim {
             FieldSimilarity::Bm25 { k1, b, boost, .. } => (k1, b, boost),
             FieldSimilarity::Boolean => {
-                return SimScorer { weight: boost, cache: [0f32; 256], boost, idf, avgdl: 0.0, k1: 0.0, b: 0.0, boolean: true, base: None }
+                return SimScorer { weight: boost, cache: [0f32; 256], boost, idf, avgdl: 0.0, k1: 0.0, b: 0.0, boolean: true, base: None, scripted: None }
             }
             FieldSimilarity::Base(similarity) => {
                 let base = Some(crate::similarities::BaseScorer { similarity, stats: Vec::new() });
-                return SimScorer { weight: 0.0, cache: [0f32; 256], boost, idf, avgdl: 0.0, k1: 0.0, b: 0.0, boolean: false, base };
+                return SimScorer { weight: 0.0, cache: [0f32; 256], boost, idf, avgdl: 0.0, k1: 0.0, b: 0.0, boolean: false, base, scripted: None };
+            }
+            // a scripted similarity needs the terms' statistics (for_stats):
+            // here it scores as nothing does
+            FieldSimilarity::Scripted(_) => {
+                return SimScorer { weight: 0.0, cache: [0f32; 256], boost, idf, avgdl: 0.0, k1: 0.0, b: 0.0, boolean: false, base: None, scripted: None };
             }
         };
         let boost = boost * factor;
@@ -332,13 +357,48 @@ impl SimScorer {
             let length = byte4_to_int(i as u8) as f32;
             *c = 1f32 / (k1 * ((1f32 - b) + b * length / avgdl));
         }
-        SimScorer { weight: boost * idf.value.float_value(), cache, boost, idf, avgdl, k1, b, boolean: false, base: None }
+        SimScorer { weight: boost * idf.value.float_value(), cache, boost, idf, avgdl, k1, b, boolean: false, base: None, scripted: None }
+    }
+
+    /// SimScorer.explain, where a scripted similarity's scripts may fail.
+    pub fn try_explain(&self, freq: crate::explain::Explanation, encoded_norm: i64) -> Result<crate::explain::Explanation, BoxErr> {
+        match &self.scripted {
+            Some(scripted) => scripted.explain(&freq, encoded_norm),
+            None => Ok(self.explain(freq, encoded_norm)),
+        }
+    }
+
+    /// SimScorer.score, where a scripted similarity's scripts may fail
+    /// (or its score be negative).
+    pub fn try_score(&self, freq: f32, encoded_norm: i64) -> Result<f32, BoxErr> {
+        match &self.scripted {
+            Some(scripted) => scripted.score(freq, encoded_norm),
+            None => Ok(self.score(freq, encoded_norm)),
+        }
+    }
+
+    /// MaxScoreCache's constructor, which every TermScorer and phrase
+    /// matcher builds on a segment holding its terms: the score of the
+    /// highest frequency with the norm 1 (globalMaxScore). It only fails
+    /// for a scripted similarity, whose script runs.
+    pub fn probe(&self) -> Result<(), BoxErr> {
+        match &self.scripted {
+            Some(scripted) => scripted.score(f32::MAX, 1).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// The scripted similarity's scorer, if this is one.
+    pub fn scripted(&self) -> Option<&crate::scripted_similarity::ScriptedScorer> {
+        self.scripted.as_ref()
     }
 
     /// SimScorer.explain. BM25Scorer.explain: boost (when not 1), idf and
     /// tf, the value the score. BooleanWeight.explain: the query boost.
+    /// A scripted similarity's scorer is explained by try_explain.
     pub fn explain(&self, freq: crate::explain::Explanation, encoded_norm: i64) -> crate::explain::Explanation {
         use crate::explain::Explanation;
+        assert!(self.scripted.is_none(), "a scripted similarity is explained by try_explain");
         if let Some(base) = &self.base {
             return base.explain(&freq, encoded_norm);
         }
@@ -374,8 +434,10 @@ impl SimScorer {
     }
 
     /// SimScorer.score. BM25Scorer.score: weight - weight / (1 + freq *
-    /// normInverse); BooleanWeight.score: the boost.
+    /// normInverse); BooleanWeight.score: the boost. A scripted
+    /// similarity's scorer is scored by try_score.
     pub fn score(&self, freq: f32, encoded_norm: i64) -> f32 {
+        assert!(self.scripted.is_none(), "a scripted similarity is scored by try_score");
         if let Some(base) = &self.base {
             return base.score(freq, encoded_norm);
         }
@@ -1211,19 +1273,6 @@ pub(crate) fn multi_phrase_key(field: &str, terms: &[Vec<Vec<u8>>], boost: f32) 
     (field.to_string(), k, boost.to_bits())
 }
 
-/// BM25Similarity.scorer over several term statistics (PhraseQuery,
-/// MultiPhraseQuery): float idfs of the terms with docFreq > 0
-/// (duplicates included) summed in f64; a single statistic takes the
-/// single-term path (no f64 sum).
-fn phrase_scorer(
-    stats: &[crate::statistics::TermStats],
-    doc_count: u64,
-    sum_ttf: u64,
-    sim: FieldSimilarity,
-    boost: f32,
-) -> Option<SimScorer> {
-    SimScorer::for_stats(sim, boost, doc_count, sum_ttf, stats)
-}
 
 impl Query {
     /// SynonymQuery.Builder.build (terms sorted) and SynonymQuery.rewrite:
@@ -1284,7 +1333,7 @@ fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, sim: S
     query.extract_terms(&mut terms)?;
     let mut dfs = Vec::with_capacity(terms.len());
     for (field, term) in &terms {
-        let (stats, _, _) = field_term_stats(reader, field, std::slice::from_ref(term))?;
+        let (stats, _) = field_term_stats(reader, field, std::slice::from_ref(term))?;
         dfs.push(stats[0]);
     }
     if !dfs.iter().any(|d| d.doc_freq > 0) {
@@ -1293,8 +1342,8 @@ fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, sim: S
     let Some(field) = query.weight_field() else {
         return Ok(None);
     };
-    let (_, doc_count, sum_ttf) = field_term_stats(reader, field, &[])?;
-    if doc_count == 0 {
+    let (_, stats) = field_term_stats(reader, field, &[])?;
+    if stats.doc_count == 0 {
         // IndexSearcher.collectionStatistics is null for a field without
         // documents
         return Err(Box::new(MultiTermError::NullPointer(
@@ -1302,7 +1351,7 @@ fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, sim: S
                 .to_string(),
         )));
     }
-    Ok(phrase_scorer(&dfs, doc_count, sum_ttf, sim.field(reader, field), boost))
+    SimScorer::for_stats(sim.field(reader, field), boost, stats, &dfs)
 }
 
 /// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field,
@@ -1313,7 +1362,7 @@ fn field_term_stats(
     reader: &mut IndexReader,
     field: &str,
     terms: &[Vec<u8>],
-) -> Result<(Vec<crate::statistics::TermStats>, u64, u64), BoxErr> {
+) -> Result<(Vec<crate::statistics::TermStats>, crate::statistics::FieldStats), BoxErr> {
     let mut local = vec![(0u64, 0u64); terms.len()];
     for leaf in reader.leaves.iter_mut() {
         if let Some(data) = leaf.seg.field_data(field)? {
@@ -1333,8 +1382,7 @@ fn field_term_stats(
             _ => crate::statistics::term_statistics(reader, field, t, df, ttf),
         });
     }
-    let (doc_count, sum_ttf) = collection.map_or((0, 0), |c| (c.doc_count, c.sum_total_term_freq));
-    Ok((dfs, doc_count, sum_ttf))
+    Ok((dfs, collection.map(|c| crate::statistics::FieldStats::of(&c)).unwrap_or_default()))
 }
 
 /// Corpus-wide BM25 scorers for every term in the query (IndexSearcher's
@@ -1353,8 +1401,8 @@ pub(crate) fn build_scorers(
             if out.contains_key(&key) {
                 return Ok(());
             }
-            let (stats, doc_count, sum_ttf) = field_term_stats(reader, field, std::slice::from_ref(term))?;
-            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, doc_count, sum_ttf, &stats));
+            let (stats, field_stats) = field_term_stats(reader, field, std::slice::from_ref(term))?;
+            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, field_stats, &stats)?);
         }
         Query::TermWithStates { field, term, doc_freq, total_term_freq } => {
             let key = term_states_key(field, term, *doc_freq, boost);
@@ -1363,20 +1411,20 @@ pub(crate) fn build_scorers(
             }
             // TermWeight: the field's collection statistics, the
             // searcher's term statistics for the given TermStates
-            let (_, doc_count, sum_ttf) = field_term_stats(reader, field, &[])?;
+            let (_, field_stats) = field_term_stats(reader, field, &[])?;
             let stats = match *doc_freq {
                 0 => crate::statistics::TermStats { doc_freq: 0, total_term_freq: 0 },
                 df => crate::statistics::term_statistics(reader, field, term, df, *total_term_freq),
             };
-            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, doc_count, sum_ttf, &[stats]));
+            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, field_stats, &[stats])?);
         }
         Query::Phrase { field, terms, .. } => {
             let key = phrase_key(field, terms, boost);
             if out.contains_key(&key) {
                 return Ok(());
             }
-            let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, terms)?;
-            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, sim.field(reader, field), boost));
+            let (dfs, field_stats) = field_term_stats(reader, field, terms)?;
+            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, field_stats, &dfs)?);
         }
         Query::Synonym { field, terms } => {
             let key = marked_key(SYNONYM_KEY_MARK, field, terms.iter(), boost);
@@ -1385,12 +1433,12 @@ pub(crate) fn build_scorers(
             }
             // SynonymWeight: a pseudo-term with the largest docFreq and
             // the summed totalTermFreq
-            let (stats, doc_count, sum_ttf) = field_term_stats(reader, field, terms)?;
+            let (stats, field_stats) = field_term_stats(reader, field, terms)?;
             let pseudo = crate::statistics::TermStats {
                 doc_freq: stats.iter().map(|t| t.doc_freq).max().unwrap_or(0),
                 total_term_freq: stats.iter().map(|t| t.total_term_freq).sum(),
             };
-            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, doc_count, sum_ttf, &[pseudo]));
+            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, field_stats, &[pseudo])?);
         }
         Query::CombinedField { fields, terms } => {
             let key = combined_field_key(fields, terms, boost);
@@ -1410,8 +1458,8 @@ pub(crate) fn build_scorers(
             }
             // the statistics of every term at every position, in order
             let all: Vec<Vec<u8>> = terms.iter().flatten().cloned().collect();
-            let (dfs, doc_count, sum_ttf) = field_term_stats(reader, field, &all)?;
-            out.insert(key, phrase_scorer(&dfs, doc_count, sum_ttf, sim.field(reader, field), boost));
+            let (dfs, field_stats) = field_term_stats(reader, field, &all)?;
+            out.insert(key, SimScorer::for_stats(sim.field(reader, field), boost, field_stats, &dfs)?);
         }
         Query::LongRange { .. }
         | Query::IntRange { .. }
@@ -1546,10 +1594,11 @@ fn term_leaf(
         },
         None => return Ok(out),
     };
+    scorer.probe()?;
     let plist = seg.postings(field, &state)?;
     let data = seg.field_data(field)?.expect("loaded above");
     for (doc, freq) in plist {
-        out.insert(doc, scorer.score(freq as f32, data.norms[doc as usize]));
+        out.insert(doc, scorer.try_score(freq as f32, data.norms[doc as usize])?);
     }
     Ok(out)
 }
@@ -1713,12 +1762,13 @@ fn score_phrase(
     let Some(freqs) = freqs else {
         return Ok(out);
     };
+    scorer.probe()?;
     let Some(data) = seg.field_data(field)? else {
         return Ok(out);
     };
     for (doc, freq) in freqs {
         if let Some(freq) = freq {
-            out.insert(doc, scorer.score(freq, data.norms[doc as usize]));
+            out.insert(doc, scorer.try_score(freq, data.norms[doc as usize])?);
         }
     }
     Ok(out)
@@ -1842,6 +1892,9 @@ pub(crate) fn eval_leaf(
                 Some(data) => terms.iter().filter_map(|t| data.terms.get(t).cloned()).collect(),
                 None => return Ok(out),
             };
+            if !states.is_empty() {
+                scorer.probe()?;
+            }
             // SynonymScorer.freq: the sum of the terms' freqs on the doc
             let mut freqs: BTreeMap<i32, f32> = BTreeMap::new();
             for st in &states {
@@ -1851,7 +1904,7 @@ pub(crate) fn eval_leaf(
             }
             let data = seg.field_data(field)?.expect("loaded above");
             for (doc, freq) in freqs {
-                out.insert(doc, scorer.score(freq, data.norms[doc as usize]));
+                out.insert(doc, scorer.try_score(freq, data.norms[doc as usize])?);
             }
             Ok(out)
         }
@@ -2085,7 +2138,7 @@ pub(crate) fn eval_leaf(
             };
             for (doc, freq) in freqs {
                 let norm = norms.as_ref().and_then(|n| n.get(doc as usize).copied()).unwrap_or(1);
-                out.insert(doc, scorer.score(freq, norm));
+                out.insert(doc, scorer.try_score(freq, norm)?);
             }
             Ok(out)
         }

@@ -631,6 +631,10 @@ mod tests {
     // Method: original.
     use super::*;
     use crate::search::{FieldSimilarity, SimScorer};
+
+    fn fs(doc_count: u64, sum_total_term_freq: u64) -> crate::statistics::FieldStats {
+        crate::statistics::FieldStats { doc_count, sum_doc_freq: 0, sum_total_term_freq }
+    }
     use crate::statistics::TermStats;
 
     /// The term scores a 9.6.0 node gave four documents ("quick fox fox
@@ -663,7 +667,7 @@ mod tests {
         for (sim, expected) in cases {
             for ((len, freq, is_fox), want) in hits.iter().zip(expected) {
                 let stats = if *is_fox { fox } else { dog };
-                let scorer = SimScorer::for_stats(FieldSimilarity::Base(sim), 1.5, 4, 15, &[stats]).unwrap();
+                let scorer = SimScorer::for_stats(FieldSimilarity::Base(sim), 1.5, fs(4, 15), &[stats]).unwrap().unwrap();
                 assert_eq!(scorer.score(*freq as f32, crate::norms::length_norm(*len)), want, "{sim:?} {len} {freq}");
             }
         }
@@ -674,8 +678,8 @@ mod tests {
     fn phrase_sums_terms() {
         let sim = FieldSimilarity::Base(BaseSimilarity::LmJelinekMercer { lambda: 0.7 });
         let terms = [TermStats { doc_freq: 1, total_term_freq: 1 }, TermStats { doc_freq: 2, total_term_freq: 4 }];
-        let both = SimScorer::for_stats(sim, 1.0, 4, 15, &terms).unwrap();
-        let one = |t| SimScorer::for_stats(sim, 1.0, 4, 15, &[t]).unwrap().score(1.0, 8);
+        let both = SimScorer::for_stats(sim.clone(), 1.0, fs(4, 15), &terms).unwrap().unwrap();
+        let one = |t| SimScorer::for_stats(sim.clone(), 1.0, fs(4, 15), &[t]).unwrap().unwrap().score(1.0, 8);
         assert_eq!(both.score(1.0, 8), (f64::from(one(terms[0])) + f64::from(one(terms[1]))) as f32);
         let e = both.explain(Explanation::float(1.0, "phraseFreq=1.0", vec![]), 8);
         assert_eq!((e.description.as_str(), e.details.len()), ("sum of:", 2));

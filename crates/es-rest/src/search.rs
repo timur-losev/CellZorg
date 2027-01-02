@@ -281,6 +281,10 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
     if let Some(f) = crate::intervals_query::search_failure(e, query) {
         return Some(f);
     }
+    // a scripted similarity's negative score
+    if let Some(f) = crate::similarity_scripts::search_failure(e) {
+        return Some(f);
+    }
     if let Some(t) = e.downcast_ref::<core_codec_lucene::search::TooManyClauses>() {
         return Some(
             EsException::illegal_argument("Query rewrite failed: too many clauses")
