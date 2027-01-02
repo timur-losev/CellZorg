@@ -808,7 +808,10 @@ impl<'a> MultiMatchQueryParser<'a> {
 pub(crate) fn search_analyzer(field: &str, types: &FieldTypes, refusal: &dyn Fn() -> String) -> Result<SearchAnalyzer, DslError> {
     Ok(match types.kind(field) {
         FieldKind::Text => SearchAnalyzer::Named(types.mapped(field).and_then(|m| m.search_named.clone()).expect("a text field's analyzer")),
-        FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == "text" && m.search_named.is_some()) => {
+        FieldKind::Unsupported
+            if types.mapped(field).is_some_and(|m| m.type_name == "text" && m.search_named.is_some())
+                || crate::match_builders::is_unindexed_text(field, types) =>
+        {
             SearchAnalyzer::Named(types.mapped(field).and_then(|m| m.search_named.clone()).expect("checked"))
         }
         FieldKind::Keyword => match types.mapped(field).and_then(|m| m.keyword_search.clone()) {

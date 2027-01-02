@@ -419,16 +419,20 @@ pub(crate) struct MappedType<'a> {
     /// A text field that indexes no terms and keeps no values to read
     /// (its analyzers ported): a TextFieldType whose term and prefix
     /// queries fail in failIfNotIndexedNorDocValuesFallback, whose phrases
-    /// fail for want of positions.
+    /// fail for want of positions (a match_only_text field's in
+    /// failIfNotIndexedForPhraseQueries).
     unindexed_text: bool,
 }
 
-/// A text field that indexes nothing and keeps no doc values (outside a
-/// strictly columnar index, which cz refuses, it has no values a query
-/// could read instead: TextFieldType.answersFromValues).
+/// A text or match_only_text field that indexes nothing and keeps no doc
+/// values (outside a strictly columnar index, which cz refuses, it has no
+/// values a query could read instead: TextFieldType.answersFromValues,
+/// MatchOnlyTextFieldType.answersTextQueryFromValues).
 pub(crate) fn is_unindexed_text(field: &str, types: &FieldTypes) -> bool {
     types.kind(field) == FieldKind::Unsupported
-        && types.mapped(field).is_some_and(|m| m.type_name == "text" && !m.indexed && !m.doc_values && m.search_named.is_some())
+        && types.mapped(field).is_some_and(|m| {
+            (m.type_name == "text" || m.match_only_text) && !m.indexed && !m.doc_values && m.search_named.is_some()
+        })
 }
 
 /// The types whose TextSearchInfo is NONE, of those mapped here.
@@ -527,7 +531,7 @@ impl MatchField for MappedType<'_> {
 
     fn positions_from_values(&self) -> crate::match_query::PositionsFromValues {
         use crate::match_query::PositionsFromValues;
-        match self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text) {
+        match self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text || self.unindexed_text) {
             Some(m) if m.values.is_some() => PositionsFromValues::Scan(m.values.clone().expect("values")),
             Some(m) => match &m.phrase_values {
                 Some(p) => match p.values(self.field) {
@@ -587,7 +591,7 @@ impl MatchField for MappedType<'_> {
 }
 
 /// MappedFieldType.failIfNotIndexedNorDocValuesFallback.
-fn not_indexed_nor_doc_values(field: &str) -> DslError {
+pub(crate) fn not_indexed_nor_doc_values(field: &str) -> DslError {
     failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values."))
 }
 

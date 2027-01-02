@@ -2624,6 +2624,11 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 }
                 // MappedFieldType.termsQuery over RankFeatureMetaFieldType.termQuery
                 FieldKind::Unsupported if field == es_data::mapping::rank_feature::FEATURE_FIELD => return Err(feature_meta_query()),
+                // TextFieldType and MatchOnlyTextFieldType.termsQuery: as
+                // their termQuery
+                FieldKind::Unsupported if crate::match_builders::is_unindexed_text(field, types) => {
+                    return Err(crate::match_builders::not_indexed_nor_doc_values(field))
+                }
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
             named(cx, "terms", name, Query::boosted(q, boost))
@@ -2787,7 +2792,10 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 }
                 // StringFieldType.rangeQuery: a TermRangeQuery over the
                 // bounds' text
-                FieldKind::Keyword | FieldKind::Text => {
+                // (an unindexed text field's too)
+                FieldKind::Keyword | FieldKind::Text | FieldKind::Unsupported
+                    if !matches!(kind, FieldKind::Unsupported) || crate::match_builders::is_unindexed_text(field, types) =>
+                {
                     let bounds = range_bounds(o);
                     let from = bounds.from.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
                     let to = bounds.to.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
@@ -3495,6 +3503,11 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         // (an IllegalArgumentException SearchExecutionContext.toQuery wraps)
         FieldKind::Unsupported if field == es_data::document::TSID_FIELD || field == es_data::document::TS_ROUTING_HASH_FIELD => {
             Err(err("query_shard_exception", format!("failed to create query: [{field}] is not searchable")))
+        }
+        // TextFieldType and MatchOnlyTextFieldType.termQuery of a field
+        // with neither terms nor values: failIfNotIndexedNorDocValuesFallback
+        FieldKind::Unsupported if crate::match_builders::is_unindexed_text(field, types) => {
+            Err(crate::match_builders::not_indexed_nor_doc_values(field))
         }
         // RankFeatureMetaFieldType.termQuery
         FieldKind::Unsupported if field == es_data::mapping::rank_feature::FEATURE_FIELD => Err(feature_meta_query()),
@@ -4415,6 +4428,46 @@ mod tests {
             fail(json!({"distance_feature": {"field": "d", "origin": true, "pivot": "1h"}})).reason,
             "[distance_feature] origin doesn't support values of type: VALUE_BOOLEAN"
         );
+    }
+
+    #[test]
+    fn unindexed_text_fields_without_values_refuse_their_queries() {
+        let mut m = FieldMap::new();
+        let props = json!({
+            "mu": {"type": "match_only_text", "index": false},
+            "t": {"type": "text", "index": false},
+        });
+        flatten_props("", props.as_object().unwrap(), &IndexAnalyzers::none(), &mut m);
+        let types = FieldTypes::Mapping(&m);
+        let reason = |v: Value| {
+            let e = parse_query(&v, &types).unwrap_err();
+            assert_eq!(e.kind, "query_shard_exception", "{v}");
+            e.reason.strip_prefix("failed to create query: ").expect("wrapped").to_string()
+        };
+        for f in ["mu", "t"] {
+            let neither = format!("Cannot search on field [{f}] since it is not indexed nor has doc values.");
+            let not_indexed = format!("Cannot search on field [{f}] since it is not indexed.");
+            // failIfNotIndexedNorDocValuesFallback
+            for q in [
+                json!({"term": {f: "quick"}}),
+                json!({"terms": {f: ["quick", "x"]}}),
+                json!({"prefix": {f: "qu"}}),
+                json!({"wildcard": {f: "qu*"}}),
+                json!({"regexp": {f: "qu.*"}}),
+                json!({"match": {f: "quick"}}),
+            ] {
+                assert_eq!(reason(q), neither);
+            }
+            // StringFieldType's failIfNotIndexed
+            assert_eq!(reason(json!({"range": {f: {"gte": "a"}}})), not_indexed);
+            assert_eq!(reason(json!({"fuzzy": {f: "quack"}})), not_indexed);
+        }
+        // MatchOnlyTextFieldType.failIfNotIndexedForPhraseQueries
+        let phrases = |what: &str| {
+            format!("Cannot run {what} on field [mu] since it is not indexed; set [index] to true on the field mapping to enable them")
+        };
+        assert_eq!(reason(json!({"match_phrase": {"mu": "quick brown"}})), phrases("phrase queries"));
+        assert_eq!(reason(json!({"match_phrase_prefix": {"mu": "quick br"}})), phrases("phrase prefix queries"));
     }
 
     #[test]

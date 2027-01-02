@@ -397,6 +397,11 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
         FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
             Err(crate::runtime_fields::query_not_supported(&format!("a [{q}] query from this query"), field, types))
         }
+        // TextFieldType and MatchOnlyTextFieldType's prefix, wildcard and
+        // regexp queries of a field with neither terms nor values
+        _ if crate::match_builders::is_unindexed_text(field, types) => {
+            Err(crate::match_builders::not_indexed_nor_doc_values(field))
+        }
         FieldKind::Runtime(_) => Err(match kind {
             MultiTerm::Regexp => crate::runtime_fields::not_on_runtime("regexp", "keyword and text", field, types),
             _ => crate::runtime_fields::not_on_runtime(q, "keyword, text and wildcard", field, types),
@@ -612,6 +617,9 @@ pub(crate) fn string_range_query(
     check_string_query(field, types, |m| m.type_name != "keyword", crate::dsl::expensive::range)?;
     let lookup = match types.kind(field) {
         FieldKind::Text if types.mapped(field).is_some_and(|m| !m.indexed) => {
+            return Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")));
+        }
+        _ if crate::match_builders::is_unindexed_text(field, types) => {
             return Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")));
         }
         FieldKind::Text => Lookup::Terms,

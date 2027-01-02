@@ -585,7 +585,10 @@ impl SqsFactories<'_> {
 
     /// A field of a type this node does not serve, which searches text.
     fn refuse_unserved(&self, field: &str, what: &str) -> Result<(), DslError> {
-        if self.types.kind(field) == FieldKind::Unsupported && !no_text_search(field, self.types) {
+        if self.types.kind(field) == FieldKind::Unsupported
+            && !no_text_search(field, self.types)
+            && !crate::match_builders::is_unindexed_text(field, self.types)
+        {
             return Err(unsupported(format!("[{NAME}] {what} queries over field [{field}] of this type are not supported yet")));
         }
         Ok(())
