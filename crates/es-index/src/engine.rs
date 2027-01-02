@@ -36,6 +36,8 @@
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (resolveFieldContext,
 //     toPipelineDataType, toMetricRole, useBloomFilter: the codec asks the current mapping)
 //   server/src/main/java/org/elasticsearch/index/IndexWarmer.java (warm, FieldDataWarmer.warmReader)
+//   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (columnarStringOptions,
+//     syntheticVectorsLoader)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (syntheticVectorsLoader: a
 //     stored field's features, from the term vectors or the translog's document)
 //   server/src/main/java/org/elasticsearch/index/engine/OCCNotSupportedException.java (InternalEngine IndexingStrategy/DeletionStrategy failAsOCCNotSupported)
@@ -555,6 +557,9 @@ fn field_context(mapping: &Mapping, name: &str) -> es_codec::tsdb_pipeline::Fiel
         LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None, ..FieldContext::default() },
         LeafKind::Completion(_) => FieldContext { completion: true, ..FieldContext::default() },
         LeafKind::Keyword { .. } => FieldContext { columnar_string: f.columnar_string(), ..FieldContext::default() },
+        LeafKind::Binary if f.columnar_binary().is_some() => {
+            FieldContext { columnar_string: f.columnar_binary(), columnar_binary: true, ..FieldContext::default() }
+        }
         LeafKind::Text { .. } | LeafKind::MatchOnlyText if f.columnar_text() => {
             FieldContext { columnar_string: Some(false), columnar_text: true, ..FieldContext::default() }
         }
@@ -2389,10 +2394,10 @@ impl Engine {
         // the mapping only grows, so it names every vector field the
         // segment can hold
         for name in self.mapping.synthetic_vector_field_list() {
-            let Some(kind) = self.mapping.lookup(&name).map(|f| f.kind.clone()) else {
+            let Some(f) = self.mapping.lookup(&name).cloned() else {
                 continue;
             };
-            match es_data::vector_value::field_vectors_by_doc(&mut handle, &name, &kind) {
+            match es_data::vector_value::field_vectors_by_doc(&mut handle, &f) {
                 Ok(Some(by_doc)) => docs.vectors.push((name, Ok(by_doc))),
                 Ok(None) => {}
                 // a format this node cannot read yet fails only the reads
@@ -2658,11 +2663,13 @@ impl Engine {
                         // them out or puts the doc values back over them),
                         // the doc values from the operation parsed again; a
                         // synthetic source rebuilt from the operation parsed
+                        // (the vectors from the operation's source as sent:
+                        // a columnar_stored source leaves them out)
+                        let vectors = self.translog_vectors(id, routing.as_deref(), &source);
                         let source = match self.source_loader(request)? {
                             Some(loader) => self.translog_synthetic_source(&loader, id, routing.as_deref(), &source)?,
                             None => self.translog_stored_source(source)?,
                         };
-                        let vectors = self.translog_vectors(id, routing.as_deref(), &source);
                         let (stored, ignored) = match stored {
                             true => self.translog_stored(id, routing.as_deref(), &source)?,
                             false => (Vec::new(), Vec::new()),
@@ -2883,6 +2890,16 @@ impl Engine {
                 }
                 terms.sort();
                 return Some(es_data::vector_value::sparse_vector_json(&terms).into_bytes());
+            }
+            // a binary field's ColumNAR doc value, as its synthetic vectors
+            // loader writes it
+            if let Some(m) = self.mapping.lookup(name).filter(|m| matches!(m.kind, LeafKind::Binary)) {
+                let single_valued = m.columnar_binary()?;
+                let raw = doc.iter().find_map(|f| match &f.doc_value {
+                    Some(DocValue::Binary(b)) if f.name == name => Some(b),
+                    _ => None,
+                })?;
+                return es_data::vector_value::binary_value_json(single_valued, raw).ok().flatten().map(String::into_bytes);
             }
             let f = doc.iter().find(|f| f.name == name)?;
             if let Some(knn) = &f.vector {

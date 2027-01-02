@@ -241,6 +241,8 @@ enum SetConv {
     Utf8,
     /// IpFieldMapper.convert: InetAddresses.toAddrString of the 16 bytes
     Ip,
+    /// BinaryFieldMapper's layers: the bytes in base64
+    Base64,
 }
 
 /// How a stored value prints.
@@ -261,6 +263,8 @@ enum BinConv {
     Utf8,
     /// an ip's 16 bytes (IpFieldMapper.convert)
     Ip,
+    /// a binary field's bytes in base64 (BinaryFieldMapper, PLAIN)
+    Base64,
 }
 
 /// CompositeSyntheticFieldLoader.Layer. A doc values layer with an
@@ -273,8 +277,9 @@ enum Layer {
     /// BinaryDocValuesSyntheticFieldLoaderLayer over SeparateCount values
     Binary { field: String, conv: BinConv },
     /// ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer: a keyword
-    /// payload's slots in order, a null slot as null
-    Payload { field: String },
+    /// payload's slots in order, a null slot as null (a binary field's in
+    /// base64)
+    Payload { field: String, conv: SetConv },
     /// ArrayOrderBinaryDocValuesSyntheticFieldLoaderLayer: the slots of an
     /// ArrayOrderInlineNull field in document order, a null slot as null;
     /// its `.counts` says the document has the field (an all-null array
@@ -371,7 +376,7 @@ impl Layer {
                 }
             }
             Layer::Stored { field, conv } => LayerValues::plain(doc.stored_values(field).map(|v| stored_text(*conv, v)).collect()),
-            Layer::Payload { field } => match doc.binary.get(field) {
+            Layer::Payload { field, conv } => match doc.binary.get(field) {
                 Some(raw) => {
                     let slots = es_codec::columnar_string::decode_payload(raw)
                         .map_err(|e| SynthError::Corrupt(format!("the payload of [{field}]: {e}")))?;
@@ -382,7 +387,7 @@ impl Layer {
                     let values = slots
                         .iter()
                         .map(|s| match s {
-                            Some(v) => set_text(SetConv::Utf8, v),
+                            Some(v) => set_text(*conv, v),
                             None => Ok("null".to_string()),
                         })
                         .collect::<Result<Vec<_>, _>>()?;
@@ -426,6 +431,7 @@ impl Layer {
                             }
                             BinConv::Utf8 => set_text(SetConv::Utf8, v),
                             BinConv::Ip => set_text(SetConv::Ip, v),
+                            BinConv::Base64 => set_text(SetConv::Base64, v),
                         })
                         .collect::<Result<_, SynthError>>()
                         .map(LayerValues::plain)?
@@ -442,7 +448,7 @@ impl Layer {
 /// on_failure is ignore (onFailureColumnEnabled).
 fn text_doc_values_layers(f: &FieldMapping, full: &str) -> Vec<Layer> {
     let mut layers = vec![match f.columnar_text() {
-        true => Layer::Payload { field: full.to_string() },
+        true => Layer::Payload { field: full.to_string(), conv: SetConv::Utf8 },
         false => Layer::Binary { field: full.to_string(), conv: BinConv::Utf8 },
     }];
     if on_failure_ignore(f) {
@@ -542,6 +548,7 @@ fn set_text(conv: SetConv, v: &[u8]) -> Result<String, SynthError> {
             let bytes: [u8; 16] = v.try_into().map_err(|_| SynthError::Corrupt(format!("an ip doc value of {} bytes", v.len())))?;
             json::string(&crate::inet::to_addr_string(crate::inet::Addr::decode(&bytes)))
         }
+        SetConv::Base64 => json::string(&xcontent_data::base64(v)),
     })
 }
 
@@ -667,7 +674,7 @@ impl FieldLoader {
                             out.2.push(field.clone());
                             out.0.push(format!("{field}{COUNT_SUFFIX}"));
                         }
-                        Layer::Payload { field } => out.2.push(field.clone()),
+                        Layer::Payload { field, .. } => out.2.push(field.clone()),
                         Layer::InOrder { field, .. } => {
                             out.2.push(field.clone());
                             out.0.push(format!("{field}{COUNT_SUFFIX}"));
@@ -1394,7 +1401,21 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             layers.extend(malformed(*ignore_malformed));
             composite(layers)
         }
+        // BinaryFieldMapper.syntheticSourceSupport: the ColumNAR layouts of
+        // a strictly columnar index (a payload, or one plain value when
+        // single-valued), each value in base64, then the failure column
+        // when on_failure is ignore; else CustomBinaryDocValuesField's
         LeafKind::Binary => {
+            if let Some(single_valued) = f.columnar_binary() {
+                let mut layers = vec![match single_valued {
+                    true => Layer::Binary { field: full.clone(), conv: BinConv::Base64 },
+                    false => Layer::Payload { field: full.clone(), conv: SetConv::Base64 },
+                }];
+                if on_failure_ignore(f) {
+                    layers.push(on_failure_layer());
+                }
+                return composite(layers);
+            }
             if f.doc_values {
                 Ok(Support::Native(FieldLoader::CustomBinary { leaf, full }))
             } else {
@@ -1482,7 +1503,7 @@ fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
         if single_valued {
             vec![Layer::Binary { field: full.clone(), conv: BinConv::Utf8 }]
         } else {
-            vec![Layer::Payload { field: full.clone() }]
+            vec![Layer::Payload { field: full.clone(), conv: SetConv::Utf8 }]
         }
     } else if f.doc_values {
         vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Utf8, offsets: offsets(f) }]

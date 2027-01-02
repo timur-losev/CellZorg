@@ -670,6 +670,17 @@ impl FieldMapping {
         }
     }
 
+    /// BinaryFieldMapper.Builder.columnarFormat: a binary field with doc
+    /// values in a strictly columnar index writes them to the ColumNAR
+    /// codec, one plain value when single-valued (Some(true): PLAIN), else
+    /// a payload of slots in arrival order (Some(false): COLUMNAR_PAYLOAD).
+    pub fn columnar_binary(&self) -> Option<bool> {
+        match (&self.kind, self.echo.dv_attrs.effective) {
+            (LeafKind::Binary, Some(dv)) if self.doc_values => Some(!dv.multi_value),
+            _ => None,
+        }
+    }
+
     /// TextFieldType.usesColumnarPayload (and MatchOnlyTextFieldType's): a
     /// text or match_only_text field with doc values in a strictly
     /// columnar index (high cardinality there) writes them to the ColumNAR
@@ -2386,6 +2397,13 @@ impl Mapping {
             if matches!(f.kind, LeafKind::MatchOnlyText) && !f.echo.doc_values_given {
                 f.doc_values = m.mode.columnar.is_some();
             }
+            // BinaryFieldMapper.Builder: ENABLED_HIGH_CARDINALITY when the
+            // index.mapping.source.mode setting is synthetic
+            // (SourceFieldMapper.isSynthetic), and in a strictly columnar
+            // index (DocValuesParameter.defaultValues)
+            if matches!(f.kind, LeafKind::Binary) && !f.echo.doc_values_given {
+                f.doc_values = m.source.mode == SourceMode::Synthetic || m.mode.columnar.is_some();
+            }
             if let LeafKind::Text { index_options, annotated: false, .. } = &mut f.kind {
                 if !f.echo.index_options_given {
                     *index_options = m.default_text_index_options(f.echo.position_increment_gap.is_some());
@@ -3353,26 +3371,33 @@ impl Mapping {
     /// an immutable map, which changes from one JVM to the next; DIVERGENCES
     /// D-0022).
     pub fn synthetic_vector_field_list(&self) -> Vec<String> {
-        fn collect(o: &ObjectMapping, source_stored: bool, out: &mut Vec<String>) {
+        // index.mapping.exclude_source_vectors false keeps the vectors
+        let vectors = self.param_defaults.exclude_source_vectors;
+        let source_stored = self.source.mode != SourceMode::Synthetic;
+        let columnar_stored = self.source.mode == SourceMode::ColumnarStored;
+        let collect = |f: &FieldMapping| match &f.kind {
+            LeafKind::DenseVector(_) => vectors,
+            // SparseVectorFieldMapper: a stored field's values are left
+            // out of a stored (or columnar_stored) source
+            // (isExcludeSourceVectorsFinal)
+            LeafKind::SparseVector(_) => vectors && f.store && source_stored,
+            // BinaryFieldMapper.patchedIntoSource: the ColumNAR layouts
+            // keep array order and duplicates; the values an on_failure
+            // ignore sets aside only the source blob keeps
+            LeafKind::Binary => columnar_stored && f.columnar_binary().is_some() && !crate::synthetic::on_failure_ignore(f),
+            _ => false,
+        };
+        fn walk(o: &ObjectMapping, collect: &dyn Fn(&FieldMapping) -> bool, out: &mut Vec<String>) {
             for m in o.properties.values() {
                 match m {
-                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_)) => out.push(f.full_path.clone()),
-                    // SparseVectorFieldMapper: a stored field's values are
-                    // left out of a stored (or columnar_stored) source
-                    // (isExcludeSourceVectorsFinal)
-                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::SparseVector(_)) && f.store && source_stored => {
-                        out.push(f.full_path.clone())
-                    }
+                    Mapper::Leaf(f) if collect(f) => out.push(f.full_path.clone()),
                     Mapper::Leaf(_) | Mapper::Alias(_) => {}
-                    Mapper::Object(child) => collect(child, source_stored, out),
+                    Mapper::Object(child) => walk(child, collect, out),
                 }
             }
         }
         let mut out = Vec::new();
-        // index.mapping.exclude_source_vectors false keeps them all
-        if self.param_defaults.exclude_source_vectors {
-            collect(&self.root, self.source.mode != SourceMode::Synthetic, &mut out);
-        }
+        walk(&self.root, &collect, &mut out);
         out
     }
 
@@ -4231,13 +4256,20 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector", "sparse_vector", "geo_point"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector", "sparse_vector", "geo_point", "binary"];
+
+/// Types whose synthetic source is FieldMapper's fallback: outside
+/// multi-fields a strictly columnar index refuses them once the mapping is
+/// built (IndexMode.validateAllFieldsReconstructableFromDocValues), which
+/// first_field_not_reconstructable answers here.
+const COLUMNAR_REFUSED_TYPES: &[&str] = &["completion", "token_count", "search_as_you_type", "rank_feature", "rank_features"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.
 fn columnar_type_gate(full: &str, ty: &str, pending: &mut Pending) {
     if let Some(c) = pending.columnar {
         if !COLUMNAR_LEAF_TYPES.contains(&ty)
+            && !COLUMNAR_REFUSED_TYPES.contains(&ty)
             && (SUPPORTED_LEAF_TYPES.contains(&ty) || matches!(ty, "dense_vector" | "sparse_vector" | "completion" | "rank_feature" | "rank_features"))
         {
             pending.unsupported(format!("field type [{ty}] on field [{full}] in a [{}] index is not supported yet", c.mode_name));
@@ -4883,6 +4915,7 @@ fn parse_leaf(
                     }
                     f.echo.dv_attrs.nested_form = true;
                     f.doc_values = true;
+                    f.echo.doc_values_given = true;
                     continue;
                 }
                 let on = node_bool(v, "doc_values")?;
@@ -4896,8 +4929,10 @@ fn parse_leaf(
                     }
                     // SearchAsYouTypeFieldMapper: validated below
                     LeafKind::SearchAsYouType { .. } => f.doc_values = on,
-                    // MatchOnlyTextFieldMapper: the same defaults
-                    LeafKind::MatchOnlyText => {
+                    // MatchOnlyTextFieldMapper: the same defaults;
+                    // BinaryFieldMapper: its default follows the source
+                    // mode (apply_index_defaults)
+                    LeafKind::MatchOnlyText | LeafKind::Binary => {
                         f.doc_values = on;
                         f.echo.doc_values_given = true;
                     }
@@ -5237,7 +5272,7 @@ fn parse_leaf(
             // are on by default in a strictly columnar index)
             "doc_values"
                 if !f.doc_values
-                    && !(matches!(f.kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText)
+                    && !(matches!(f.kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText | LeafKind::Binary)
                         && !f.echo.doc_values_given
                         && pending.columnar.is_some()) =>
             {
@@ -6525,7 +6560,7 @@ mod tests {
         assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
         // the field types and features not written here yet
         for v in [
-            json!({"properties": {"b": {"type": "binary"}}}),
+            json!({"properties": {"b": {"type": "long_range"}}}),
             json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "long"}}}}}),
             json!({"prefix_properties": {"o": {"passthrough": 1}}}),
         ] {
@@ -6586,6 +6621,21 @@ mod tests {
         // a field without doc values cannot rebuild its source
         let m = columnar(json!({"properties": {"n": {"type": "long", "doc_values": false}}})).unwrap();
         assert_eq!(m.first_field_not_reconstructable().as_deref(), Some("n"));
+        // binary keeps doc values there (a ColumNAR payload unless
+        // single-valued), and outside only under a synthetic source
+        let m = columnar(json!({"properties": {"b": {"type": "binary"}, "s": {"type": "binary", "multi_value": false}}})).unwrap();
+        assert_eq!((m.lookup("b").unwrap().columnar_binary(), m.lookup("s").unwrap().columnar_binary()), (Some(false), Some(true)));
+        let mut m = Mapping::parse(&json!({"properties": {"b": {"type": "binary"}, "c": {"type": "binary", "doc_values": false}}})).unwrap();
+        assert!(!m.lookup("b").unwrap().doc_values);
+        m.source.mode = SourceMode::Synthetic;
+        m.apply_index_defaults();
+        assert!(m.lookup("b").unwrap().doc_values && !m.lookup("c").unwrap().doc_values);
+        // the types whose synthetic source is the fallback are refused as
+        // the mapping is built
+        for ty in ["completion", "rank_feature", "rank_features", "search_as_you_type"] {
+            let m = columnar(json!({"properties": {"f": {"type": ty}}})).unwrap();
+            assert_eq!(m.first_field_not_reconstructable().as_deref(), Some("f"), "{ty}");
+        }
     }
 
     #[test]

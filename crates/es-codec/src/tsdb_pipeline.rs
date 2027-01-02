@@ -129,6 +129,9 @@ pub struct FieldContext {
     /// without a dictionary or a summary (DictionaryPolicy.NONE,
     /// SummaryPolicy.NONE)
     pub columnar_text: bool,
+    /// BinaryFieldMapper.columnarStringOptions: a binary column, written
+    /// with StringColumnOptions.PAYLOADS (single-valued or not)
+    pub columnar_binary: bool,
 }
 
 /// StageSpec

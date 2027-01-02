@@ -28,6 +28,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (SparseVectorSyntheticFieldLoader:
 //     the term vectors, the _field_names exists query, copyAsMap)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (vectorEmbeddingFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (syntheticVectorsLoader)
 //
 // The value of an unindexed dense_vector field (index: false) in a
 // document: a JSON array of numbers or an encoded string (base64, or hex
@@ -753,19 +754,59 @@ pub fn vectors_by_doc(seg: &SegmentHandle, name: &str, dv: &DenseVector) -> Resu
     Ok(Some(by_doc))
 }
 
-/// The values of a vector field by document as its synthetic vectors
-/// loader reads them: a dense_vector's bytes (vectors_by_doc), a
-/// sparse_vector's JSON object (sparse_vectors_by_doc).
-pub fn field_vectors_by_doc(
-    seg: &mut SegmentHandle,
-    name: &str,
-    kind: &LeafKind,
-) -> Result<Option<Vec<Option<Vec<u8>>>>, VectorsError> {
-    match kind {
+/// The values of a field by document as its synthetic vectors loader
+/// reads them: a dense_vector's bytes (vectors_by_doc), a sparse_vector's
+/// JSON object (sparse_vectors_by_doc), a binary field's base64 values
+/// (binary_values_by_doc).
+pub fn field_vectors_by_doc(seg: &mut SegmentHandle, f: &crate::mapping::FieldMapping) -> Result<Option<Vec<Option<Vec<u8>>>>, VectorsError> {
+    let name = f.full_path.as_str();
+    match &f.kind {
         LeafKind::DenseVector(dv) => vectors_by_doc(seg, name, dv),
         LeafKind::SparseVector(_) => sparse_vectors_by_doc(seg, name),
+        LeafKind::Binary => match f.columnar_binary() {
+            Some(single_valued) => binary_values_by_doc(seg, name, single_valued),
+            None => Ok(None),
+        },
         _ => Ok(None),
     }
+}
+
+/// BinaryFieldMapper.syntheticVectorsLoader over one segment: each
+/// document's values from the field's ColumNAR doc values, written as JSON
+/// (binary_value_json); None when no document holds one.
+pub fn binary_values_by_doc(seg: &SegmentHandle, name: &str, single_valued: bool) -> Result<Option<Vec<Option<Vec<u8>>>>, VectorsError> {
+    let Some(by_doc) = seg.binary_dv_by_doc(name).map_err(|e| VectorsError::Read(e.to_string()))? else {
+        return Ok(None);
+    };
+    by_doc
+        .into_iter()
+        .map(|raw| match raw {
+            Some(raw) => binary_value_json(single_valued, &raw).map(|json| json.map(String::into_bytes)),
+            None => Ok(None),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// A binary field's doc value as its synthetic vectors loader patches it
+/// into the source: one value as a base64 string, more as an array of
+/// them (a PLAIN column holds one value, a COLUMNAR_PAYLOAD its slots);
+/// None when the document holds no value.
+pub fn binary_value_json(single_valued: bool, raw: &[u8]) -> Result<Option<String>, VectorsError> {
+    let values: Vec<Vec<u8>> = match single_valued {
+        true => vec![raw.to_vec()],
+        false => es_codec::columnar_string::decode_payload(raw)
+            .map_err(|e| VectorsError::Read(format!("a binary payload: {e}")))?
+            .into_iter()
+            .flatten()
+            .collect(),
+    };
+    let strings: Vec<String> = values.iter().map(|v| crate::json::string(&crate::xcontent_data::base64(v))).collect();
+    Ok(match strings.len() {
+        0 => None,
+        1 => strings.into_iter().next(),
+        _ => Some(format!("[{}]", strings.join(","))),
+    })
 }
 
 /// SparseVectorFieldMapper.SparseVectorSyntheticFieldLoader over one
@@ -821,7 +862,7 @@ pub fn sparse_vector_json(terms: &[(Vec<u8>, u32)]) -> String {
 pub fn vector_json(kind: &LeafKind, bytes: &[u8]) -> Option<String> {
     match kind {
         LeafKind::DenseVector(dv) => doc_value_json(dv, bytes),
-        LeafKind::SparseVector(_) => String::from_utf8(bytes.to_vec()).ok(),
+        LeafKind::SparseVector(_) | LeafKind::Binary => String::from_utf8(bytes.to_vec()).ok(),
         _ => None,
     }
 }

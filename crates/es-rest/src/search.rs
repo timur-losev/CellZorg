@@ -5642,8 +5642,8 @@ fn load_leaf(
     };
     let mut vectors = Vec::new();
     if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
-        for (name, kind) in loader.patch_fields() {
-            match es_data::vector_value::field_vectors_by_doc(&mut reader.leaves[leaf_idx].seg, name, kind) {
+        for (name, f) in loader.patch_fields() {
+            match es_data::vector_value::field_vectors_by_doc(&mut reader.leaves[leaf_idx].seg, f) {
                 Ok(Some(by_doc)) => vectors.push((name.to_string(), Ok(by_doc))),
                 Ok(None) => {}
                 Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {

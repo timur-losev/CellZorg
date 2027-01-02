@@ -820,9 +820,14 @@ fn field_body(m: &Mapping, f: &FieldMapping, d: bool, out: &mut Map<String, Valu
             if d || f.store {
                 put("store", f.store.into());
             }
-            if d || f.doc_values {
+            // BinaryFieldMapper.Builder: doc values by default under a
+            // synthetic source mode setting and in a strictly columnar
+            // index, then the DocValuesParameter sub-parameters
+            let default = m.source.mode == crate::mapping::SourceMode::Synthetic || m.mode.columnar.is_some();
+            if d || f.doc_values != default {
                 put("doc_values", f.doc_values.into());
             }
+            put_dv_attrs(m, f, d, &mut put);
         }
         LeafKind::DenseVector(dv) => {
             dv.write_params(f.index, m.mode.vectordb, d, &mut put);

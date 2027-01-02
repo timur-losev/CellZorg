@@ -4895,14 +4895,6 @@ fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bo
                 )))
             }
             crate::mapping::OnFailure::Ignore => {
-                // a binary field's synthetic source does not read the
-                // column back yet
-                if matches!(f.kind, LeafKind::Binary) && ctx.unsupported.is_none() {
-                    ctx.unsupported = Some(format!(
-                        "[on_failure] [ignore] keeping the extra values of binary field [{}] is not supported yet",
-                        f.full_path
-                    ));
-                }
                 ctx.add_ignored(&f.full_path);
                 ctx.add_on_failure(&f.full_path, node);
                 return Ok(true);
@@ -6829,7 +6821,19 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 stored.stored = Some(StoredW::Bin(bytes.clone()));
                 ctx.fields.push(stored);
             }
-            if f.doc_values {
+            if let Some(single_valued) = f.columnar_binary() {
+                // the ColumNAR layouts (BinaryFieldMapper.indexValue): a
+                // BinaryDocValuesField of the bytes (PLAIN), else the slots
+                // in arrival order (COLUMNAR_PAYLOAD, UNSORTED)
+                match single_valued {
+                    true => {
+                        let mut dv = DocField::new(name);
+                        dv.doc_value = Some(DocValue::Binary(bytes));
+                        ctx.fields.push(dv);
+                    }
+                    false => ctx.payload_of(f).slots.push(Some(bytes)),
+                }
+            } else if f.doc_values {
                 // CustomBinaryDocValuesField: one doc value per document
                 // holding all of its values (sorted, unique)
                 ctx.add_binary_doc_value(name, bytes);
@@ -7002,6 +7006,30 @@ mod tests {
         // a malformed value goes there too, not to ._ignore_malformed
         assert!(matches!(dv("n._on_failure"), Some(DocValue::Binary(b)) if b == enc(r#""x""#)));
         assert!(dv("n._ignore_malformed").is_none());
+    }
+
+    #[test]
+    fn columnar_binary() {
+        let mut m = columnar_mapping(json!({"properties": {
+            "b": {"type": "binary"},
+            "s": {"type": "binary", "multi_value": false, "on_failure": "ignore"},
+        }}));
+        let parsed = parse_document(&m, "1", br#"{"b": ["AQI=", "AAA=", "AQI="], "s": ["AAE=", "AgM="]}"#, &SEQ).unwrap();
+        let dv = |name: &str| parsed.fields.iter().find(|f| f.name == name && f.doc_value.is_some()).and_then(|f| f.doc_value.clone());
+        // a payload of the slots in arrival order, duplicates kept
+        let Some(DocValue::Binary(payload)) = dv("b") else { panic!("no payload") };
+        let slots = es_codec::columnar_string::decode_payload(&payload).unwrap();
+        assert_eq!(slots, vec![Some(vec![1, 2]), Some(vec![0, 0]), Some(vec![1, 2])]);
+        // single-valued: the plain bytes, the extra value in the failure column
+        assert!(matches!(dv("s"), Some(DocValue::Binary(b)) if b == [0, 1]));
+        assert!(dv("s._on_failure").is_some());
+        let loader = crate::synthetic::SyntheticSource::new(&m).unwrap();
+        let source = loader.synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields)).unwrap();
+        assert_eq!(String::from_utf8(source).unwrap(), r#"{"b":["AQI=","AAA=","AQI="],"s":["AAE=","AgM="]}"#);
+        // columnar_stored leaves the ColumNAR values out of the blob, to be
+        // patched back; not the ones on_failure ignore sets aside
+        m.source.mode = crate::mapping::SourceMode::ColumnarStored;
+        assert_eq!(m.synthetic_vector_field_list(), vec!["b".to_string()]);
     }
 
     #[test]

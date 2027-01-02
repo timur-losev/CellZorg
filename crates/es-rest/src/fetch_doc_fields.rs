@@ -261,7 +261,7 @@ enum DocValue {
     /// BinaryIndexFieldData of a ColumNAR keyword or the columnar _id: the
     /// document's values as its blob reads (a payload's in slot order,
     /// duplicates kept, nulls left out)
-    Columnar { field: String, split: core_codec_lucene::search::BinarySplit, ip: bool },
+    Columnar { field: String, split: core_codec_lucene::search::BinarySplit, render: ColumnarRender },
     /// VectorDVLeafFieldData: a dense_vector's vector, as an array
     /// (DocValueFormat.DENSE_VECTOR) or base64 (DocValueFormat.BINARY)
     Vector { field: String, dv: es_data::mapping::dense_vector::DenseVector, base64: bool },
@@ -269,6 +269,16 @@ enum DocValue {
     /// fetched document, sorted as its ScriptDocValues, shown as `shown`
     /// shows its type's doc values
     Runtime { compiled: std::sync::Arc<crate::runtime_fields::Compiled>, shown: Box<DocValue> },
+}
+
+/// How a ColumNAR column's values print: as UTF-8 text (a keyword, a text,
+/// the columnar _id), as an address (an ip's 16 bytes), or in base64 (a
+/// binary field's, DocValueFormat.BINARY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColumnarRender {
+    Utf8,
+    Ip,
+    Base64,
 }
 
 impl DocValue {
@@ -769,7 +779,9 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             // ColumnarIdFieldType's BinaryIndexFieldData (its format:
             // MappedFieldType.docValueFormat's)
             "_id" if mapping.columnar_id() && format.is_some() => Err(no_custom_format("_id")),
-            "_id" if mapping.columnar_id() => Ok(DocValue::Columnar { field: "_id".into(), split: crate::dsl::columnar_id_split(), ip: false }),
+            "_id" if mapping.columnar_id() => {
+                Ok(DocValue::Columnar { field: "_id".into(), split: crate::dsl::columnar_id_split(), render: ColumnarRender::Utf8 })
+            }
             "_id" => Err(EsException::illegal_argument(
                 "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
             )),
@@ -857,13 +869,13 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     // MatchOnlyTextFieldType.fielddataBuilder: its doc values, as text's
     if matches!(fm.kind, LeafKind::MatchOnlyText) && fm.doc_values {
         let split = if fm.columnar_text() { crate::dsl::columnar_split(false) } else { crate::dsl::separate_count_split() };
-        return Ok(DocValue::Columnar { field: fm.full_path.clone(), split, ip: false });
+        return Ok(DocValue::Columnar { field: fm.full_path.clone(), split, render: ColumnarRender::Utf8 });
     }
     if let LeafKind::Text { .. } = fm.kind {
         // fieldDataFromDocValues: its binary doc values first
         if fm.doc_values {
             let split = if fm.columnar_text() { crate::dsl::columnar_split(false) } else { crate::dsl::separate_count_split() };
-            return Ok(DocValue::Columnar { field: fm.full_path.clone(), split, ip: false });
+            return Ok(DocValue::Columnar { field: fm.full_path.clone(), split, render: ColumnarRender::Utf8 });
         }
         if !fm.echo.fielddata {
             return Err(EsException::illegal_argument(format!(
@@ -890,10 +902,17 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     Ok(match &fm.kind {
         // a ColumNAR keyword's BinaryIndexFieldData
         LeafKind::Keyword { .. } if fm.columnar_string().is_some() => {
-            DocValue::Columnar { field, split: crate::dsl::columnar_split(fm.columnar_string().expect("a column")), ip: false }
+            DocValue::Columnar { field, split: crate::dsl::columnar_split(fm.columnar_string().expect("a column")), render: ColumnarRender::Utf8 }
         }
+        // BinaryFieldType.fielddataBuilder over a ColumNAR layout:
+        // BytesBinaryIndexFieldData, each value under DocValueFormat.BINARY
+        LeafKind::Binary if fm.columnar_binary().is_some() => DocValue::Columnar {
+            field,
+            split: crate::dsl::columnar_split(fm.columnar_binary().expect("a column")),
+            render: ColumnarRender::Base64,
+        },
         // IpFieldType.fielddataBuilder with binary doc values
-        LeafKind::Ip { .. } if fm.binary_ip().is_some() => DocValue::Columnar { field, split: crate::dsl::ip_split(), ip: true },
+        LeafKind::Ip { .. } if fm.binary_ip().is_some() => DocValue::Columnar { field, split: crate::dsl::ip_split(), render: ColumnarRender::Ip },
         LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
         // JoinFieldType / ParentIdFieldType: SortedSetOrdinalsIndexFieldData
         // over their SORTED doc values
@@ -1038,18 +1057,21 @@ impl DocValue {
                     _ => Vec::new(),
                 }
             }
-            (DocValue::Columnar { ip, .. }, LeafColumn::Split(Some(values))) => match values[doc].is_empty() {
+            (DocValue::Columnar { render, .. }, LeafColumn::Split(Some(values))) => match values[doc].is_empty() {
                 false => {
                     let mut values: Vec<Vec<u8>> = values[doc].iter().flatten().cloned().collect();
                     // SortingArrayOrderBinaryDocValues: an ip's values in
                     // byte order, duplicates kept
-                    if *ip {
+                    if *render == ColumnarRender::Ip {
                         values.sort();
                     }
                     values
                         .into_iter()
-                        .map(|v| match <&[u8; 16]>::try_from(v.as_slice()) {
-                            Ok(bytes) if *ip => Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                        .map(|v| match (render, <&[u8; 16]>::try_from(v.as_slice())) {
+                            (ColumnarRender::Ip, Ok(bytes)) => {
+                                Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes)))
+                            }
+                            (ColumnarRender::Base64, _) => Fetched::Str(crate::fetch_fields::base64_encode(&v)),
                             _ => Fetched::Str(String::from_utf8_lossy(&v).into_owned()),
                         })
                         .collect()

@@ -19,6 +19,7 @@
 //     (Writer: addBinaryField, close)
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBSyntheticIdPostingsFormat.java (fieldsConsumer)
 //   server/src/main/java/org/elasticsearch/index/mapper/SyntheticIdField.java (its field type's attributes)
+//   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (columnarStringOptions)
 //
 // Writes one Elasticsearch96-codec segment from an in-memory inverted
 // segment (core_codec_lucene::indexing_chain): `_id` postings go through the
@@ -569,9 +570,10 @@ fn write_segment(
             .map(|(f, docs)| {
                 use crate::columnar_string::{DictionaryPolicy, StringColumnOptions, SummaryPolicy};
                 let context = field_context(&f.name);
-                let options = match context.columnar_text {
-                    true => StringColumnOptions::DEFAULT.with_policies(DictionaryPolicy::NONE, SummaryPolicy::NONE),
-                    false => StringColumnOptions::DEFAULT.with_single_valued(context.columnar_string == Some(true)),
+                let options = match (context.columnar_text, context.columnar_binary) {
+                    (true, _) => StringColumnOptions::DEFAULT.with_policies(DictionaryPolicy::NONE, SummaryPolicy::NONE),
+                    (false, true) => StringColumnOptions::PAYLOADS.with_single_valued(context.columnar_string == Some(true)),
+                    (false, false) => StringColumnOptions::DEFAULT.with_single_valued(context.columnar_string == Some(true)),
                 };
                 let options = if vectordb_columnar { vectordb_string_options(options) } else { options };
                 crate::columnar_format::StringField { number: f.number, options, docs }

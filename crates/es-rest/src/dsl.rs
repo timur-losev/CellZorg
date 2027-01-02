@@ -1270,6 +1270,13 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             if let es_data::mapping::LeafKind::RankFeature(rf) = &m.kind {
                 f.positive_score_impact = rf.positive_score_impact;
             }
+            // BinaryFieldType: its doc values as the index's source mode
+            // and mode default them (FieldExistsQuery), else the
+            // _field_names term
+            if matches!(m.kind, es_data::mapping::LeafKind::Binary) {
+                f.doc_values = m.doc_values;
+                f.exists = if m.doc_values { ExistsVia::FieldExists } else { ExistsVia::FieldNames };
+            }
             if let es_data::mapping::LeafKind::DenseVector(dv) = &m.kind {
                 f.dense_vector =
                     Some(DenseVectorInfo { element: dv.element_type, dims: dv.dims, similarity: dv.similarity, indexed: m.index });

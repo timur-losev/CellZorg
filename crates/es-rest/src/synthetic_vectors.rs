@@ -15,6 +15,8 @@
 //   server/src/main/java/org/elasticsearch/action/update/UpdateHelper.java,
 //   server/src/main/java/org/elasticsearch/search/fetch/subphase/FetchSourceContext.java
 //     (FETCH_ALL_SOURCE: an update reads the source with its vectors)
+//   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (syntheticVectorsLoader:
+//     patchedIntoSource, the values of a columnar_stored source put back)
 //
 // The _source of a document whose mapping has dense_vector fields. The
 // stored source leaves their values out (index.mapping.exclude_source_vectors,
@@ -39,7 +41,7 @@
 // readers; the document's vector doc values come with the get result.
 
 use es_data::json::parse;
-use es_data::mapping::{LeafKind, Mapping, SourceMode};
+use es_data::mapping::{FieldMapping, LeafKind, Mapping, SourceMode};
 use es_data::vector_value::{vector_json, VectorValue};
 
 /// A document's vectors, by field and nested object (GetResult.vectors):
@@ -87,7 +89,7 @@ impl Loaded {
 pub(crate) struct VectorSource {
     /// the vector fields put back, in the mapping's order, with their
     /// mappings and the nested objects above them (syntheticVectorsLoader)
-    patch: Vec<(String, LeafKind, Vec<String>)>,
+    patch: Vec<(String, FieldMapping, Vec<String>)>,
     /// SourceLoader.Stored: the byte filter the stored source goes through
     /// when nothing is put back
     stored: Option<SourceFilter>,
@@ -121,7 +123,7 @@ impl VectorSource {
         let fields = mapping.vector_embedding_fields();
         let synthetic = mapping.synthetic_vector_field_list();
         let mut late: Vec<String> = Vec::new();
-        if fields.is_empty() {
+        if fields.is_empty() && synthetic.is_empty() {
             return (VectorSource::none(), late, Vec::new());
         }
         // shouldExcludeVectorsFromSource: the request's choice, else the
@@ -153,14 +155,14 @@ impl VectorSource {
         if synthesized {
             return (VectorSource::none(), late, filter.unwrap_or_default());
         }
-        let patch: Vec<(String, LeafKind, Vec<String>)> = synthetic
+        let patch: Vec<(String, FieldMapping, Vec<String>)> = synthetic
             .iter()
             .filter(|f| !filter.as_ref().is_some_and(|ex| ex.contains(f)))
             .cloned()
-            .filter_map(|f| match mapping.lookup(&f).map(|m| &m.kind) {
-                Some(kind @ (LeafKind::DenseVector(_) | LeafKind::SparseVector(_))) => {
+            .filter_map(|f| match mapping.lookup(&f) {
+                Some(m @ FieldMapping { kind: LeafKind::DenseVector(_) | LeafKind::SparseVector(_) | LeafKind::Binary, .. }) => {
                     let chain = es_data::vector_value::nested_chain(mapping, &f);
-                    Some((f, kind.clone(), chain))
+                    Some((f, m.clone(), chain))
                 }
                 _ => None,
             })
@@ -178,8 +180,8 @@ impl VectorSource {
     }
 
     /// The vector fields whose vectors the loader reads, with their mappers.
-    pub(crate) fn patch_fields(&self) -> impl Iterator<Item = (&str, &LeafKind)> {
-        self.patch.iter().map(|(path, kind, _)| (path.as_str(), kind))
+    pub(crate) fn patch_fields(&self) -> impl Iterator<Item = (&str, &FieldMapping)> {
+        self.patch.iter().map(|(path, f, _)| (path.as_str(), f))
     }
 
     /// Whether a field the loader puts back sits inside a nested object.
@@ -215,12 +217,12 @@ impl VectorSource {
         // the fields in the mapping's order, a field's values in the order
         // of its nested objects: each map gets its vectors in field order
         let mut patches: Vec<(&VectorValue, String)> = Vec::new();
-        for (path, kind, _) in &self.patch {
+        for (path, f, _) in &self.patch {
             for v in vectors.iter().filter(|v| v.field == *path) {
                 match &v.value {
                     Err(reason) => return Err(EsException::not_supported(reason.clone())),
                     Ok(bytes) => {
-                        if let Some(json) = vector_json(kind, bytes) {
+                        if let Some(json) = vector_json(&f.kind, bytes) {
                             patches.push((v, json));
                         }
                     }
