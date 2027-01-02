@@ -3589,7 +3589,12 @@ pub(crate) fn routing_terms_query(values: Vec<String>, single: bool, types: &Fie
                 distinct.push(v);
             }
         }
-        let key = |v: &str| DvMatcher::Terms(vec![es_data::slice::encode_slice_key(v)]);
+        // XSortedSetDocValuesRangeQuery.newSlowExactQuery: the range of the
+        // one encoded key
+        let key = |v: &str| {
+            let k = es_data::slice::encode_slice_key(v);
+            DvMatcher::Range { lower: k.clone(), upper: k }
+        };
         let exact = |v: &str| Query::DocValues { field: es_data::slice::SLICE_KEY_FIELD_NAME.into(), matcher: key(v) };
         if single || distinct.len() == 1 {
             return Ok(exact(&distinct[0]));

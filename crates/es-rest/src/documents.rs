@@ -159,14 +159,6 @@ pub fn slice_not_served(what: &str) -> EsException {
     }
 }
 
-/// parse_routing_or_slice for an API whose `_slice` is not served yet.
-pub fn parse_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
-    match parse_routing_or_slice(req)? {
-        (_, true) => Err(EsException::not_supported(format!("[_slice] on [{}] is not supported yet", req.path))),
-        (routing, false) => Ok(routing),
-    }
-}
-
 /// IndexRequest.setIfSeqNo / setIfPrimaryTerm argument checks
 pub(crate) fn check_if_seq_no(v: i64) -> Result<i64, EsException> {
     if v < 0 && v != UNASSIGNED_SEQ_NO {

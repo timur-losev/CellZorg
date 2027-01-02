@@ -47,13 +47,14 @@ use crate::rest::RestRequest;
 pub fn search_shards(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let index = req.param("index");
     req.param_as_time("master_timeout")?;
-    let routing = crate::search_params::search_routing(req)?;
+    // SliceIndexing.parseParamRoutingOrSliceWithProvenance
+    let (routing, routing_from_slice) = crate::search_params::search_routing_or_slice(req)?;
     req.param_as_bool("local", false)?;
     let preference = req.param("preference");
     // ClusterSearchShardsRequest: lenientExpandOpen
     let options = IndicesOptions::from_request(req, IndicesOptions::LENIENT_EXPAND_OPEN)?;
     req.finish_prepare()?;
-    let planned = plan(node, index.as_deref(), routing.as_deref(), preference.as_deref(), options)?;
+    let planned = plan(node, index.as_deref(), routing.as_deref(), routing_from_slice, preference.as_deref(), options)?;
     let followers: Vec<es_transport::discovery::DiscoveryNode> =
         crate::node_fanout::followers(node).into_iter().map(|(n, _)| n).collect();
     let shards: Vec<String> = planned
@@ -124,11 +125,12 @@ pub(crate) fn plan(
     node: &Node,
     index: Option<&str>,
     routing: Option<&str>,
+    routing_from_slice: bool,
     preference: Option<&str>,
     options: IndicesOptions,
 ) -> Result<Planned, EsException> {
     let expressions = split_string_by_comma(index.unwrap_or(""));
-    let (project, targets) = node.search_shard_ids(index, routing, options)?;
+    let (project, targets) = node.search_shard_ids(index, routing, routing_from_slice, options)?;
     let names: Vec<String> = targets.iter().map(|(n, _)| n.clone()).collect();
     if let Some(project) = &project {
         project.check_blocks(BlockLevel::MetadataRead, &names)?;
@@ -220,12 +222,9 @@ fn master_search_shards(
     use es_transport::cluster_search_shards::{write_response, ClusterSearchShardsGroup};
     use es_transport::get::ShardId;
     use es_transport::search_phases::AliasFilter;
-    if r.routing_from_slice {
-        return Err(EsException::not_supported("the routing of a slice in the search shards request"));
-    }
     let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
     let index = if r.indices.is_empty() { None } else { Some(r.indices.join(",")) };
-    let planned = plan(node, index.as_deref(), r.routing.as_deref(), r.preference.as_deref(), options)?;
+    let planned = plan(node, index.as_deref(), r.routing.as_deref(), r.routing_from_slice, r.preference.as_deref(), options)?;
     // each copy as the routing table holds it: the one on the copy's node
     let tables = crate::cluster_state::wire_routing_tables(node)?;
     let mut groups = Vec::with_capacity(planned.groups.len());

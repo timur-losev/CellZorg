@@ -30,7 +30,7 @@ use super::{read_blocked, search_failure, Kinds, MainPlan, Node, Query, Response
 use crate::dsl;
 use crate::indices_options::IndicesOptions;
 use crate::json::string;
-use crate::search_params::{body_root, content_or_source_param, search_routing, url_query, SearchParams};
+use crate::search_params::{body_root, content_or_source_param, url_query, SearchParams};
 
 /// QueryExplanation: one shard's answer
 struct Explanation {
@@ -51,7 +51,8 @@ impl Node {
         let explain = req.param_as_bool("explain", false)?;
         let rewrite = req.param_as_bool("rewrite", false)?;
         let all_shards = req.param_as_bool("all_shards", false)?;
-        let routing = search_routing(req)?;
+        // SliceIndexing.parseParamRoutingOrSliceWithProvenance
+        let (routing, routing_from_slice) = crate::search_params::search_routing_or_slice(req)?;
         // the query of the body (getQueryContent) or of `q`; a failure is
         // kept for the response, after the parameters' check
         let query = read_query(req);
@@ -72,19 +73,22 @@ impl Node {
             return Err(EsException::validation(&["query cannot be null".to_string()]));
         };
         // validateAndResolveSliceRouting checks the request's own routing
-        let check = routing.is_some().then_some(super::SliceCheck { from_slice: false, request: "validate query request" });
-        // the shards: a random routing value picks one of each index
-        // unless all are asked for
+        let check = (routing_from_slice || routing.is_some())
+            .then_some(super::SliceCheck { from_slice: routing_from_slice, request: "validate query request" });
+        let slice_routing = routing.clone();
+        // the shards: the slices', else a random routing value picks one
+        // of each index unless all are asked for
         let routing = match routing {
             Some(r) => Some(r),
-            None if all_shards => None,
+            None if routing_from_slice || all_shards => None,
             None => Some(random_routing().to_string()),
         };
         let (project, targets) = self.search_targets(index.as_deref(), routing.as_deref(), check, options, req.origin.is_some())?;
         if let Some(blocked) = read_blocked(&targets) {
             return Err(blocked);
         }
-        let params = SearchParams { q: query.q, body: query.body, ..SearchParams::default() };
+        // ShardValidateQueryRequest.sliceRouting
+        let params = SearchParams { q: query.q, body: query.body, routing: slice_routing, routing_from_slice, ..SearchParams::default() };
         let (request, _) = ShardRequest::of(&params, index.as_deref(), false, false);
         // GroupShardsIterator order: by shard id, then index name and UUID
         let mut shards: Vec<(u32, usize)> = Vec::new();

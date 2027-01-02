@@ -298,15 +298,6 @@ fn indices_options(req: &RestRequest) -> Result<IndicesOptions, EsException> {
     IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED)
 }
 
-/// The routing of a search-family API whose `_slice` is not served yet.
-pub(crate) fn search_routing(req: &RestRequest) -> Result<Option<String>, EsException> {
-    let routing = req.param("routing");
-    if req.has_param("_slice") {
-        return Err(crate::documents::slice_not_served(&format!("[{}]", req.path)));
-    }
-    Ok(routing)
-}
-
 /// SliceIndexing.parseSearchRoutingOrSliceWithProvenance(request, true)
 /// (parseParamRoutingOrSliceWithProvenance likewise): the routing values,
 /// which pick the shards searched, and whether they came from `_slice` (a

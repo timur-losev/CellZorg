@@ -68,7 +68,7 @@ use es_index::version_type::VersionType;
 use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{Cursor, Kind};
-use crate::documents::{parse_routing, parse_version, read_block, resolve_get_index, resolve_get_target};
+use crate::documents::{parse_routing_or_slice, parse_version, read_block, resolve_get_index, resolve_get_target};
 use crate::http::Response;
 use crate::rest::{failure_xcontent, RestRequest};
 use crate::search_params::content_or_source_param;
@@ -458,8 +458,7 @@ fn read_uri_parameters(r: &mut TvRequest, req: &RestRequest) -> Result<(), EsExc
     r.flags.payloads = req.param_as_bool("payloads", r.flags.payloads)?;
     // SliceIndexing.parseRoutingOrSliceWithProvenance: set whether given
     // or not
-    r.routing = parse_routing(req)?;
-    r.routing_from_slice = false;
+    (r.routing, r.routing_from_slice) = parse_routing_or_slice(req)?;
     r.realtime = req.param_as_bool("realtime", r.realtime)?;
     let version = parse_version(req)?;
     if version != MATCH_ANY {
@@ -530,19 +529,11 @@ pub fn term_vectors(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     Ok(Response::json(200, body))
 }
 
-/// SliceIndexing.validateSliceRoutingRequirement, for an index that is not
-/// slice-enabled; the term vectors of a slice-enabled index are not served
-/// yet.
+/// SliceIndexing.validateSliceRoutingRequirement (TransportTermVectorsAction
+/// and TransportMultiTermVectorsAction).
 fn slice_requirement(svc: &IndexService, r: &TvRequest, index: &str, what: &str) -> Result<(), EsException> {
-    if svc.mapping().slice_enabled {
-        return Err(EsException::not_supported("term vectors of a slice-enabled index are not supported yet"));
-    }
-    if r.routing_from_slice {
-        return Err(EsException::illegal_argument(format!(
-            "[_slice] is not allowed when [index.slice.enabled] is false for {what} targeting [{index}]"
-        )));
-    }
-    Ok(())
+    es_data::slice::validate_slice_routing_requirement(svc.mapping().slice_enabled, r.routing_from_slice, r.routing.as_deref(), what, index)
+        .map_err(EsException::illegal_argument)
 }
 
 /// RestMultiTermVectorsAction, then TransportMultiTermVectorsAction
@@ -752,7 +743,9 @@ fn shard_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Result<
     // document was found in, else the external one
     let (found, mut reader) = {
         let mut guard = svc.shard(shard)?;
-        let found = guard.engine.get_for_term_vectors(&id, r.realtime).map_err(from_engine)?;
+        // Uid.create: on a slice-enabled index the compound of id and slice
+        let key = guard.engine.uid_key(&id, r.routing.as_deref()).map_err(from_engine)?;
+        let found = guard.engine.get_for_term_vectors(&key, r.realtime).map_err(from_engine)?;
         if let Some(f) = &found {
             if r.version_type.is_version_conflict_for_reads(f.get.version, r.version) {
                 let reason =

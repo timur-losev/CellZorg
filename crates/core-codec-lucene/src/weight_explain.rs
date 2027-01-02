@@ -3,6 +3,7 @@
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 // Sources, under lucene/:
+//   core/src/java/org/apache/lucene/document/SortedSetDocValuesRangeQuery.java (toString)
 //   core/src/java/org/apache/lucene/search/{TermQuery,PhraseWeight,
 //     SynonymQuery,ConstantScoreWeight,ConstantScoreQuery,BooleanWeight,
 //     BooleanQuery,BooleanClause,BoostQuery,DisjunctionMaxQuery,
@@ -854,6 +855,10 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
             prefix(f, field),
             std::sync::Arc::as_ptr(automaton) as usize as u32
         ),
+        // SortedSetDocValuesRangeQuery.toString: both bounds inclusive
+        Query::DocValues { field: f, matcher: crate::search::DvMatcher::Range { lower, upper } } => {
+            format!("{}[{} TO {}]", prefix(f, field), bytes_ref_string(lower), bytes_ref_string(upper))
+        }
         Query::DocValues { field: f, .. } | Query::BinaryDocValues { field: f, .. } => {
             format!("{}DocValuesQuery", prefix(f, field))
         }

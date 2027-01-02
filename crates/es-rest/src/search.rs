@@ -4699,9 +4699,10 @@ impl Node {
         &self,
         index: Option<&str>,
         routing: Option<&str>,
+        routing_from_slice: bool,
         options: IndicesOptions,
     ) -> Result<(Option<Project>, Vec<(String, Vec<u32>)>), EsException> {
-        let check = SliceCheck { from_slice: false, request: "search shards request" };
+        let check = SliceCheck { from_slice: routing_from_slice, request: "search shards request" };
         let (project, targets) = self.search_targets(index, routing, Some(check), options, false)?;
         let mut out = Vec::with_capacity(targets.len());
         for t in &targets {
@@ -4788,7 +4789,14 @@ impl Node {
     pub(crate) fn run_explain(&self, req: &RestRequest) -> Result<Response, EsException> {
         let index = req.param("index").unwrap_or_default();
         let id = req.param("id").unwrap_or_default();
-        let routing = crate::documents::parse_routing(req)?;
+        // validateSliceParamForExplain: one slice, the path segment's or
+        // the parameter's
+        if let Some(slice) = req.param(es_data::slice::FIELD_NAME).filter(|_| es_data::feature_flags::slice_indexing()) {
+            if slice == es_data::slice::SLICE_ALL || es_data::slice::split_by_comma(&slice).len() != 1 {
+                return Err(EsException::illegal_argument("[_slice] must be a single value for explain requests"));
+            }
+        }
+        let (routing, routing_from_slice) = crate::documents::parse_routing_or_slice(req)?;
         let preference = req.param("preference");
         // RestActions.getQueryContent of the body (only a `query`), else
         // the query string query of `q`
@@ -4804,7 +4812,7 @@ impl Node {
         req.finish_prepare()?;
         let has_query = q.is_some() || !body.is_empty();
         let params = SearchParams { q, body, ..SearchParams::default() };
-        let (request, _) = ShardRequest::of(&params, Some(&index), false, false);
+        let (mut request, _) = ShardRequest::of(&params, Some(&index), false, false);
         if has_query {
             if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
                 if e.error_type != "query_shard_exception" {
@@ -4828,9 +4836,11 @@ impl Node {
         }
         // the single index (and its alias routing) a get by id reads
         let (svc, routing) = crate::documents::resolve_get_target(self, &index, routing)?;
-        if svc.mapping().slice_enabled {
-            return Err(EsException::not_supported("explaining a document of a slice-enabled index is not supported yet"));
-        }
+        // TransportExplainAction.requireSliceRoutingWhenEnabled
+        let slice_enabled = svc.mapping().slice_enabled;
+        // the slice routing the shard's search filters by
+        request.slice = routing.clone().filter(|_| routing_from_slice);
+        crate::documents::require_slice_routing(&svc, routing_from_slice, routing.as_deref(), "explain request", &index)?;
         let options = IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED;
         let (project, targets) = self.search_targets(Some(&index), None, None, options, req.origin.is_some())?;
         let Some(target) = targets.into_iter().find(|t| t.name == svc.name()) else {
@@ -4849,7 +4859,12 @@ impl Node {
         // Engine.Get from the searcher: the live document with the id
         // (PerThreadIDVersionAndSeqNoLookup: the last of a segment's, a
         // nested block's root following its nested documents)
-        let id_query = Query::Term { field: "_id".into(), term: es_codec::uid::encode_id(&id) };
+        // Uid.create: on a slice-enabled index the compound of id and slice
+        let term = match (slice_enabled, routing.as_deref()) {
+            (true, Some(slice)) => es_data::slice::encode_compound_id(&id, slice),
+            _ => es_codec::uid::encode_id(&id),
+        };
+        let id_query = Query::Term { field: "_id".into(), term };
         let docs = matching_docs(&mut reader, &id_query).map_err(search_failure(&id_query))?;
         let doc = reader.leaves.iter().zip(&docs).find_map(|(leaf, d)| d.last().map(|d| leaf.doc_base + d));
         let index_name = svc.name().to_string();

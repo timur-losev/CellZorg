@@ -199,7 +199,7 @@ pub fn restricted_slices(search_slice: Option<&str>) -> Result<Option<Vec<String
 
 /// Strings.splitStringByCommaToArray: String.split(","), which keeps
 /// leading and inner empty tokens, drops the trailing ones and trims none.
-fn split_by_comma(value: &str) -> Vec<&str> {
+pub fn split_by_comma(value: &str) -> Vec<&str> {
     let mut tokens: Vec<&str> = value.split(',').collect();
     while tokens.last() == Some(&"") {
         tokens.pop();
