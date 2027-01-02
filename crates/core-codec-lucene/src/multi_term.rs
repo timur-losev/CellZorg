@@ -365,7 +365,7 @@ impl TermStats {
 /// The terms a multi-term rewrite enumerates (IndexSearcher.getIndexReader
 /// leaves): each leaf's terms of a field in term order, with the term's
 /// statistics in that leaf.
-pub(crate) trait TermSource {
+pub trait TermSource {
     fn visit_terms(
         &mut self,
         field: &str,

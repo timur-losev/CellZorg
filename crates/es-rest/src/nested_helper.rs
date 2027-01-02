@@ -217,6 +217,8 @@ fn query_fields(q: &Query, out: &mut Vec<String>) {
         | Query::MatchNone
         | Query::Rewrite(_)
         | Query::Custom(_) => {}
+        // the query its values were read for
+        Query::DocFreqs(d) => query_fields(&d.query, out),
     }
 }
 

@@ -537,6 +537,53 @@ impl AutomatonText {
     }
 }
 
+/// The weight of a query that reads a document's frequency somewhere other
+/// than the index (ReanalyzingTextQuery over a field indexing terms
+/// without positions): the documents it matched, each with the frequency
+/// found, scored as Similarity.scorer over the field's collection
+/// statistics and its terms' statistics scores them, with the boost its
+/// parents hand down (createWeight's boost) and the document's norm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocFreqs {
+    /// the query whose frequencies these are, which the weight's
+    /// explanation names
+    pub query: Query,
+    pub field: String,
+    pub sim: FieldSimilarity,
+    pub field_stats: crate::statistics::FieldStats,
+    pub term_stats: Vec<crate::statistics::TermStats>,
+    /// by segment name: each matching document and its frequency, docs
+    /// ascending
+    pub by_segment: BTreeMap<String, Vec<(i32, f32)>>,
+    /// by segment name: the cost of the approximation the documents were
+    /// read under
+    pub costs: BTreeMap<String, u64>,
+}
+
+impl DocFreqs {
+    /// The scorer of this weight under `boost` (none: no term of the
+    /// query is in the index, which matches nothing).
+    pub fn scorer(&self, boost: f32) -> Result<Option<SimScorer>, BoxErr> {
+        SimScorer::for_stats(self.sim.clone(), boost, self.field_stats, &self.term_stats)
+    }
+
+    /// Each matching document of the segment with its score under `boost`.
+    fn scores(&self, seg: &mut crate::reader::SegmentHandle, boost: f32) -> Result<Matches, BoxErr> {
+        let Some(docs) = self.by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()) else {
+            return Ok(Matches::new());
+        };
+        let Some(scorer) = self.scorer(boost)? else {
+            return Ok(Matches::new());
+        };
+        let norms = seg.field_data(&self.field)?.map(|d| d.norms.clone()).unwrap_or_default();
+        let mut out = Matches::new();
+        for &(doc, freq) in docs {
+            out.insert(doc, scorer.try_score(freq, norms.get(doc as usize).copied().unwrap_or(1))?);
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Query {
     Term { field: String, term: Vec<u8> },
@@ -589,6 +636,10 @@ pub enum Query {
     /// scores, by segment name (local docIDs ascending); the scores are
     /// final (any boost applied)
     DocScores(std::sync::Arc<BTreeMap<String, Vec<(i32, f32)>>>),
+    /// A query whose documents and frequencies were found outside the
+    /// index, scored by the field's similarity with the boost handed down
+    /// (see DocFreqs)
+    DocFreqs(std::sync::Arc<DocFreqs>),
     /// A query the caller rewrites against the index before searching
     /// (Query.rewrite(IndexSearcher)), by its position in the caller's
     /// list; a search that meets one fails
@@ -711,6 +762,14 @@ pub trait ReaderRewrite: std::fmt::Debug + Send + Sync {
     fn equals(&self, other: &dyn ReaderRewrite) -> bool;
 
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The rewrite step of an IndexSearcher whose terms `terms` gives (a
+    /// highlighter's overlay of one document's terms over the reader's),
+    /// for a query that reads only terms; None: it rewrites against the
+    /// reader (`rewrite`).
+    fn rewrite_over_terms(&self, _terms: &mut dyn crate::multi_term::TermSource) -> Option<Result<Query, BoxErr>> {
+        None
+    }
 
     /// The query built where there is no reader to ask: a query that
     /// waits for the reader only to learn which fields its segments hold
@@ -1471,6 +1530,7 @@ pub(crate) fn build_scorers(
         | Query::TermSet { .. }
         | Query::FieldExists { .. }
         | Query::DocScores(_)
+        | Query::DocFreqs(_)
         | Query::Rewrite(_)
         | Query::Automaton { .. }
         | Query::DocValues { .. }
@@ -1935,6 +1995,7 @@ pub(crate) fn eval_leaf(
             .get(&seg.seg_name)
             .map(|docs| docs.iter().map(|&(d, s)| (d, s * boost)).collect())
             .unwrap_or_default()),
+        Query::DocFreqs(d) => d.scores(seg, boost),
         Query::Boost { query, boost: b } => eval_leaf(seg, query, scorers, b * boost),
         Query::FunctionScore { query, function } => {
             let (inner, own) = if function.0.keeps_boost() { (1.0, boost) } else { (boost, 1.0) };
@@ -2477,6 +2538,8 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
         Query::MatchNone => None,
         // KnnScoreDocQuery: its documents of the leaf
         Query::DocScores(by_segment) => by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()).map(|d| d.len() as u64),
+        // the approximation's cost
+        Query::DocFreqs(d) => d.by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()).map(|_| d.costs.get(&seg.seg_name).copied().unwrap_or(0)),
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => match leaf_cost(seg, inner)? {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),

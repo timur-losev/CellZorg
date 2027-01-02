@@ -527,6 +527,7 @@ impl Analyzer<'_> {
             | Query::LatLonDistanceFeature { .. }
             | Query::LatLon(_)
             | Query::DocScores(_)
+            | Query::DocFreqs(_)
             | Query::Predicate(_)
             | Query::ToChildBlockJoin { .. }
             | Query::Rewrite(_) => self.leaf(v, Leaf::Other)?,

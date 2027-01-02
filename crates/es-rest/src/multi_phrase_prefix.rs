@@ -24,7 +24,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use core_codec_lucene::reader::{BoxErr, IndexReader};
-use core_codec_lucene::multi_term::TermSelector;
+use core_codec_lucene::multi_term::{TermSelector, TermSource};
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
 use core_codec_lucene::spans::{SpanQuery, SpanRewrite};
 use core_codec_lucene::uh_terms::{Occur, QueryVisitor, TermMatcher};
@@ -68,23 +68,39 @@ impl MultiPhrasePrefixQuery {
 
     /// getPrefixTerms: the terms of the field starting with `prefix`, the
     /// leaves in order, into `terms` until it holds maxExpansions of them.
-    fn prefix_terms(&self, terms: &mut Expansions, prefix: &[u8], reader: &mut IndexReader) -> Result<(), BoxErr> {
-        for leaf in reader.leaves.iter_mut() {
-            let Some(data) = leaf.seg.field_data(&self.field)? else {
-                continue;
-            };
-            // seekCeil, then next() while the term starts with the prefix
-            for (term, _) in data.terms.range(prefix.to_vec()..) {
-                if !term.starts_with(prefix) {
-                    break;
-                }
+    fn prefix_terms(&self, terms: &mut Expansions, prefix: &[u8], source: &mut dyn TermSource) -> Result<(), BoxErr> {
+        // each leaf's terms from seekCeil, next() while the term starts
+        // with the prefix; done once the expansions reach the limit
+        let mut done = false;
+        let max = i64::from(self.max_expansions);
+        source.visit_terms(&self.field, &mut |term, _| {
+            if !done && term.starts_with(prefix) {
                 terms.add(term);
-                if terms.len() as i64 >= i64::from(self.max_expansions) {
-                    return Ok(());
-                }
+                done = terms.len() as i64 >= max;
+            }
+            Ok(())
+        })
+    }
+
+    /// rewrite(IndexSearcher) over the terms `source` gives.
+    fn rewrite_from(&self, source: &mut dyn TermSource) -> Result<Query, BoxErr> {
+        let Some((suffix_terms, rest)) = self.term_arrays.split_last() else {
+            // Queries.NO_DOCS_INSTANCE
+            return Ok(Query::MatchNone);
+        };
+        let mut terms = Expansions::default();
+        for term in suffix_terms {
+            self.prefix_terms(&mut terms, term, source)?;
+            if terms.len() as i64 > i64::from(self.max_expansions) {
+                break;
             }
         }
-        Ok(())
+        if terms.len() == 0 {
+            return Ok(Query::MatchNone);
+        }
+        let mut term_arrays = rest.to_vec();
+        term_arrays.push(terms.terms);
+        Ok(Query::multi_phrase(&self.field, term_arrays, self.positions.clone(), self.slop))
     }
 }
 
@@ -189,23 +205,11 @@ impl MultiPhrasePrefixQuery {
 impl ReaderRewrite for MultiPhrasePrefixQuery {
     /// rewrite(IndexSearcher)
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
-        let Some((suffix_terms, rest)) = self.term_arrays.split_last() else {
-            // Queries.NO_DOCS_INSTANCE
-            return Ok(Query::MatchNone);
-        };
-        let mut terms = Expansions::default();
-        for term in suffix_terms {
-            self.prefix_terms(&mut terms, term, reader)?;
-            if terms.len() as i64 > i64::from(self.max_expansions) {
-                break;
-            }
-        }
-        if terms.len() == 0 {
-            return Ok(Query::MatchNone);
-        }
-        let mut term_arrays = rest.to_vec();
-        term_arrays.push(terms.terms);
-        Ok(Query::multi_phrase(&self.field, term_arrays, self.positions.clone(), self.slop))
+        self.rewrite_from(reader)
+    }
+
+    fn rewrite_over_terms(&self, terms: &mut dyn TermSource) -> Option<Result<Query, BoxErr>> {
+        Some(self.rewrite_from(terms))
     }
 
     /// equals: the slop, the terms and the positions (the field is the

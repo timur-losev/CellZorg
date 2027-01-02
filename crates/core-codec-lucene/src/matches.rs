@@ -179,6 +179,12 @@ impl crate::rewrite::Searcher for OverlaySearcher<'_> {
     }
 
     fn rewrite_custom(&mut self, q: &crate::search::CustomQuery) -> Result<Option<Query>, BoxErr> {
+        // a query reading only terms reads the highlighted field's from
+        // the MemoryIndex
+        let mut src = OverlayTerms { reader: &mut *self.reader, memory: self.memory };
+        if let Some(rewritten) = q.0.rewrite_over_terms(&mut src) {
+            return rewritten.map(Some);
+        }
         q.0.rewrite(self.reader).map(Some)
     }
 

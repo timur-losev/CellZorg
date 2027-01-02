@@ -151,9 +151,10 @@ pub enum PositionsFromValues {
     No,
     /// by reading its values, every document's (it indexes no terms)
     Scan(crate::reanalyzing::Values),
-    /// by reading the values of the documents its terms name (a strictly
-    /// columnar index's text indexing terms without positions)
-    Indexed,
+    /// by reading these values of the documents its terms name, weighed
+    /// as the query is (a strictly columnar index's text indexing terms
+    /// without positions)
+    Indexed(crate::reanalyzing::Values),
     /// it cannot: a match_only_text field that indexes no terms and whose
     /// values no query reads (failIfNotIndexedForPhraseQueries)
     Refused,
@@ -166,18 +167,6 @@ fn phrase_not_indexed(field: &str, description: &str) -> DslError {
     err(
         "illegal_argument_exception",
         format!("Cannot run {description} on field [{field}] since it is not indexed; set [index] to true on the field mapping to enable them"),
-    )
-}
-
-/// The refusal of a phrase over a strictly columnar text field that
-/// indexes terms without positions, which Elasticsearch confirms against
-/// each document's values under its BM25 weights.
-fn phrase_from_indexed_values(field: &str) -> DslError {
-    err(
-        "feature_not_supported",
-        format!(
-            "a phrase query on the text field [{field}], which a strictly columnar index keeps without positions, is not supported yet"
-        ),
     )
 }
 
@@ -473,6 +462,14 @@ impl Builder<'_> {
                 let q = phrase_prefix(self.field.name(), tokens, slop, self.parser.max_expansions);
                 return Ok(crate::reanalyzing::reading_values(self.field.name(), q, &v));
             }
+            // TextFieldType.phrasePrefixQuery on a field indexing no
+            // terms: past one token the query is answered over every
+            // document's values, its prefix expanded over the document's
+            // own terms
+            PositionsFromValues::Scan(v) if tokens.len() > 1 => {
+                let q = phrase_prefix(self.field.name(), tokens, slop, self.parser.max_expansions);
+                return Ok(crate::reanalyzing::reading_values(self.field.name(), q, &v));
+            }
             PositionsFromValues::Scan(_) => {
                 return Err(err(
                     "feature_not_supported",
@@ -482,7 +479,12 @@ impl Builder<'_> {
                     ),
                 ))
             }
-            PositionsFromValues::Indexed if tokens.len() > 1 => return Err(phrase_from_indexed_values(self.field.name())),
+            // TextFieldType.phrasePrefixQuery: past one token the positions
+            // are read from the values, the prefix sub-field unused
+            PositionsFromValues::Indexed(v) if tokens.len() > 1 => {
+                let q = phrase_prefix(self.field.name(), tokens, slop, self.parser.max_expansions);
+                return Ok(crate::reanalyzing::reading_values(self.field.name(), q, &v));
+            }
             _ => {}
         }
         let max_expansions = self.parser.max_expansions;
@@ -843,7 +845,7 @@ pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], end: 
     match field.positions_from_values() {
         // reanalyzePositions: the phrase wraps itself
         PositionsFromValues::Scan(values) => return Ok(crate::reanalyzing::reading_values(field.name(), q(), &values)),
-        PositionsFromValues::Indexed => return Err(phrase_from_indexed_values(field.name())),
+        PositionsFromValues::Indexed(values) => return Ok(crate::reanalyzing::reading_values(field.name(), q(), &values)),
         PositionsFromValues::Refused => return Err(phrase_not_indexed(field.name(), "phrase queries")),
         PositionsFromValues::Fails(e) => return Err(e),
         PositionsFromValues::No => {}

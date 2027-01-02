@@ -45,6 +45,19 @@
 // matches nothing there. The score being constant, how the Java code
 // weighs the matches it confirms does not show.
 //
+// A strictly columnar index's text field that indexes terms without
+// positions answers its phrases the same way over the documents the
+// phrase's terms name in its postings, the query first rewritten against
+// the index (a phrase prefix expands over the index's terms), but weighs
+// them as the wrapped query would be weighed: the field's similarity over
+// its collection statistics and the statistics of the query's terms
+// (those the index holds, visited in order, each once), fed the frequency
+// the document's tokens give the query (FREQ_SIMILARITY: a term's
+// frequency, an exact phrase's count of matches, a sloppy phrase's
+// SloppyPhraseMatcher frequency) and the document's norm. The documents
+// and frequencies are found here; the score is made where the boost the
+// query's parents hand down is known (Query::DocFreqs).
+//
 // Its interval queries read the same values: each interval source of the
 // field reads them over a one-document index of a document's tokens
 // (ReanalyzingIntervalsSource), under an approximation that holds every
@@ -338,6 +351,30 @@ pub fn reading_values(field: &str, query: Query, values: &Values) -> Query {
     }
 }
 
+/// ReanalyzingTextQuery.withoutWrappers: `query` with the queries reading
+/// a field's values replaced by the queries they wrap, wherever they sit
+/// under boolean, boost, constant-score and disjunction queries.
+pub fn without_wrappers(query: &Query) -> Query {
+    let all = |qs: &[Query]| qs.iter().map(without_wrappers).collect::<Vec<_>>();
+    match query {
+        Query::Custom(c) => match c.0.as_any().downcast_ref::<ReanalyzingTextQuery>() {
+            Some(r) => without_wrappers(&r.query),
+            None => query.clone(),
+        },
+        Query::ConstantScore(inner) => Query::ConstantScore(Box::new(without_wrappers(inner))),
+        Query::Boost { query, boost } => Query::Boost { query: Box::new(without_wrappers(query)), boost: *boost },
+        Query::Bool { must, should, must_not, filter, minimum_should_match } => Query::Bool {
+            must: all(must),
+            should: all(should),
+            must_not: all(must_not),
+            filter: all(filter),
+            minimum_should_match: *minimum_should_match,
+        },
+        Query::DisMax { disjuncts, tie_breaker } => Query::DisMax { disjuncts: all(disjuncts), tie_breaker: *tie_breaker },
+        q => q.clone(),
+    }
+}
+
 /// One document's tokens: each term with the positions it holds, positions
 /// running on from one value to the next past the analyzer's gap
 /// (MemoryIndex.addField of each value).
@@ -426,6 +463,97 @@ impl DocTokens {
     fn count_matching(&self, accepts: impl Fn(&[u8]) -> bool) -> usize {
         self.positions.keys().filter(|t| accepts(t)).count()
     }
+
+    /// The positions of each phrase position's terms, merged and sorted
+    /// (UnionPostingsEnum: duplicates kept); none where a position has no
+    /// token.
+    fn slot_positions(&self, slots: &[Vec<&[u8]>]) -> Option<Vec<Vec<i32>>> {
+        let mut out = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let mut merged: Vec<i32> = slot.iter().flat_map(|t| self.positions.get(*t).into_iter().flatten().copied()).collect();
+            if merged.is_empty() {
+                return None;
+            }
+            merged.sort_unstable();
+            out.push(merged);
+        }
+        Some(out)
+    }
+
+    /// The frequency an index of the document's tokens gives a phrase
+    /// (PhraseQuery, MultiPhraseQuery) under FREQ_SIMILARITY: without a
+    /// slop, ExactPhraseMatcher's matches (each lead position whose
+    /// followers sit at their offsets, a duplicate lead position counting
+    /// again); with one, SloppyPhraseMatcher's frequency. None: no match.
+    fn phrase_freq(&self, slots: &[Vec<&[u8]>], offsets: &[i32], slop: i32) -> Option<f32> {
+        let per_slot = self.slot_positions(slots)?;
+        if slop != 0 {
+            let matcher_slots = slots.iter().zip(offsets).map(|(s, &o)| (o, s.iter().map(|t| t.to_vec()).collect())).collect();
+            return core_codec_lucene::sloppy_phrase::SloppyPhraseMatcher::new(matcher_slots, slop).freq(per_slot);
+        }
+        let mut freq = 0u32;
+        for &p in &per_slot[0] {
+            if per_slot[1..].iter().zip(&offsets[1..]).all(|(ps, &o)| ps.binary_search(&(p + o - offsets[0])).is_ok()) {
+                freq += 1;
+            }
+        }
+        (freq > 0).then_some(freq as f32)
+    }
+}
+
+/// The frequency the document's tokens give `query` (the wrapped query,
+/// rewritten against the index) under FREQ_SIMILARITY, None where it does
+/// not match: a term's frequency, a phrase's frequency.
+fn freq(query: &Query, doc: &DocTokens) -> Result<Option<f32>, BoxErr> {
+    Ok(match query {
+        Query::Term { term, .. } | Query::TermWithStates { term, .. } => {
+            doc.positions.get(term).map(|p| p.len() as f32).filter(|f| *f > 0.0)
+        }
+        Query::Phrase { terms, positions, slop, .. } => {
+            let slots: Vec<Vec<&[u8]>> = terms.iter().map(|t| vec![t.as_slice()]).collect();
+            doc.phrase_freq(&slots, positions, *slop)
+        }
+        Query::MultiPhrase { terms, positions, slop, .. } => {
+            let slots: Vec<Vec<&[u8]>> = terms.iter().map(|ts| ts.iter().map(Vec::as_slice).collect()).collect();
+            doc.phrase_freq(&slots, positions, *slop)
+        }
+        // FREQ_SIMILARITY ignores the boost
+        Query::Boost { query, .. } => freq(query, doc)?,
+        _ => return Err(unsupported("this query")),
+    })
+}
+
+/// The terms a QueryVisitor.termCollector collects from the rewritten
+/// query, in the order visited, each once (a LinkedHashSet).
+fn collected_terms(query: &Query) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut add = |t: &Vec<u8>| {
+        if !out.contains(t) {
+            out.push(t.clone());
+        }
+    };
+    match query {
+        Query::Term { term, .. } | Query::TermWithStates { term, .. } => add(term),
+        Query::Phrase { terms, .. } => terms.iter().for_each(add),
+        Query::MultiPhrase { terms, .. } => terms.iter().flatten().for_each(add),
+        Query::Boost { query, .. } => collected_terms(query).iter().for_each(add),
+        _ => {}
+    }
+    out
+}
+
+/// The cost of the approximation on the segment: a term's docFreq; for a
+/// phrase, the conjunction's (its cheapest clause), a clause of several
+/// terms costing their sum.
+fn approximation_cost(query: &Query, seg: &mut SegmentHandle, field: &str) -> Result<u64, BoxErr> {
+    let Some(data) = seg.field_data(field)? else { return Ok(0) };
+    let df = |t: &Vec<u8>| data.terms.get(t).map_or(0, |s| s.doc_freq as u64);
+    Ok(match query {
+        Query::Term { term, .. } | Query::TermWithStates { term, .. } => df(term),
+        Query::Phrase { terms, .. } => terms.iter().map(df).min().unwrap_or(0),
+        Query::MultiPhrase { terms, .. } => terms.iter().map(|ts| ts.iter().map(df).sum::<u64>()).min().unwrap_or(0),
+        _ => 0,
+    })
 }
 
 fn unsupported(what: &str) -> BoxErr {
@@ -646,11 +774,104 @@ fn score(query: &Query, doc: &DocTokens, boost: f32) -> Result<Option<f32>, BoxE
     })
 }
 
+impl ReanalyzingTextQuery {
+    /// ReanalyzingTextQuery.rewrite then createWeight where the field
+    /// indexes terms and the query is weighed: the wrapped query rewritten
+    /// against the index, then the documents its approximation finds that
+    /// it matches once read, each with its frequency, under the weight's
+    /// statistics (none: the field or the query's terms are not in the
+    /// index, which matches nothing).
+    fn rewrite_weighted(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        let query = match &self.query {
+            // MultiPhrasePrefixQuery.rewrite: the last position expanded
+            // over the index's terms
+            Query::Custom(c) => match c.0.as_any().downcast_ref::<MultiPhrasePrefixQuery>() {
+                Some(q) => q.rewrite(reader)?,
+                None => return Err(unsupported("this query")),
+            },
+            // PhraseQuery.rewrite: one term is a TermQuery
+            Query::Phrase { field, terms, .. } if terms.len() == 1 => Query::Term { field: field.clone(), term: terms[0].clone() },
+            Query::Phrase { terms, .. } if terms.is_empty() => Query::MatchNone,
+            q => q.clone(),
+        };
+        if matches!(query, Query::MatchNone) {
+            return Ok(Query::MatchNone);
+        }
+        let terms = collected_terms(&query);
+        if terms.is_empty() {
+            return Err(format!("Query {query:?} doesn't have any term").into());
+        }
+        // IndexSearcher.collectionStatistics: null where no document has
+        // the field
+        let Some(collection) = core_codec_lucene::statistics::collection_statistics(reader, &self.field)? else {
+            return Ok(Query::MatchNone);
+        };
+        let mut term_stats = Vec::new();
+        for t in &terms {
+            let (mut df, mut ttf) = (0u64, 0u64);
+            for leaf in reader.leaves.iter_mut() {
+                if let Some(state) = leaf.seg.field_data(&self.field)?.and_then(|d| d.terms.get(t)) {
+                    df += state.doc_freq as u64;
+                    ttf += state.total_term_freq.max(0) as u64;
+                }
+            }
+            if df > 0 {
+                term_stats.push(core_codec_lucene::statistics::term_statistics(reader, &self.field, t, df, ttf));
+            }
+        }
+        if term_stats.is_empty() {
+            return Ok(Query::MatchNone);
+        }
+        let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
+        let mut costs: BTreeMap<String, u64> = BTreeMap::new();
+        for leaf in reader.leaves.iter_mut() {
+            if leaf.seg.field_data(&self.field)?.is_none() {
+                continue;
+            }
+            let candidates = approximation(&query, &mut leaf.seg, &self.field)?.unwrap_or_default();
+            if candidates.is_empty() {
+                continue;
+            }
+            let cost = approximation_cost(&query, &mut leaf.seg, &self.field)?;
+            let Some(per_doc) = read_values(&self.values.from, &leaf.seg, &self.field, |d| candidates.contains(&d))? else {
+                continue;
+            };
+            let mut docs = Vec::new();
+            for (doc, values) in per_doc {
+                if values.iter().all(Option::is_none) {
+                    continue;
+                }
+                if let Some(f) = freq(&query, &DocTokens::of(&values, &self.values))? {
+                    docs.push((doc, f));
+                }
+            }
+            if !docs.is_empty() {
+                by_segment.insert(leaf.seg.seg_name.clone(), docs);
+                costs.insert(leaf.seg.seg_name.clone(), cost);
+            }
+        }
+        // the searcher's similarity for the field
+        let sim = crate::search::ES_DEFAULT_SIMILARITY.field(reader, &self.field);
+        Ok(Query::DocFreqs(Arc::new(core_codec_lucene::search::DocFreqs {
+            query,
+            field: self.field.clone(),
+            sim,
+            field_stats: core_codec_lucene::statistics::FieldStats::of(&collection),
+            term_stats,
+            by_segment,
+            costs,
+        })))
+    }
+}
+
 impl ReaderRewrite for ReanalyzingTextQuery {
     /// Every document of every segment (or those the approximation
     /// finds) read, its values analyzed, and scored as the query asks of
     /// its tokens.
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        if self.values.approximate && !self.values.constant_score {
+            return self.rewrite_weighted(reader);
+        }
         let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
         for leaf in reader.leaves.iter_mut() {
             let candidates = match self.values.approximate {
@@ -713,6 +934,35 @@ mod tests {
 
     fn term(t: &str) -> Query {
         Query::Term { field: "f".into(), term: t.as_bytes().to_vec() }
+    }
+
+    #[test]
+    fn weighed_queries_read_the_frequency_of_the_document_tokens() {
+        let doc = tokens(&["quick brown quick brown fox", "brown quick"]);
+        let phrase = |terms: &[&str], positions: &[i32], slop: i32| Query::Phrase {
+            field: "f".into(),
+            terms: terms.iter().map(|t| t.as_bytes().to_vec()).collect(),
+            positions: positions.to_vec(),
+            slop,
+        };
+        // a term: its frequency across the values
+        assert_eq!(freq(&term("quick"), &doc).unwrap(), Some(3.0));
+        assert_eq!(freq(&term("lazy"), &doc).unwrap(), None);
+        // an exact phrase: each of its matches, none across the gap
+        assert_eq!(freq(&phrase(&["quick", "brown"], &[0, 1], 0), &doc).unwrap(), Some(2.0));
+        assert_eq!(freq(&phrase(&["fox", "brown"], &[0, 1], 0), &doc).unwrap(), None);
+        // a sloppy phrase: SloppyPhraseMatcher's weights, 1 / (1 + distance)
+        let sloppy = freq(&phrase(&["brown", "quick"], &[0, 1], 1), &doc).unwrap().unwrap();
+        assert!(sloppy > 1.0 && sloppy < 3.0, "{sloppy}");
+        // a multi-phrase: a position's terms merged
+        let multi = Query::MultiPhrase {
+            field: "f".into(),
+            terms: vec![vec![b"quick".to_vec(), b"brown".to_vec()], vec![b"fox".to_vec()]],
+            positions: vec![0, 1],
+            slop: 0,
+        };
+        assert_eq!(freq(&multi, &doc).unwrap(), Some(1.0));
+        assert_eq!(collected_terms(&multi), [b"quick".to_vec(), b"brown".to_vec(), b"fox".to_vec()]);
     }
 
     #[test]

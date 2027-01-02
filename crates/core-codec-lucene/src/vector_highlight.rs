@@ -224,6 +224,7 @@ impl<'a> Flattener<'a> {
             | Query::PointSet { .. }
             | Query::FieldExists { .. }
             | Query::DocScores(_)
+            | Query::DocFreqs(_)
             | Query::Predicate(_)
             | Query::DocValues { .. }
             | Query::BinaryDocValues { .. }

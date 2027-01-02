@@ -336,6 +336,17 @@ fn explain_in(
                 None => Explanation::no_match(format!("not in top {total} docs"), vec![]),
             })
         }
+        // ReanalyzingTextQuery's weight: the frequency its reading found,
+        // explained by the similarity under the query it confirmed
+        Query::DocFreqs(d) => {
+            let found = d.by_segment.get(&seg.seg_name).and_then(|docs| docs.iter().find(|(x, _)| *x == doc)).map(|&(_, f)| f);
+            let (Some(freq), Some(scorer)) = (found, d.scorer(boost)?) else {
+                return Ok(Explanation::no_match("No matching phrase", vec![]));
+            };
+            let freq = Explanation::float(freq, format!("phraseFreq={}", java_float(freq)), vec![]);
+            let score = scorer.try_explain(freq, norm(seg, &d.field, doc)?)?;
+            Ok(weight_explanation(&d.query, doc, score, cx))
+        }
         // BoostQuery: the wrapped query's weight, with the boost
         Query::Boost { query, boost: b } => explain_in(seg, query, scorers, b * boost, at, cx),
         Query::Covering { queries, minimum } => {
@@ -847,6 +858,8 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
             format!("{}DocValuesQuery", prefix(f, field))
         }
         Query::DocScores(_) => "DocAndScoreQuery".to_string(),
+        // ReanalyzingTextQuery.toString: the query it reads the values for
+        Query::DocFreqs(d) => query_string(&d.query, field, text),
         Query::Predicate(p) => p.predicate.to_string(field),
         Query::Intervals { field: f, source } => format!("{}{source}", prefix(f, field)),
         // SpanQuery.toString (the field is always the default "" here)

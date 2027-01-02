@@ -1021,6 +1021,14 @@ impl HighlightPlan {
                 (Some(q), _) => HighlightQuery::Query(q.clone()),
                 (None, q) => q.clone(),
             };
+            // a query reading a field's values visits, and matches over the
+            // one-document index the highlighter builds, as the query it
+            // wraps (ReanalyzingTextQuery.visit, Weight.matches with
+            // offsets indexed)
+            q = match q {
+                HighlightQuery::Query(q) => HighlightQuery::Query(crate::reanalyzing::without_wrappers(&q)),
+                HighlightQuery::Knn(q) => HighlightQuery::Knn(crate::reanalyzing::without_wrappers(&q)),
+            };
             // offsets read from the index (term vectors, postings) at a
             // document that is not the hit's: one that holds none of a
             // field outside its nested path, so nothing matches

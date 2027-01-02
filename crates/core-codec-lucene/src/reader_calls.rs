@@ -566,6 +566,7 @@ fn leaf_calls(
         Query::MatchAll
         | Query::MatchNone
         | Query::DocScores(_)
+        | Query::DocFreqs(_)
         | Query::Rewrite(_)
         | Query::Custom(_)
         | Query::Predicate(_) => {}

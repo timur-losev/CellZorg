@@ -534,7 +534,10 @@ impl MatchField for MappedType<'_> {
                     Ok(values) => PositionsFromValues::Scan(values.clone()),
                     Err(e) => PositionsFromValues::Fails(e),
                 },
-                None if m.positions_from_values => PositionsFromValues::Indexed,
+                None if m.positions_from_values => match &m.positions_values {
+                    Some(values) => PositionsFromValues::Indexed(values.clone()),
+                    None => PositionsFromValues::No,
+                },
                 None if m.match_only_text && !m.indexed => PositionsFromValues::Refused,
                 None => PositionsFromValues::No,
             },
