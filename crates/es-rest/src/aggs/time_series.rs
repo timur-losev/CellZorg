@@ -282,6 +282,10 @@ pub(super) fn collect(
             group.1[i].push(d);
         }
     }
+    // the sub-aggregators collect every document into its series' bucket,
+    // whichever buckets the size keeps
+    let pairs = groups.values().map(|(_, docs)| docs.iter().map(Vec::len).sum::<usize>()).sum();
+    super::profile::buckets_collected(groups.len(), pairs);
     let mut order: Vec<(Vec<u8>, Vec<u8>)> = groups.iter().map(|(key, (tsid, _))| (tsid.clone(), key.clone())).collect();
     order.sort();
     // buildAggregations: the buckets in ordinal order, up to `size` (at

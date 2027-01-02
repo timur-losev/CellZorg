@@ -99,7 +99,7 @@ pub(super) fn parse_sampler(name: &str, b: &Map<String, Value>) -> Result<(AggKi
 /// a shard with segments asks for that collector.
 pub(super) fn check_children(reader: &IndexReader, specs: &[AggSpec]) -> Result<(), DslError> {
     for spec in specs {
-        if matches!(spec.kind, AggKind::Sampler(_)) && spec.subs.is_empty() && !reader.leaves.is_empty() {
+        if is_sampler(&spec.kind) && spec.subs.is_empty() && !reader.leaves.is_empty() {
             return Err(DslError {
                 kind: "illegal_argument_exception",
                 ..super::parsing("Sampler aggregation must be used with child aggregations.")
@@ -135,7 +135,10 @@ pub(super) fn scored_kind(kind: &AggKind) -> bool {
 /// block's root document's: attach_scores.)
 pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<(), DslError> {
     let below = ancestors.iter().any(|a| matches!(a, AggKind::ReverseNested(_) | AggKind::Nested(_)));
-    if is_sampler(&spec.kind) && below {
+    // a sampler without children fails at collection (check_children)
+    // before it ranks anything
+    let childless = spec.subs.is_empty();
+    if is_sampler(&spec.kind) && below && !childless {
         return Err(super::unsupported(format!(
             "a [{}] aggregation [{}] below a [nested] or [reverse_nested] aggregation is not supported yet",
             spec.kind.name(),

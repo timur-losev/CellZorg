@@ -27,6 +27,8 @@
 //   profile/query/ProfileWeight.java, internal/ContextIndexSearcher.java
 //     (createWeight under a profiler)
 //   aggregations/bucket/global/GlobalAggregator.java
+//   modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//     timeseries/TimeSeriesAggregator.java (under the repository root)
 //   aggregations/bucket/missing/MissingAggregator.java
 //   aggregations/bucket/nested/{NestedAggregator,ReverseNestedAggregator}.java
 //   aggregations/bucket/sampler/{SamplerAggregator,
@@ -763,6 +765,7 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::AdjacencyMatrix(_)
             | AggKind::Diversified(_)
             | AggKind::SignificantText(_)
+            | AggKind::TimeSeries(_)
             | AggKind::TopHits(_) => None,
             other => Some(other.name()),
         };
@@ -989,6 +992,12 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
         AggKind::MatrixStats(_) => Desc::of("MatrixStatsAggregator"),
         AggKind::ScriptedMetric(_) => Desc::of("ScriptedMetricAggregator"),
         AggKind::TopHits(_) => Desc::of("TopHitsAggregator"),
+        // TimeSeriesAggregator: a bucket per _tsid, its sub-aggregators
+        // collecting every document into its series' bucket (built for the
+        // buckets the size keeps)
+        AggKind::TimeSeries(_) => {
+            Desc { sub_card: Card::Many, sub_collect: SubCollect::EveryPair, ..Desc::of("TimeSeriesAggregator") }
+        }
         AggKind::Cardinality(c) => cardinality(cx, spec, r, parent, c)?,
         AggKind::Global => Desc { mode: Mode::NoCollect, sub_card: Card::ONE, ..Desc::of("GlobalAggregator") },
         AggKind::Missing(_) => Desc { sub_card: parent.card, ..Desc::of("MissingAggregator") },
