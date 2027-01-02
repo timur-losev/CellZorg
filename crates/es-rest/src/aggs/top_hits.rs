@@ -11,6 +11,8 @@
 //   aggregations/metrics/InternalTopHits.java (reduce, getProperty, the
 //     rendering), internal/SubSearchContext.java, SearchService.java (what
 //     the aggregation's sub-search inherits from the request)
+//   aggregations/bucket/nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder}.java
+//     (doBuild: the nested scope a sort below them is built in)
 
 //! The `top_hits` aggregation. Each bucket's documents are collected
 //! with the query's scores (aggs.rs); once the shard's aggregations are
@@ -220,20 +222,54 @@ impl TopHitsSpec {
     }
 }
 
+/// A nested or reverse_nested aggregation above a top_hits: its path
+/// (none: a reverse_nested one to the root).
+#[derive(Clone, Copy, Debug)]
+pub enum ScopeStep<'a> {
+    Nested(&'a str),
+    Reverse(Option<&'a str>),
+}
+
 /// Each top_hits aggregation of the tree, depth first in request order
-/// (the order search.rs plans them in and `for_each` numbers them).
-pub fn specs(specs: &[AggSpec]) -> Vec<(&str, &TopHitsSpec, bool)> {
+/// (the order search.rs plans them in and `for_each` numbers them), with
+/// the nested and reverse_nested aggregations above it, outermost first.
+pub fn specs(specs: &[AggSpec]) -> Vec<(&str, &TopHitsSpec, Vec<ScopeStep<'_>>)> {
     let mut out = Vec::new();
-    fn walk<'a>(specs: &'a [AggSpec], nested: bool, out: &mut Vec<(&'a str, &'a TopHitsSpec, bool)>) {
+    fn walk<'a>(specs: &'a [AggSpec], steps: &mut Vec<ScopeStep<'a>>, out: &mut Vec<(&'a str, &'a TopHitsSpec, Vec<ScopeStep<'a>>)>) {
         for s in specs {
             if let AggKind::TopHits(t) = &s.kind {
-                out.push((&s.name, t, nested));
+                out.push((&s.name, t, steps.clone()));
             }
-            walk(&s.subs, nested || matches!(s.kind, AggKind::Nested(_)), out);
+            let step = match &s.kind {
+                AggKind::Nested(path) => Some(ScopeStep::Nested(path)),
+                AggKind::ReverseNested(path) => Some(ScopeStep::Reverse(path.as_deref())),
+                _ => None,
+            };
+            steps.extend(step);
+            walk(&s.subs, steps, out);
+            if step.is_some() {
+                steps.pop();
+            }
         }
     }
-    walk(specs, false, &mut out);
+    walk(specs, &mut Vec::new(), &mut out);
     out
+}
+
+/// The nested scope (NestedScope.getObjectMapper) those aggregations
+/// leave: a nested aggregation's object, a reverse_nested one's (the root
+/// without a path); one whose path is no nested object leaves the scope
+/// as it was (its factory is built without nextLevel).
+pub fn nested_scope(steps: &[ScopeStep], nested: &std::collections::BTreeMap<String, crate::dsl::NestedInfo>) -> Option<String> {
+    let mut scope: Option<String> = None;
+    for step in steps {
+        match step {
+            ScopeStep::Nested(path) | ScopeStep::Reverse(Some(path)) if nested.contains_key(*path) => scope = Some(path.to_string()),
+            ScopeStep::Reverse(None) => scope = None,
+            _ => {}
+        }
+    }
+    scope
 }
 
 /// A hit of a shard's top_hits: the fetched hit rendered without its

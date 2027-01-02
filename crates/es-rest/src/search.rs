@@ -1801,7 +1801,7 @@ impl ShardRequest {
             }
         }
         // SearchService.parseSource: the sort, then the search_after values
-        let sort = sort::build(&parsed.sort, mapping.as_deref(), &kinds, &target.name, &uuid, false)?.map(|s| s.track_scores(parsed.track_scores));
+        let sort = sort::build(&parsed.sort, mapping.as_deref(), &kinds, &target.name, &uuid, None)?.map(|s| s.track_scores(parsed.track_scores));
         // SearchAfterBuilder.buildFieldDoc: once the values match the sort
         // in number, a collapse sorts on its field alone
         if let (Some(values), Some(spec), Some(s)) = (&parsed.search_after, &parsed.collapse, &sort) {
@@ -5341,9 +5341,15 @@ impl TopHitsShard<'_> {
     /// doBuild and createInternal: the result window, the script fields
     /// compiled, the sort built, the doc-value fields counted, the fetch
     /// options and the highlighter.
-    /// `nested_scope`: the aggregation sits inside a nested aggregation
-    fn plan(&self, name: &str, th: &crate::aggs::top_hits::TopHitsSpec, nested_scope: bool) -> Result<TopHitsPlan, EsException> {
+    /// `scope`: the nested and reverse_nested aggregations above it
+    fn plan(
+        &self,
+        name: &str,
+        th: &crate::aggs::top_hits::TopHitsSpec,
+        scope: &[crate::aggs::top_hits::ScopeStep],
+    ) -> Result<TopHitsPlan, EsException> {
         let (target, kinds) = (self.target, &self.translated.kinds);
+        let nested_scope = crate::aggs::top_hits::nested_scope(scope, &kinds.nested);
         th.check_window(name, target.setting_limit("index.max_inner_result_window"))?;
         let mut script_fields = Vec::new();
         for f in th.script_fields.iter().flatten() {
@@ -5359,7 +5365,7 @@ impl TopHitsShard<'_> {
         }
         let mapping = target.mapping();
         let sort = match &th.sort {
-            Some(specs) => sort::build(specs, mapping.as_deref(), kinds, &target.name, &target.uuid(), nested_scope)?.map(|s| s.track_scores(th.track_scores)),
+            Some(specs) => sort::build(specs, mapping.as_deref(), kinds, &target.name, &target.uuid(), nested_scope.as_deref())?.map(|s| s.track_scores(th.track_scores)),
             None => None,
         };
         if let (Some(fields), Some(mapping)) = (&th.docvalue_fields, mapping.as_deref()) {
@@ -5402,7 +5408,7 @@ impl TopHitsShard<'_> {
         // every factory is built, whether a bucket collects or not
         let plans = top_hits::specs(specs)
             .into_iter()
-            .map(|(name, th, nested_scope)| self.plan(name, th, nested_scope))
+            .map(|(name, th, scope)| self.plan(name, th, &scope))
             .collect::<Result<Vec<_>, _>>()?;
         let translated = self.translated;
         let max_doc: usize = reader.leaves.iter().map(|l| l.seg.max_doc as usize).sum();
@@ -7491,7 +7497,7 @@ fn collapse_top(
 /// The DSL translator reads unlocated values: an unknown query's error
 /// gets the location the parser reports it at, the value of the first key
 /// (in document order) that names it.
-fn locate_unknown_query(mut e: EsException, node: &JNode) -> EsException {
+pub(crate) fn locate_unknown_query(mut e: EsException, node: &JNode) -> EsException {
     fn find<'n>(n: &'n JNode, key: &str) -> Option<&'n JNode> {
         match &n.val {
             JVal::Obj(fields) => fields.iter().find_map(|(k, v)| {

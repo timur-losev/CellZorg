@@ -923,12 +923,16 @@ fn java_dollar_for_find(pattern: &str) -> String {
                     }
                 }
             }
-            '\\' => {
-                out.push(c);
-                if let Some(n) = chars.next() {
+            '\\' => match chars.next() {
+                // Java reads `\<` and `\>` as the literal characters; Rust's
+                // engine reads them as word boundaries
+                Some(n @ ('<' | '>')) => out.push(n),
+                Some(n) => {
+                    out.push(c);
                     out.push(n);
                 }
-            }
+                None => out.push(c),
+            },
             '[' => {
                 class_depth += 1;
                 out.push(c);
@@ -951,10 +955,33 @@ fn java_dollar_for_find(pattern: &str) -> String {
     out
 }
 
+/// Java's `\<` and `\>` are the literal characters, where Rust's engine
+/// reads word boundaries; other escapes pass through.
+fn java_angle_escapes(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(n @ ('<' | '>')) => out.push(n),
+            Some(n) => {
+                out.push(c);
+                out.push(n);
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
 /// A Java regex used with Matcher.matches(): the whole input, so `$` needs
 /// no translation.
 fn full_match(re_src: &str) -> Result<Regex, Fail> {
-    Regex::new(&format!("^(?:{re_src})$")).map_err(|e| format!("runner: the Java regex [{re_src}] is not supported by the regex engine: {e}"))
+    let translated = java_angle_escapes(re_src);
+    Regex::new(&format!("^(?:{translated})$")).map_err(|e| format!("runner: the Java regex [{re_src}] is not supported by the regex engine: {e}"))
 }
 
 // HeaderWarning: the warn-agent pattern and the warning-value encoding
@@ -1385,6 +1412,16 @@ mod tests {
         assert!(re.is_match("[a b]$end") && !re.is_match("[ab]$end"));
         // matches() needs no translation
         assert!(!full_match("foo$").unwrap().is_match("foo\n"));
+    }
+
+    #[test]
+    fn java_angle_escapes_are_literals() {
+        // aggregations/pipeline: "path \[the_terms\>unknown_aggregation\]"
+        let re = java_regex("path \\[a\\>b\\]\\;", false).unwrap();
+        assert!(re.is_match("found for path [a>b];"));
+        assert!(java_regex("\\<x", false).unwrap().is_match("<x"));
+        assert!(full_match("a\\>b").unwrap().is_match("a>b"));
+        assert!(full_match("a\\.b").unwrap().is_match("a.b") && !full_match("a\\.b").unwrap().is_match("axb"));
     }
 
     #[test]

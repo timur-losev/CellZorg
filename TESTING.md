@@ -110,9 +110,19 @@ yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
 - Regex assertions (`match: /.../`, `catch: /.../`) use Java's `find()`
   semantics on Rust's engine. COMMENTS becomes verbose mode. `$` also
   matches before a final line terminator, so cat output ending in `\n`
-  matches. `\Q...\E` becomes an escaped literal. A pattern the engine cannot
+  matches. `\Q...\E` becomes an escaped literal. `\<` and `\>` are the
+  literal characters, as in Java (Rust's engine reads them as word
+  boundaries). A pattern the engine cannot
   express (lookaround, backreferences) is reported as a runner error naming
   the pattern.
+- A module's YAML suite runs against a node started with that module's
+  test-cluster settings, the ones its Gradle build or `*ClientYamlTestSuiteIT`
+  gives its cluster. `modules/reindex` needs
+  `reindex.remote.whitelist=127.0.0.1:*,[::1]:*`
+  (ReindexClientYamlTestSuiteIT); with it, `90_remote` and
+  `95_parent_join` pass (11 of 11, 2027-01-02), the only failures
+  without it, so all 202 tests of the suite that run pass (7 more are
+  skipped by their prerequisites).
 - Request bodies are sent as JSON only (ES randomizes among
   JSON/YAML/CBOR/SMILE); YAML response bodies are parsed, binary ones are
   reported as runner errors.

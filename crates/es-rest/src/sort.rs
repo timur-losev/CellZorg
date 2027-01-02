@@ -14,6 +14,7 @@
 //     (TokenCountFieldType: NumberFieldType of INTEGER)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource,FieldAliasMapper}.java (the aliases)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
+//   search/sort/NestedSortBuilder.java (the nested option; SortBuilder.resolveNested)
 //   search/sort/{SortFieldValidation,ShardDocSortField}.java
 //   search/rescore/RescorePhase.java (validateSortFields)
 //   search/searchafter/SearchAfterBuilder.java
@@ -76,7 +77,7 @@ use core_codec_lucene::geo_encoding::{decode_latitude, decode_longitude};
 use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::sloppy_math::haversin_meters;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle};
-use core_codec_lucene::search::{BinarySplit, Hit};
+use core_codec_lucene::search::{BinarySplit, Hit, Query};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use es_index::fielddata::{FieldDataCache, FrequencyFilter, LeafOrdinals};
 use es_data::date::{DateFormatter, Resolution};
@@ -181,6 +182,18 @@ pub struct FieldSort {
     pub mode: Option<Mode>,
     pub numeric_type: Option<String>,
     pub format: Option<String>,
+    pub nested: Option<NestedSort>,
+}
+
+/// NestedSortBuilder: the nested objects a field sort reads its values
+/// from (its path; none: no nested context), a filter of them, the most
+/// children of a document that give values, and the next level down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestedSort {
+    pub path: Option<String>,
+    pub filter: Option<serde_json::Value>,
+    pub max_children: i32,
+    pub nested: Option<Box<NestedSort>>,
 }
 
 /// ShardDocSortField.NAME
@@ -201,6 +214,7 @@ impl FieldSort {
             mode: None,
             numeric_type: None,
             format: None,
+            nested: None,
         }
     }
 }
@@ -658,6 +672,13 @@ fn parse_field_options(name: &str, node: &JNode) -> Result<FieldSort, EsExceptio
         if !supported {
             return Err(xcp(at(v), format!("[field_sort] {k} doesn't support values of type: {}", v.val.token_name())));
         }
+        if k == "nested" {
+            // ObjectParser.declareObject: NestedSortBuilder.fromXContent,
+            // its failure located where the parser stood
+            let nested = parse_nested_sort(v).map_err(|(loc, e)| xcp(loc, "[field_sort] failed to parse field [nested]").with_cause(e))?;
+            f.nested = Some(nested);
+            continue;
+        }
         let text = || match &v.val {
             JVal::Str(s) => s.clone(),
             _ => unreachable!("checked"),
@@ -687,9 +708,6 @@ fn parse_field_options(name: &str, node: &JNode) -> Result<FieldSort, EsExceptio
                     f.numeric_type = Some(lower);
                 }
                 "format" => f.format = Some(text()),
-                "nested" => {
-                    return Err(EsException::not_supported(format!("the [nested] option of the sort on [{name}] is not supported yet")))
-                }
                 _ => unreachable!("declared"),
             }
             Ok(())
@@ -702,6 +720,102 @@ fn parse_field_options(name: &str, node: &JNode) -> Result<FieldSort, EsExceptio
         }
     }
     Ok(f)
+}
+
+/// NestedSortBuilder.fromXContent (the value is an object); a failure
+/// comes with the location of the token the parser stood on.
+fn parse_nested_sort(node: &JNode) -> Result<NestedSort, ((usize, usize), EsException)> {
+    let JVal::Obj(fields) = &node.val else {
+        return Err((at(node), EsException::illegal_argument("malformed nested sort format, must start with an object")));
+    };
+    let mut nested = NestedSort { path: None, filter: None, max_children: i32::MAX, nested: None };
+    for (k, v) in fields {
+        match k.as_str() {
+            // parser.text()
+            "path" => {
+                nested.path = Some(match &v.val {
+                    JVal::Str(s) => s.clone(),
+                    JVal::Num { raw, .. } => raw.clone(),
+                    JVal::Bool(b) => b.to_string(),
+                    other => {
+                        return Err((
+                            at(v),
+                            EsException::illegal_argument(format!("Expected text at {}:{} but found {}", v.line, v.column, other.token_name())),
+                        ))
+                    }
+                })
+            }
+            "filter" => nested.filter = Some(parse_nested_filter(v)?),
+            // parser.intValue(): numbers truncated, strings parsed
+            "max_children" => {
+                nested.max_children = match &v.val {
+                    JVal::Num { raw, .. } => match raw.parse::<i32>() {
+                        Ok(i) => i,
+                        Err(_) => java_parse_double(raw).map_err(|e| (at(v), e))? as i32,
+                    },
+                    JVal::Str(s) => java_parse_integer(s, i32::MIN as i64, i32::MAX as i64).map_err(|e| (at(v), e))? as i32,
+                    // Jackson's failure, located after the token (its
+                    // `at [Source: ...]` suffix left out: DIVERGENCES D-0001)
+                    other => {
+                        let message = format!(
+                            "Current token ({}) not numeric, can not use numeric value accessors",
+                            other.token_name()
+                        );
+                        let width = match other {
+                            JVal::Null | JVal::Bool(true) => 4,
+                            JVal::Bool(false) => 5,
+                            _ => 1,
+                        };
+                        return Err((
+                            at(v),
+                            EsException::java("x_content_parse_exception", format!("[{}:{}] {message}", v.line, v.column + width))
+                                .with_cause(EsException::java("json_parse_exception", message)),
+                        ));
+                    }
+                }
+            }
+            "nested" => nested.nested = Some(Box::new(parse_nested_sort(v)?)),
+            _ => {
+                return Err((at(v), EsException::illegal_argument(format!("malformed nested sort format, unknown field name [{k}]"))))
+            }
+        }
+    }
+    Ok(nested)
+}
+
+/// SortBuilder.parseNestedFilter: parseTopLevelQuery, its failure a
+/// ParsingException where the parser stood. The query is parsed here as
+/// no index's mapping sees it; it is built for each index with its own.
+fn parse_nested_filter(node: &JNode) -> Result<serde_json::Value, ((usize, usize), EsException)> {
+    let value = crate::admin::to_value(node);
+    let mut kinds = crate::dsl::FieldMap::new();
+    kinds.parse_only = true;
+    match crate::dsl::parse_query(&value, &crate::dsl::FieldTypes::Mapping(&kinds)).map_err(crate::action::dsl_exception) {
+        // a failure that needs a mapping is the shards' (as in a retriever)
+        Ok(_) => Ok(value),
+        Err(e) if e.error_type == "query_shard_exception" => Ok(value),
+        Err(e) => {
+            let e = crate::search::locate_unknown_query(e, node);
+            // a value that is no object: parseInnerQueryBuilder has read
+            // the next token
+            let next = match &node.val {
+                JVal::Obj(_) => at(node),
+                JVal::Arr(items) => items.first().map_or(node.end, at),
+                JVal::Null => (node.line, node.column + 4),
+                JVal::Bool(b) => (node.line, node.column + if *b { 4 } else { 5 }),
+                JVal::Num { raw, .. } => (node.line, node.column + raw.len()),
+                JVal::Str(s) => (node.line, node.column + s.len() + 2),
+            };
+            let (loc, e) = match e.parse_location {
+                Some(loc) => (loc, e),
+                None if e.error_type == "parsing_exception" => {
+                    (next, EsException { parse_location: Some(next), ..e })
+                }
+                None => (next, e),
+            };
+            Err((loc, EsException::parsing(loc.0, loc.1, "Expected filter element.").with_cause(e)))
+        }
+    }
 }
 
 /// RestSearchAction: the `sort` URL parameter, comma-separated `field`,
@@ -1140,6 +1254,18 @@ pub struct SortField {
     format: ValueFormat,
     /// what FieldSortBuilder.getMinMaxOrNull reads of the field
     shortcut: Shortcut,
+    /// the nested context the values come from (IndexFieldData.Nested)
+    nested: Option<Box<NestedPlan>>,
+}
+
+/// IndexFieldData.Nested: the documents the sorted ones are (the root
+/// filter's bitset), the nested documents whose values they take (the
+/// inner query) and the most children that give values.
+#[derive(Clone, Debug)]
+struct NestedPlan {
+    root: Query,
+    inner: Query,
+    max_children: i32,
 }
 
 /// What FieldSortBuilder.getMinMaxOrNull reads of a mapped field: a
@@ -1168,6 +1294,7 @@ impl SortField {
             source: Source::Score,
             format: ValueFormat::Raw,
             shortcut: Shortcut::None,
+            nested: None,
         }
     }
 
@@ -1336,15 +1463,16 @@ const METADATA_FIELDS: &[&str] = &[
 /// SortBuilder.buildSort for one index: each entry's SortField and format;
 /// None when the request does not sort, or sorts by score alone
 /// (descending), which is no sort.
-/// `nested_scope`: built inside a nested aggregation, whose nested scope
-/// spares the nested fields validateMissingNestedPath.
+/// `nested_scope`: the nested object a nested aggregation around the
+/// sort scoped it to (NestedScope.getObjectMapper), which spares the
+/// nested fields validateMissingNestedPath and is a nested sort's root.
 pub fn build(
     specs: &[SortSpec],
     mapping: Option<&Mapping>,
     types: &crate::dsl::FieldMap,
     index: &str,
     uuid: &str,
-    nested_scope: bool,
+    nested_scope: Option<&str>,
 ) -> Result<Option<ShardSort>, EsException> {
     if specs.is_empty() {
         return Ok(None);
@@ -1386,7 +1514,7 @@ fn build_field(
     index: &str,
     uuid: &str,
     allow_unmapped: bool,
-    nested_scope: bool,
+    nested_scope: Option<&str>,
 ) -> Result<SortField, EsException> {
     let reverse = f.order == Order::Desc;
     let base = |name: Option<String>, ty: SortType, source: Source| SortField {
@@ -1397,6 +1525,7 @@ fn build_field(
         source,
         format: ValueFormat::Raw,
         shortcut: Shortcut::None,
+        nested: None,
     };
     match f.field.as_str() {
         "_doc" => return Ok(base(None, SortType::Doc, Source::Doc)),
@@ -1406,6 +1535,12 @@ fn build_field(
     // a runtime field (it shadows a mapped field of its name): its
     // ScriptFieldData, the doc values of its type
     if let Some(rt) = runtime_type {
+        if f.nested.is_some() {
+            return Err(EsException::not_supported(format!(
+                "the [nested] option of the sort on the runtime field [{}] is not supported yet",
+                f.field
+            )));
+        }
         return build_runtime(f, rt, types, index, uuid);
     }
     let Some(mapping) = mapping else {
@@ -1414,7 +1549,7 @@ fn build_field(
             f.field
         )));
     };
-    build_mapped(f, mapping, index, uuid, allow_unmapped, nested_scope)
+    build_mapped(f, mapping, types, index, uuid, allow_unmapped, nested_scope)
 }
 
 /// FieldSortBuilder.build on a runtime field: AbstractScriptFieldType's
@@ -1453,10 +1588,11 @@ fn build_runtime(
 fn build_mapped(
     f: &FieldSort,
     mapping: &Mapping,
+    types: &crate::dsl::FieldMap,
     index: &str,
     uuid: &str,
     allow_unmapped: bool,
-    nested_scope: bool,
+    nested_scope: Option<&str>,
 ) -> Result<SortField, EsException> {
     let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
 
@@ -1468,7 +1604,39 @@ fn build_mapped(
     let time_series_field = meta == es_data::document::TSID_FIELD || meta == es_data::document::TS_ROUTING_HASH_FIELD;
     // a key of a flattened field (FieldTypeLookup.getDynamicField)
     let mut flattened_key: Option<String> = None;
-    let resolved = if METADATA_FIELDS.contains(&meta) && (mapping.time_series.is_some() || !time_series_field) {
+    let metadata = METADATA_FIELDS.contains(&meta) && (mapping.time_series.is_some() || !time_series_field);
+    let size = f.field == es_data::mapping::size::NAME && mapping.is_metadata_mapper(&f.field);
+    let mapped = mapping.lookup(&f.field).is_some() || alias_paths.contains_key(&f.field);
+    // FieldSortBuilder.nested: nothing for a field without a type; without
+    // a nested sort, validateMissingNestedPath outside a nested scope
+    let has_type = metadata || size || mapped || mapping.flattened_child(&f.field).is_some();
+    let nested = match &f.nested {
+        _ if !has_type => None,
+        None => {
+            if let Some(parent) = (mapped && nested_scope.is_none()).then(|| mapping.nested_parent(&f.field)).flatten() {
+                let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
+                if !in_root {
+                    return Err(shard_exception(format!(
+                        "it is mandatory to set the [nested] context on the nested sort field: [{}].",
+                        f.field
+                    )));
+                }
+            }
+            None
+        }
+        Some(ns) => {
+            // validateMaxChildrenExistOnlyInTopLevelNestedSort
+            let mut child = ns.nested.as_deref();
+            while let Some(c) = child {
+                if c.max_children != i32::MAX {
+                    return Err(shard_exception("max_children is only supported on top level of nested sort".into()));
+                }
+                child = c.nested.as_deref();
+            }
+            resolve_nested(ns, types, nested_scope, &shard_exception)?
+        }
+    };
+    let resolved = if metadata {
         match meta {
             // TsidExtractingIdFieldMapper's field type in a time_series
             // index, else IdFieldMapper's (indices.id_field_data.enabled);
@@ -1508,7 +1676,7 @@ fn build_mapped(
             "_ignored" => Resolved { name: meta.to_string(), type_name: "_ignored".into(), kind: Kind::Keyword, doc_values: true, stored: true },
             other => return Err(EsException::not_supported(format!("sorting on the metadata field [{other}] is not supported yet"))),
         }
-    } else if f.field == es_data::mapping::size::NAME && mapping.is_metadata_mapper(&f.field) {
+    } else if size {
         // SizeFieldType (mapper-size): an integer with doc values
         Resolved {
             name: f.field.clone(),
@@ -1518,19 +1686,6 @@ fn build_mapped(
             stored: true,
         }
     } else {
-        // FieldSortBuilder.nested: validateMissingNestedPath for a mapped
-        // field (no sort here takes a nested context), outside a nested
-        // scope
-        let mapped = mapping.lookup(&f.field).is_some() || mapping.field_type_alias_paths().contains_key(&f.field);
-        if let Some(parent) = (mapped && !nested_scope).then(|| mapping.nested_parent(&f.field)).flatten() {
-            let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
-            if !in_root {
-                return Err(shard_exception(format!(
-                    "it is mandatory to set the [nested] context on the nested sort field: [{}].",
-                    f.field
-                )));
-            }
-        }
         // an alias (field alias, pass-through alias) sorts on its field
         let aliases = mapping.field_type_aliases();
         match mapping.lookup(&f.field).or_else(|| aliases.get(&f.field).copied()) {
@@ -1560,7 +1715,76 @@ fn build_mapped(
             },
         }
     };
-    build_resolved(f, resolved, Some((mapping, flattened_key)), None, index, uuid)
+    let mut sort_field = build_resolved(f, resolved, Some((mapping, flattened_key)), None, index, uuid)?;
+    sort_field.nested = nested.map(Box::new);
+    Ok(sort_field)
+}
+
+/// SortBuilder.resolveNested: the root documents are the nested scope's
+/// (the non-nested documents outside one); the inner query is
+/// resolveNestedQuery's. None without a path.
+fn resolve_nested(
+    nested: &NestedSort,
+    types: &crate::dsl::FieldMap,
+    nested_scope: Option<&str>,
+    shard_exception: &dyn Fn(String) -> EsException,
+) -> Result<Option<NestedPlan>, EsException> {
+    let mut scope: Vec<String> = nested_scope.map(str::to_string).into_iter().collect();
+    let Some(inner) = resolve_nested_query(nested, types, &mut scope, None, shard_exception)? else {
+        return Ok(None);
+    };
+    let root = match nested_scope {
+        None => crate::nested_helper::non_nested_filter(),
+        Some(path) => crate::nested_helper::nested_type_filter(path),
+    };
+    Ok(Some(NestedPlan { root, inner, max_children: nested.max_children }))
+}
+
+/// SortBuilder.resolveNestedQuery: a level's nested documents (its filter
+/// alone at the top level, a back-compat quirk: no nested type filter),
+/// below the top joined to the level above's, then the next level's.
+/// `scope`: the nested scope (NestedScope), innermost last.
+fn resolve_nested_query(
+    nested: &NestedSort,
+    types: &crate::dsl::FieldMap,
+    scope: &mut Vec<String>,
+    parent_query: Option<Query>,
+    shard_exception: &dyn Fn(String) -> EsException,
+) -> Result<Option<Query>, EsException> {
+    use crate::nested_helper::{filtered, nested_type_filter};
+    let Some(path) = &nested.path else {
+        return Ok(None);
+    };
+    if !types.nested.contains_key(path) {
+        return Err(shard_exception(format!("[nested] failed to find nested object under path [{path}]")));
+    }
+    let parent_mapper = scope.last().cloned();
+    let top = parent_query.is_none();
+    scope.push(path.clone());
+    let built = match &nested.filter {
+        Some(filter) => crate::dsl::parse_query_scoped(filter, &crate::dsl::FieldTypes::Mapping(types), scope)
+            .map_err(crate::action::dsl_exception)
+            .map(|q| if top { q } else { filtered(nested_type_filter(path), q) }),
+        None => Ok(nested_type_filter(path)),
+    };
+    scope.pop();
+    let mut child = built?;
+    // the filters of the level above
+    if let (Some(parent), Some(parent_mapper)) = (parent_query, parent_mapper) {
+        child = filtered(
+            child,
+            Query::ToChildBlockJoin { parent: Box::new(parent), parents: Box::new(nested_type_filter(&parent_mapper)) },
+        );
+    }
+    match &nested.nested {
+        Some(next) => {
+            scope.push(path.clone());
+            let out = resolve_nested_query(next, types, scope, Some(child), shard_exception);
+            scope.pop();
+            out
+        }
+        None => Ok(Some(child)),
+    }
 }
 
 /// The comparator source and format of a sort on a resolved field type
@@ -1779,6 +2003,7 @@ fn build_resolved(
         source,
         format,
         shortcut,
+        nested: None,
     })
 }
 
@@ -1855,6 +2080,7 @@ fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortFiel
         source: Source::Script { script: std::sync::Arc::new(script), ty: s.ty, scores: false },
         format: ValueFormat::Raw,
         shortcut: Shortcut::None,
+        nested: None,
     })
 }
 
@@ -1866,7 +2092,7 @@ fn build_geo_distance(
     index: &str,
     uuid: &str,
     allow_unmapped: bool,
-    nested_scope: bool,
+    nested_scope: Option<&str>,
 ) -> Result<SortField, EsException> {
     let reverse = g.order == Order::Desc;
     // localPoints
@@ -1925,6 +2151,7 @@ fn build_geo_distance(
             },
             format: ValueFormat::Raw,
             shortcut: Shortcut::None,
+            nested: None,
         });
     }
     let Some(mapping) = mapping else {
@@ -1991,7 +2218,7 @@ fn build_geo_distance(
         }
     };
     // nested: validateMissingNestedPath, outside a nested scope
-    if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)).filter(|_| !nested_scope) {
+    if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)).filter(|_| nested_scope.is_none()) {
         let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
         if !in_root {
             return Err(EsException::new(
@@ -2028,6 +2255,7 @@ fn build_geo_distance(
         },
         format: ValueFormat::Raw,
         shortcut: Shortcut::None,
+        nested: None,
     })
 }
 
@@ -2441,6 +2669,163 @@ impl SortField {
     }
 }
 
+/// The inner documents of a root document: those after the root before
+/// it (BitSet.prevSetBit), up to it (the block's children).
+fn nested_children<'a>(roots: &[i32], inner: &'a [i32], local: usize) -> &'a [i32] {
+    let doc = local as i32;
+    let before = roots.partition_point(|&r| r < doc);
+    let prev_root = if before == 0 { -1 } else { roots[before - 1] };
+    let start = inner.partition_point(|&d| d <= prev_root);
+    let end = inner.partition_point(|&d| d < doc);
+    &inner[start..end.max(start)]
+}
+
+/// Math.min over doubles (NaN wins, -0.0 is below 0.0).
+fn java_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == 0.0 && b == 0.0 {
+        if a.is_sign_negative() { a } else { b }
+    } else {
+        a.min(b)
+    }
+}
+
+/// Math.max over doubles (NaN wins, 0.0 is above -0.0).
+fn java_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == 0.0 && b == 0.0 {
+        if a.is_sign_negative() { b } else { a }
+    } else {
+        a.max(b)
+    }
+}
+
+impl SortField {
+    /// The comparator's value of a root document from its inner documents
+    /// (MultiValueMode.select over parent and child docs): each child with
+    /// values counts towards max_children; MIN and MAX take a child's
+    /// lowest or highest value, SUM and AVG all of them; a root without
+    /// such children has the missing value.
+    fn nested_value(&self, data: &LeafData, local: usize, children: &[i32]) -> Result<SortValue, EsException> {
+        let max_children = self.nested.as_ref().map_or(i32::MAX, |n| n.max_children) as i64;
+        Ok(match &self.source {
+            Source::Numeric { data: nd, convert, mode, missing, .. } => {
+                // the first root document has no children (doAdvanceExact)
+                if local == 0 {
+                    return missing.clone();
+                }
+                if *mode == Mode::Median {
+                    return Err(EsException::illegal_argument("Unsupported sort mode: MEDIAN"));
+                }
+                let mut child_values: Vec<Vec<i64>> = Vec::new();
+                for &c in children {
+                    let stored: &[i64] = match data {
+                        LeafData::Numeric(v) => &v[c as usize],
+                        _ => &[],
+                    };
+                    if stored.is_empty() {
+                        continue;
+                    }
+                    if child_values.len() as i64 + 1 > max_children {
+                        break;
+                    }
+                    child_values.push(stored.iter().map(|&v| convert.apply(v)).collect::<Result<_, _>>()?);
+                }
+                if child_values.is_empty() {
+                    return missing.clone();
+                }
+                match self.ty {
+                    SortType::Long | SortType::Int => {
+                        let longs: Vec<Vec<i64>> = child_values.iter().map(|vs| vs.iter().map(|&v| nd.to_long(v)).collect()).collect();
+                        let v = match mode {
+                            Mode::Min => longs.iter().map(|vs| vs[0]).min().unwrap_or(i64::MAX),
+                            Mode::Max => longs.iter().map(|vs| vs[vs.len() - 1]).max().unwrap_or(i64::MIN),
+                            Mode::Sum | Mode::Avg => {
+                                let total = longs.iter().flatten().fold(0i64, |t, v| t.wrapping_add(*v));
+                                let count = longs.iter().map(Vec::len).sum::<usize>();
+                                if *mode == Mode::Avg && count > 1 {
+                                    java_round(total as f64 / count as f64)
+                                } else {
+                                    total
+                                }
+                            }
+                            Mode::Median => unreachable!("refused"),
+                        };
+                        if self.ty == SortType::Int {
+                            SortValue::Int(v as i32)
+                        } else {
+                            SortValue::Long(v)
+                        }
+                    }
+                    _ => {
+                        let doubles: Vec<Vec<f64>> =
+                            child_values.iter().map(|vs| vs.iter().map(|&v| nd.to_double(v)).collect()).collect();
+                        let v = match mode {
+                            Mode::Min => doubles.iter().fold(f64::INFINITY, |m, vs| java_min(m, vs[0])),
+                            Mode::Max => doubles.iter().fold(f64::NEG_INFINITY, |m, vs| java_max(m, vs[vs.len() - 1])),
+                            Mode::Sum | Mode::Avg => {
+                                let total = doubles.iter().flatten().fold(0.0, |t, v| t + v);
+                                let count = doubles.iter().map(Vec::len).sum::<usize>();
+                                if *mode == Mode::Avg {
+                                    total / count as f64
+                                } else {
+                                    total
+                                }
+                            }
+                            Mode::Median => unreachable!("refused"),
+                        };
+                        if self.ty == SortType::Float {
+                            SortValue::Float(v as f32)
+                        } else {
+                            SortValue::Double(v)
+                        }
+                    }
+                }
+            }
+            Source::Terms { max, missing, constant, .. } => {
+                // each child's lowest (highest) ordinal, then the lowest
+                // (highest) of those
+                let (ords, terms): (&[Vec<u64>], &[Vec<u8>]) = match data {
+                    LeafData::Terms(ords, terms) => (ords, terms),
+                    LeafData::Uninverted(data) => (&data.ords, &data.terms),
+                    _ => (&[], &[]),
+                };
+                let mut picked: Option<u64> = None;
+                let mut count = 0i64;
+                for &c in children {
+                    let child = match constant {
+                        // ConstantIndexFieldData: every document has the value
+                        Some(_) => Some(0),
+                        None => {
+                            let doc_ords = ords.get(c as usize).map_or(&[][..], Vec::as_slice);
+                            if *max { doc_ords.last().copied() } else { doc_ords.first().copied() }
+                        }
+                    };
+                    let Some(ord) = child else { continue };
+                    count += 1;
+                    if count > max_children {
+                        break;
+                    }
+                    picked = Some(match picked {
+                        None => ord,
+                        Some(p) if *max => p.max(ord),
+                        Some(p) => p.min(ord),
+                    });
+                }
+                let value = match (picked, constant) {
+                    (Some(_), Some(c)) => Some(c.clone()),
+                    (Some(o), None) => Some(terms[o as usize].clone()),
+                    (None, _) => None,
+                };
+                SortValue::Bytes(value.or_else(|| missing.clone()))
+            }
+            _ => return Err(EsException::internal("a nested sort on a field without field data values".to_string())),
+        })
+    }
+}
+
 /// GeoUtils.EARTH_MEAN_RADIUS (meters, WGS 84)
 const EARTH_MEAN_RADIUS: f64 = 6371008.7714;
 
@@ -2753,6 +3138,19 @@ impl ShardSort {
         // each comparator's leaf values, of every segment: field data loads
         // (and gets cached) even where no document matches
         let uninverts = self.fields.iter().any(|f| matches!(f.source, Source::Terms { uninvert: Some(_), .. }));
+        // each nested sort's root and inner documents by leaf, deleted
+        // ones included (the root filter's bitset, the inner weight's
+        // iterator)
+        let mut nested_docs: Vec<Option<(Vec<Vec<i32>>, Vec<Vec<i32>>)>> = Vec::with_capacity(self.fields.len());
+        for f in &self.fields {
+            nested_docs.push(match &f.nested {
+                Some(n) => Some((
+                    core_codec_lucene::search::matching_docs_with_deleted(reader, &n.root).map_err(EsException::from_error)?,
+                    core_codec_lucene::search::matching_docs_with_deleted(reader, &n.inner).map_err(EsException::from_error)?,
+                )),
+                None => None,
+            });
+        }
         for (li, leaf_hits) in by_leaf.iter().enumerate() {
             if leaf_hits.is_empty() && !uninverts {
                 continue;
@@ -2766,10 +3164,11 @@ impl ShardSort {
             for (i, h) in leaf_hits.iter().enumerate() {
                 let local = (h.doc - leaf.doc_base) as usize;
                 let mut values = Vec::with_capacity(self.fields.len());
-                for ((f, d), s) in self.fields.iter().zip(&data).zip(&scripted) {
-                    values.push(match s {
-                        Some(script_values) => script_values[i].clone(),
-                        None => f.value(d, local, h, shard_index)?,
+                for (((f, d), s), n) in self.fields.iter().zip(&data).zip(&scripted).zip(&nested_docs) {
+                    values.push(match (s, n) {
+                        (Some(script_values), _) => script_values[i].clone(),
+                        (None, Some((roots, inner))) => f.nested_value(d, local, nested_children(&roots[li], &inner[li], local))?,
+                        (None, None) => f.value(d, local, h, shard_index)?,
                     });
                 }
                 out.push(SortedHit { doc: h.doc, score: h.score, values });
@@ -3214,6 +3613,12 @@ pub fn to_wire(spec: &SortSpec) -> Result<es_transport::search::SortBuilder, EsE
     };
     Ok(match spec {
         SortSpec::Score(o) => SortBuilder::Score { order: order(*o) },
+        SortSpec::Field(f) if f.nested.is_some() => {
+            return Err(EsException::not_supported(format!(
+                "the [nested] option of the sort on [{}] over the transport protocol is not supported yet",
+                f.field
+            )))
+        }
         SortSpec::Field(f) => SortBuilder::Field {
             field: f.field.clone(),
             missing: match &f.missing {
@@ -3286,6 +3691,26 @@ pub fn raw(v: &SortValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_sort_parse_and_children() {
+        let node = es_data::json::parse(br#"[{"a.b":{"nested":{"path":"a","max_children":"2","nested":{"path":"a.c"}}}}]"#).unwrap();
+        let specs = parse_body(&node).unwrap();
+        let SortSpec::Field(f) = &specs[0] else { panic!("a field sort") };
+        let n = f.nested.as_ref().unwrap();
+        assert_eq!((n.path.as_deref(), n.max_children), (Some("a"), 2));
+        assert_eq!(n.nested.as_ref().unwrap().path.as_deref(), Some("a.c"));
+        let bad = es_data::json::parse(br#"[{"a.b":{"nested":{"path":"a","foo":1}}}]"#).unwrap();
+        let e = parse_body(&bad).unwrap_err();
+        assert_eq!(e.reason, "[1:37] [field_sort] failed to parse field [nested]");
+        assert_eq!(e.caused_by.unwrap().reason, "malformed nested sort format, unknown field name [foo]");
+        // roots 2 and 5; children 0, 1 of root 2 and 3, 4 of root 5
+        assert_eq!(nested_children(&[2, 5], &[0, 1, 3, 4], 2), &[0, 1]);
+        assert_eq!(nested_children(&[2, 5], &[0, 1, 3, 4], 5), &[3, 4]);
+        assert!(nested_children(&[2, 5], &[0, 1], 5).is_empty());
+        assert_eq!(java_min(0.0, -0.0).to_bits(), (-0.0f64).to_bits());
+        assert!(java_max(1.0, f64::NAN).is_nan());
+    }
 
     #[test]
     fn binary_doc_values_read_as_ordinals() {
@@ -3463,6 +3888,7 @@ mod tests {
                 },
                 format: ValueFormat::Raw,
                 shortcut: Shortcut::None,
+                nested: None,
             }],
         }
     }
