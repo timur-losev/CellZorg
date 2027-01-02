@@ -542,7 +542,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, d: bool, out: &mut Map<String, Valu
                 put("synthetic_source_keep", keep.as_str().into());
             }
             meta(e, d, &mut put);
-            if d || *index_options != m.default_text_index_options(e.position_increment_gap.is_some()) {
+            if d || *index_options != m.default_text_index_options(e.position_increment_gap.is_some() || e.index_phrases) {
                 put("index_options", index_options_name(*index_options).into());
             }
             if d || *term_vector != "no" {

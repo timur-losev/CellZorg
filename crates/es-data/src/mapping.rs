@@ -1393,7 +1393,7 @@ pub struct ModeDefaults {
     /// TextFieldMapper's `index_options` default is docs: a strictly
     /// columnar index mode that is not search-optimized, created on or
     /// after TEXT_INDEX_OPTIONS_DOCS_BY_DEFAULT_IN_COLUMNAR (and a field
-    /// configuring no position_increment_gap; index_phrases is refused here)
+    /// setting neither index_phrases nor position_increment_gap)
     pub text_docs_by_default: bool,
     /// DateFieldMapper.indexType: a logsdb index whose sort has @timestamp
     /// keeps that field in doc values with a skip index (under
@@ -2271,9 +2271,10 @@ impl Mapping {
 
     /// TextFieldMapper's `index_options` default: docs in the strictly
     /// columnar modes that are not search-optimized (positions where the
-    /// field configures position_increment_gap, which needs them).
-    pub fn default_text_index_options(&self, gap_configured: bool) -> IndexOptionsParam {
-        match self.mode.text_docs_by_default && !gap_configured {
+    /// field sets index_phrases or configures position_increment_gap,
+    /// which need them).
+    pub fn default_text_index_options(&self, needs_positions: bool) -> IndexOptionsParam {
+        match self.mode.text_docs_by_default && !needs_positions {
             true => IndexOptionsParam::Docs,
             false => IndexOptionsParam::Positions,
         }
@@ -2406,7 +2407,7 @@ impl Mapping {
             }
             if let LeafKind::Text { index_options, annotated: false, .. } = &mut f.kind {
                 if !f.echo.index_options_given {
-                    *index_options = m.default_text_index_options(f.echo.position_increment_gap.is_some());
+                    *index_options = m.default_text_index_options(f.echo.position_increment_gap.is_some() || f.echo.index_phrases);
                 }
                 if !f.echo.doc_values_given {
                     f.doc_values = m.mode.columnar.is_some();
@@ -5558,13 +5559,6 @@ fn parse_leaf(
                 pending.build(mpe(format!("Cannot use reserved field name [{}]", sub.full_path)));
             }
         }
-        // the sub-fields of a strictly columnar index's text field (its
-        // index_options default and columnar parse) are not ported
-        if (f.echo.index_phrases || f.echo.index_prefixes.is_some()) && pending.columnar.is_some() {
-            pending.unsupported(format!(
-                "[index_phrases] and [index_prefixes] on field [{full}] in a columnar index mode are not supported yet"
-            ));
-        }
     }
     // build-time checks
     let null_text = f.echo.null_value_text.clone();
@@ -6560,6 +6554,23 @@ mod tests {
         );
         // the timestamp is indexed only without a doc values skipper
         assert!(m.lookup("@timestamp").unwrap().index);
+        // text defaults to docs, or to positions with index_phrases (which
+        // the mapping then shows no index_options for); index_prefixes
+        // takes the field's options
+        let m = columnar(json!({"properties": {
+            "a": {"type": "text", "index_prefixes": {}},
+            "b": {"type": "text", "index_phrases": true}
+        }}))
+        .unwrap();
+        let opts = |f: &str| match &m.lookup(f).unwrap().kind {
+            LeafKind::Text { index_options, .. } => *index_options,
+            _ => unreachable!(),
+        };
+        assert_eq!((opts("a"), opts("b")), (IndexOptionsParam::Docs, IndexOptionsParam::Positions));
+        assert_eq!(
+            src(&m),
+            r#"{"_doc":{"properties":{"a":{"type":"text","index_prefixes":{"min_chars":2,"max_chars":5}},"b":{"type":"text","index_phrases":true}}}}"#
+        );
         // outside a columnar index the sub-parameters are refused
         let e = Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "nullability": false}}})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: parameter [nullability] can only be used in columnar index modes");
