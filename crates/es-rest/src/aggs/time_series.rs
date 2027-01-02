@@ -188,6 +188,7 @@ pub(crate) fn unscored_constant(q: &Query, boost: f32) -> Option<f32> {
         | Query::TermSet { .. }
         | Query::FieldExists { .. }
         | Query::SortedNumericRange { .. }
+        | Query::IndexSortRange { .. }
         | Query::DocValues { .. }
         | Query::BinaryDocValues { .. }
         | Query::Automaton { .. }

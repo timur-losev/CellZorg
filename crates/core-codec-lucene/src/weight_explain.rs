@@ -316,6 +316,7 @@ fn explain_in(
         | Query::DocValues { .. }
         | Query::BinaryDocValues { .. }
         | Query::SortedNumericRange { .. }
+        | Query::IndexSortRange { .. }
         | Query::LongRange { .. }
         | Query::IntRange { .. }
         | Query::PointRange { .. }
@@ -822,7 +823,9 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         // LongPoint / IntPoint ranges print their numbers
         Query::LongRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
         Query::IntRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
-        Query::SortedNumericRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
+        Query::SortedNumericRange { field: f, lo, hi } | Query::IndexSortRange { field: f, lo, hi, .. } => {
+            format!("{}[{lo} TO {hi}]", prefix(f, field))
+        }
         Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::query_string(q, field),
         // IndexOrDocValuesQuery.toString
         Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { index, dv }) => format!(

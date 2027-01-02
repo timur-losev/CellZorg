@@ -1066,6 +1066,13 @@ impl IndexService {
         self.metadata.lock().unwrap().clone()
     }
 
+    /// IndexSortConfig.hasPrimarySortOnField: the field the index sort
+    /// (configured, or the index mode's default) sorts by first
+    pub fn primary_sort_field(&self) -> Option<String> {
+        let meta = self.metadata.lock().unwrap();
+        index_sort_specs(&meta).ok()?.into_iter().next().map(|s| s.field)
+    }
+
     /// IndexMetadata.isSystem
     pub fn is_system(&self) -> bool {
         self.metadata.lock().unwrap().system

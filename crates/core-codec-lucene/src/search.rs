@@ -24,6 +24,8 @@
 //   lucene/core/src/java/org/apache/lucene/search/SortedSetDocValuesRangeQuery.java
 //   lucene/core/src/java/org/apache/lucene/document/{SortedNumericDocValuesField,
 //   SortedNumericDocValuesRangeQuery}.java (newSlowRangeQuery, newSlowExactQuery)
+//   lucene/core/src/java/org/apache/lucene/search/IndexSortSortedNumericDocValuesRangeQuery.java
+//     (createWeight: the fallback weight on a segment not sorted on the field)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
 //   lucene/join/src/java/org/apache/lucene/search/join/ToChildBlockJoinQuery.java
 //   lucene/core/src/java/org/apache/lucene/search/{TwoPhaseIterator,ConjunctionDISI,
@@ -686,6 +688,14 @@ pub enum Query {
     /// FieldExistsQuery for the whole long range, nothing when lo > hi,
     /// the skippers' global bounds) match the same docs.
     SortedNumericRange { field: String, lo: i64, hi: i64 },
+    /// IndexSortSortedNumericDocValuesRangeQuery: the documents with a
+    /// value within [lo, hi] (inclusive), the fallback query's (over the
+    /// points and doc values, IntField and LongField.newExactQuery's, or
+    /// a range query's over an index sorted on the field); constant
+    /// score. JVM artifact: the binary search over the doc values of a
+    /// segment sorted on the field, and the count from the points, find
+    /// the same documents the fallback finds, so the fallback answers.
+    IndexSortRange { field: String, lo: i64, hi: i64, fallback: Box<Query> },
     /// LongDistanceFeatureQuery (LongField.newDistanceFeatureQuery, built
     /// by `distance_feature::long_query`): on a segment with points for
     /// the field, the docs with a NUMERIC or SORTED_NUMERIC value, scored
@@ -1591,6 +1601,8 @@ pub(crate) fn build_scorers(
         }
         Query::MultiTerm { .. } | Query::Custom(_) => return Err(not_rewritten()),
         Query::ConstantScore(inner) => build_scorers(reader, inner, sim, 1.0, out)?,
+        // its weight: the fallback's, created with the boost
+        Query::IndexSortRange { fallback, .. } => build_scorers(reader, fallback, sim, boost, out)?,
         Query::Bool { must, should, must_not, filter, .. } => {
             for sub in must.iter().chain(should).chain(must_not).chain(filter) {
                 build_scorers(reader, sub, sim, boost, out)?;
@@ -1912,6 +1924,8 @@ pub(crate) fn has_scorer(
         }
         Query::Boost { query, boost: b } => has_scorer(seg, query, scorers, b * boost, None)?,
         Query::ConstantScore(inner) => has_scorer(seg, inner, scorers, 1.0, None)?,
+        // the fallback weight's scorer supplier
+        Query::IndexSortRange { fallback, .. } => has_scorer(seg, fallback, scorers, boost, None)?,
         // a FilterScorer: the wrapped query's scorer
         Query::FunctionScore { query, function } => {
             let boost = if function.0.keeps_boost() { 1.0 } else { boost };
@@ -2028,6 +2042,8 @@ pub(crate) fn eval_leaf(
         Query::ConstantScore(inner) => {
             Ok(eval_leaf(seg, inner, scorers, 1.0)?.into_keys().map(|d| (d, boost)).collect())
         }
+        // the fallback weight's scorer (its constant score the boost)
+        Query::IndexSortRange { fallback, .. } => eval_leaf(seg, fallback, scorers, boost),
         Query::MatchNone => Ok(Matches::new()),
         // a ConstantScoreWeight over a TwoPhaseIterator of every document
         Query::Predicate(p) => Ok(p.filter(seg, 0..seg.max_doc)?.into_iter().map(|d| (d, boost)).collect()),
@@ -2581,7 +2597,10 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
         Query::DocScores(by_segment) => by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()).map(|d| d.len() as u64),
         // the approximation's cost
         Query::DocFreqs(d) => d.by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()).map(|_| d.costs.get(&seg.seg_name).copied().unwrap_or(0)),
-        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => match leaf_cost(seg, inner)? {
+        Query::ConstantScore(inner)
+        | Query::Boost { query: inner, .. }
+        | Query::FunctionScore { query: inner, .. }
+        | Query::IndexSortRange { fallback: inner, .. } => match leaf_cost(seg, inner)? {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         },
@@ -2770,6 +2789,23 @@ mod tests {
         assert!(!bool_of(vec![], vec![], vec![Query::MatchAll]).rewrites_to_match_all());
         assert!(!bool_of(vec![Query::MatchAll], vec![Query::MatchAll], vec![]).rewrites_to_match_all());
         assert!(!Query::MatchNone.rewrites_to_match_all());
+    }
+
+    #[test]
+    fn index_sort_range_rewrites() {
+        use crate::rewrite::rewrite;
+        let wrap = |lo, hi, fallback| Query::IndexSortRange { field: "v".into(), lo, hi, fallback: Box::new(fallback) };
+        let exact = Query::LongRange { field: "v".into(), lo: 3, hi: 3 };
+        // its own rewrite while the fallback's is
+        assert_eq!(rewrite(&wrap(3, 3, exact.clone())), wrap(3, 3, exact));
+        assert_eq!(rewrite(&wrap(i64::MIN, i64::MAX, Query::MatchNone)), Query::FieldExists { field: "v".into() });
+        // a fallback rewritten to match all documents
+        let all = Query::Bool { must: vec![Query::MatchAll], should: vec![], must_not: vec![], filter: vec![], minimum_should_match: 0 };
+        assert_eq!(rewrite(&wrap(0, 1, all)), Query::MatchAll);
+        assert_eq!(
+            crate::weight_explain::query_string(&wrap(3, 4, Query::MatchNone), "", &crate::weight_explain::PlainText),
+            "v:[3 TO 4]"
+        );
     }
 
     #[test]

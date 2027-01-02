@@ -1458,6 +1458,9 @@ fn visit_bounds(query: &Query, field: &str, f: &mut impl FnMut(i64, i64)) {
         }
         Query::ConstantScore(q) => visit_bounds(q, field, f),
         Query::Boost { query, .. } | Query::FunctionScore { query, .. } => visit_bounds(query, field, f),
+        // IndexSortSortedNumericDocValuesRangeQuery.visit: itself, a leaf
+        // the visitor does not read, then its fallback
+        Query::IndexSortRange { fallback, .. } => visit_bounds(fallback, field, f),
         Query::Custom(c) => {
             if let Some(now) = c.0.as_any().downcast_ref::<crate::query_analyzer::DateRangeIncludingNow>() {
                 visit_bounds(&now.0, field, f);
@@ -1851,7 +1854,7 @@ fn unwrap_constant_score(q: Query) -> Query {
 /// points query)
 fn range_field(q: &Query) -> Option<&str> {
     match q {
-        Query::ConstantScore(inner) => range_field(inner),
+        Query::ConstantScore(inner) | Query::IndexSortRange { fallback: inner, .. } => range_field(inner),
         Query::LongRange { field, .. }
         | Query::IntRange { field, .. }
         | Query::PointRange { field, .. }
@@ -1888,7 +1891,6 @@ fn union(reader: &mut IndexReader, query: &Query, extra: &Query) -> Result<Resul
 const COUNTING_WEIGHTS: &[&str] = &[
     "BooleanQuery",
     "SortedSetDocValuesRangeQuery",
-    "IndexSortSortedNumericDocValuesRangeQuery",
     "MergedPointRangeQuery",
     "KnnScoreDocQuery",
     "RankDocsQuery",
@@ -1931,6 +1933,47 @@ fn constant_count(leaf: &mut core_codec_lucene::reader::Leaf, q: &Query, text: &
         ("ConstantScoreQuery", Query::ConstantScore(inner)) => {
             let inner = (**inner).clone();
             return constant_count(leaf, &inner, text);
+        }
+        // IndexSortSortedNumericDocValuesRangeQuery.count: without
+        // deletions, 0 for crossed bounds; on a leaf sorted first on the
+        // field, the count of the points' doc range where every document
+        // holds one point (one dimension of ints or longs), else of the
+        // sort's binary search where the sort is over ints or longs and
+        // every document has a point or the sort's missing value falls
+        // outside the range; else the fallback weight's count
+        ("IndexSortSortedNumericDocValuesRangeQuery", Query::IndexSortRange { field, lo, hi, fallback }) => {
+            if !deletions && lo > hi {
+                return Ok(Ok(true));
+            }
+            let sort = seg.index_sort.first().filter(|s| s.field() == field).cloned();
+            if let (false, Some(sort)) = (deletions, sort) {
+                let meta = seg.point_meta(field).map_err(super::internal)?;
+                let dense = meta.as_ref().is_some_and(|m| m.doc_count as i64 == max_doc);
+                let bkd = dense
+                    && meta.as_ref().is_some_and(|m| {
+                        m.num_dims == 1 && matches!(m.bytes_per_dim, 4 | 8) && m.point_count == m.doc_count as u64
+                    });
+                if bkd {
+                    return Ok(Ok(true));
+                }
+                use core_codec_lucene::index_sort::{NumericMissing, NumericType, SortField};
+                let missing = match &sort {
+                    SortField::SortedNumeric { numeric_type: NumericType::Int | NumericType::Long, missing, .. } => match missing {
+                        None => Some(0),
+                        Some(NumericMissing::Int(v)) => Some(*v as i64),
+                        Some(NumericMissing::Long(v)) => Some(*v),
+                        Some(_) => None,
+                    },
+                    _ => None,
+                };
+                if let Some(missing) = missing {
+                    if dense || missing < *lo || missing > *hi {
+                        return Ok(Ok(true));
+                    }
+                }
+            }
+            let fallback = (**fallback).clone();
+            return constant_count(leaf, &fallback, text);
         }
         ("FieldExistsQuery", Query::FieldExists { field }) => {
             let Some(info) = seg.field(field).cloned() else {

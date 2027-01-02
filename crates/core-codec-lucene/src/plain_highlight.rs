@@ -342,6 +342,7 @@ impl Extractor<'_> {
             | Query::DocValues { .. }
             | Query::BinaryDocValues { .. }
             | Query::SortedNumericRange { .. }
+            | Query::IndexSortRange { .. }
             | Query::LongDistanceFeature { .. }
             | Query::LatLonDistanceFeature { .. }
             | Query::LatLon(_) => {}

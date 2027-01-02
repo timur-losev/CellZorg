@@ -11,6 +11,7 @@
 //   lucene/core/src/java/org/apache/lucene/search/{PhraseQuery,
 //     MultiPhraseQuery}.java (rewrite)
 //   lucene/core/src/java/org/apache/lucene/search/IndexOrDocValuesQuery.java (rewrite)
+//   lucene/core/src/java/org/apache/lucene/search/IndexSortSortedNumericDocValuesRangeQuery.java (rewrite)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ToChildBlockJoinQuery}.java (rewrite)
 //   lucene/core/src/java/org/apache/lucene/search/MultiTermQuery.java (rewrite: multi_term.rs)
 //   lucene/core/src/java/org/apache/lucene/search/BooleanQuery.java (Builder.add: the
@@ -131,6 +132,15 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
             minimum_should_match: 0,
         }),
         Query::ConstantScore(inner) => constant_score_once(inner, cx)?,
+        // IndexSortSortedNumericDocValuesRangeQuery.rewrite: every long, a
+        // FieldExistsQuery; a fallback rewritten to MatchAllDocsQuery,
+        // that; else the query over its rewritten fallback
+        Query::IndexSortRange { field, lo: i64::MIN, hi: i64::MAX, .. } => Some(Query::FieldExists { field: field.clone() }),
+        Query::IndexSortRange { field, lo, hi, fallback } => match rewrite_once(fallback, cx)? {
+            None => None,
+            Some(Query::MatchAll) => Some(Query::MatchAll),
+            Some(r) => Some(Query::IndexSortRange { field: field.clone(), lo: *lo, hi: *hi, fallback: Box::new(r) }),
+        },
         Query::Boost { query, boost } => boost_once(query, *boost, cx)?,
         Query::DisMax { disjuncts, tie_breaker } => dis_max_once(disjuncts, *tie_breaker, cx)?,
         Query::Covering { queries, minimum } if minimum.0.constant().is_some() => crate::covering::rewrite_constant(queries, minimum),

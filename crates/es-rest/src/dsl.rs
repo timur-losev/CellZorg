@@ -439,6 +439,9 @@ pub struct FieldMap {
     /// a time_series index: only its mappings hold the _tsid and
     /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
     pub time_series: bool,
+    /// IndexSortConfig's primary sort field (SearchExecutionContext
+    /// .indexSortedOnField), if the index is sorted
+    pub primary_sort: Option<String>,
     /// SearchExecutionContext.dimensionFields: the field mappers whose type
     /// is a dimension (MappedFieldType.isDimension), by name
     pub dimensions: Vec<String>,
@@ -509,10 +512,7 @@ pub struct FieldMap {
     /// Build the wrappers Elasticsearch's queries carry that only the
     /// percolator's QueryAnalyzer tells apart from the query they wrap
     /// (the searcher rewrites them away): a date range that reads `now`
-    /// as DateRangeIncludingNowQuery (DateFieldType.handleNow), an exact
-    /// numeric term over points and doc values as
-    /// IndexSortSortedNumericDocValuesRangeQuery
-    /// (IntField and LongField.newExactQuery)
+    /// as DateRangeIncludingNowQuery (DateFieldType.handleNow)
     pub analysis_wrappers: bool,
     /// PercolateSearchExecutionContext.fieldExistsInIndex: every field
     /// may exist in the index, so field patterns expand to every mapped
@@ -905,6 +905,25 @@ impl FieldTypes<'_> {
     pub fn has_nested(&self) -> bool {
         let FieldTypes::Mapping(m) = self;
         !m.nested.is_empty()
+    }
+
+    /// The integer, long and date types' range queries over a field with
+    /// doc values where SearchExecutionContext.canUseIndexSortRangeQuery
+    /// (the index sorted first on the field, no nested mappings): an
+    /// IndexSortSortedNumericDocValuesRangeQuery around the range over
+    /// points or doc values; any other query as it is.
+    pub(crate) fn index_sort_range(&self, field: &str, q: Query) -> Query {
+        let FieldTypes::Mapping(m) = self;
+        let sorted = m.primary_sort.as_deref() == Some(field) && !self.has_nested();
+        if !sorted || !self.mapped(field).is_some_and(|f| f.doc_values) {
+            return q;
+        }
+        let (lo, hi) = match &q {
+            Query::IntRange { lo, hi, .. } => (*lo as i64, *hi as i64),
+            Query::LongRange { lo, hi, .. } | Query::SortedNumericRange { lo, hi, .. } => (*lo, *hi),
+            _ => return q,
+        };
+        Query::IndexSortRange { field: field.into(), lo, hi, fallback: Box::new(q) }
     }
 
     /// The nested object at `path` (NestedLookup.getNestedMappers().get)
@@ -2760,7 +2779,8 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 FieldKind::Number(t) => {
                     let points = field_lookup(field, types)? == Lookup::Terms;
                     let bounds = range_bounds(o);
-                    crate::number_query::range_query(t, field, bounds.from, bounds.to, points).map_err(to_query_failure)?
+                    let q = crate::number_query::range_query(t, field, bounds.from, bounds.to, points).map_err(to_query_failure)?;
+                    number_index_sort_range(t, field, q, types)
                 }
                 FieldKind::Ip => {
                     let bounds = range_bounds(o);
@@ -3512,10 +3532,9 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             // .newExactQuery, an IndexSortSortedNumericDocValuesRangeQuery;
             // FloatField and DoubleField's exact query, and half_float's,
             // is the IndexOrDocValuesQuery alone
-            let FieldTypes::Mapping(m) = types;
             let wrapped = matches!(t, NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long | NumberType::ScaledFloat(_));
             let exact = wrapped && points && types.mapped(field).is_some_and(|f| f.doc_values);
-            Ok(if m.analysis_wrappers && exact && q != Query::MatchNone { crate::query_analyzer::index_sort_exact(q) } else { q })
+            Ok(if exact { crate::number_query::index_sort_exact(field, q) } else { q })
         }
         FieldKind::Date(formatter, resolution) => date_term(field, value, formatter, resolution, field_lookup(field, types)?, Some(types)),
         FieldKind::Boolean => {
@@ -3665,9 +3684,14 @@ fn date_term(
     let parser = date_math_parser(formatter, None, value.is_number());
     let lo = date_bound(value, false, parser, resolution, now).map_err(to_query_failure)?;
     let hi = date_bound(value, true, parser, resolution, now).map_err(to_query_failure)?;
-    Ok(match lookup {
+    let q = match lookup {
         Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
         Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
+    };
+    // DateFieldType.termQuery is its rangeQuery over the one value
+    Ok(match now {
+        Some(types) => types.index_sort_range(field, q),
+        None => q,
     })
 }
 
@@ -3768,6 +3792,19 @@ pub(crate) fn to_query_failure(e: DslError) -> DslError {
 /// BooleanFieldMapper.Values: the indexed term of a boolean.
 fn boolean_term(b: bool) -> Vec<u8> {
     if b { b"T".to_vec() } else { b"F".to_vec() }
+}
+
+/// NumberType.rangeQuery of INTEGER (BYTE and SHORT through it) and LONG
+/// (scaled_float through it): the range wrapped for an index sorted on
+/// the field (FieldTypes::index_sort_range); the floating point types'
+/// ranges as they are.
+fn number_index_sort_range(t: NumberType, field: &str, q: Query, types: &FieldTypes) -> Query {
+    match t {
+        NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long | NumberType::ScaledFloat(_) => {
+            types.index_sort_range(field, q)
+        }
+        _ => q,
+    }
 }
 
 /// MappedFieldType.defaultTermsQuery: a constant-score disjunction of the
@@ -3997,9 +4034,13 @@ fn date_range(
     let query = if lo > hi {
         Query::MatchNone
     } else {
-        match lookup {
+        let q = match lookup {
             Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
             Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
+        };
+        match now {
+            Some(types) => types.index_sort_range(field, q),
+            None => q,
         }
     };
     // handleNow: JavaDateMathParser read the request's time for a bound
@@ -4045,7 +4086,7 @@ pub(crate) fn text_range_query(
         }
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
-            crate::number_query::range_query(t, field, bounds.from, bounds.to, points)
+            crate::number_query::range_query(t, field, bounds.from, bounds.to, points).map(|q| number_index_sort_range(t, field, q, types))
         }
         FieldKind::Ip => {
             crate::ip_query::range_query(field, bounds.from, bounds.to, field_lookup(field, types)?)

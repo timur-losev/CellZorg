@@ -328,6 +328,7 @@ pub fn children(q: &Query) -> Vec<&Query> {
         Query::ToParentBlockJoin { child, .. } => vec![child],
         Query::ToChildBlockJoin { parent, .. } => vec![parent],
         Query::FunctionScore { query, .. } => vec![query],
+        Query::IndexSortRange { fallback, .. } => vec![fallback],
         Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { index, dv }) => vec![index, dv],
         _ => Vec::new(),
     }
@@ -518,6 +519,8 @@ fn leaf_calls(
         Query::FunctionScore { query, .. } => leaf_calls(seg, query, needs_scores, away, extra, out)?,
         Query::DocValues { field, .. } | Query::BinaryDocValues { field, .. } => doc_values(seg, field, out),
         Query::SortedNumericRange { field, lo, hi } => sorted_numeric_range(seg, field, *lo, *hi, out)?,
+        // the fallback weight answers (an index sorted on the field aside)
+        Query::IndexSortRange { fallback, .. } => leaf_calls(seg, fallback, needs_scores, away, extra, out)?,
         Query::LongDistanceFeature { field, .. } | Query::LatLonDistanceFeature { field, .. } => {
             // the scorer supplier reads the points, then the doc values
             if has_points(seg, field) {

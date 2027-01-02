@@ -65,6 +65,7 @@ pub fn class_name(q: &Query) -> Option<&'static str> {
         Query::DisMax { .. } => "DisjunctionMaxQuery",
         Query::Covering { .. } => "CoveringQuery",
         Query::SortedNumericRange { .. } => "SortedNumericDocValuesRangeQuery",
+        Query::IndexSortRange { .. } => "IndexSortSortedNumericDocValuesRangeQuery",
         Query::LongDistanceFeature { .. } => "LongDistanceFeatureQuery",
         Query::LatLonDistanceFeature { .. } => "LatLonPointDistanceFeatureQuery",
         Query::LatLon(l) => l.class_name(),

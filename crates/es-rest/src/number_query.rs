@@ -34,7 +34,10 @@
 // JVM artifact: IndexOrDocValuesQuery (points or doc values, whichever is
 // cheaper) is one query here, the point query, and so is the
 // IndexSortSortedNumericDocValuesRangeQuery an index sorted on the field
-// wraps around it (a faster way to the same docs).
+// wraps around a range (a faster way to the same docs). An exact integer
+// or long term keeps the one IntField and LongField.newExactQuery build
+// on any index (index_sort_exact), which profiles and percolator
+// analysis name.
 
 use core_codec_lucene::half_float::{self, half_float_to_sortable_short};
 use core_codec_lucene::numeric_points::{
@@ -366,6 +369,19 @@ fn finite_float(ty: &str, f: f32, rounded: f32) -> Result<f32, DslError> {
     } else {
         Err(illegal_argument(format!("[{ty}] supports only finite values, but got [{}]", java_float(f))))
     }
+}
+
+/// IntField and LongField.newExactQuery: the
+/// IndexSortSortedNumericDocValuesRangeQuery around the exact query over
+/// the points and doc values (an IndexOrDocValuesQuery, which the point
+/// range stands for); any other query as it is.
+pub(crate) fn index_sort_exact(field: &str, q: Query) -> Query {
+    let (lo, hi) = match &q {
+        Query::IntRange { lo, hi, .. } => (*lo as i64, *hi as i64),
+        Query::LongRange { lo, hi, .. } => (*lo, *hi),
+        _ => return q,
+    };
+    Query::IndexSortRange { field: field.into(), lo, hi, fallback: Box::new(q) }
 }
 
 /// NumberType.termQuery: over the points, or (`points` false) the doc

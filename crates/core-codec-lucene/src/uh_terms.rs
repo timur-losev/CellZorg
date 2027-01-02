@@ -296,6 +296,14 @@ impl Walker<'_> {
                     }
                 }
             }
+            // IndexSortSortedNumericDocValuesRangeQuery.visit: itself as a
+            // leaf, then its fallback
+            Query::IndexSortRange { field, fallback, .. } => {
+                if v.accept_field(field) {
+                    v.visit_leaf(LeafKind::Other);
+                    self.visit(fallback, v)?;
+                }
+            }
             Query::ConstantScore(inner) => {
                 if v.sub_visitor(Occur::Filter, false) {
                     self.visit(inner, v)?;

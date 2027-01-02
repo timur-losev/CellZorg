@@ -88,36 +88,6 @@ pub(crate) fn including_now(q: Query) -> Query {
 }
 
 // ---------------------------------------------------------------------------
-// IndexSortSortedNumericDocValuesRangeQuery
-
-/// IndexSortSortedNumericDocValuesRangeQuery over the
-/// IndexOrDocValuesQuery an exact integer or long term builds
-/// (IntField and LongField.newExactQuery): the searcher reads the fallback
-/// query on an index not sorted by the field. JVM artifact: the shortcut
-/// over a sorted index changes no hit, so only the visit is kept.
-#[derive(Debug)]
-pub(crate) struct IndexSortExact(pub(crate) Query);
-
-impl ReaderRewrite for IndexSortExact {
-    fn rewrite(&self, _reader: &mut IndexReader) -> Result<Query, BoxErr> {
-        Ok(self.0.clone())
-    }
-
-    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
-        other.as_any().downcast_ref::<IndexSortExact>().is_some_and(|o| o.0 == self.0)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-/// XField.newExactQuery: the exact query wrapped
-pub(crate) fn index_sort_exact(q: Query) -> Query {
-    Query::Custom(CustomQuery(Arc::new(IndexSortExact(q))))
-}
-
-// ---------------------------------------------------------------------------
 // NamedMatches.NamedQuery
 
 /// NamedMatches.NamedQuery: a named query in a context that rewrites to
@@ -407,6 +377,12 @@ impl Analyzer<'_> {
                 let (lower, upper) = (sortable_long(*lo), sortable_long(*hi));
                 self.point_query(v, field, Leaf::Point(field.clone(), lower, upper))?;
             }
+            // IndexSortSortedNumericDocValuesRangeQuery.visit: the query
+            // itself a leaf, then the fallback query
+            Query::IndexSortRange { fallback, .. } => {
+                self.leaf(v, Leaf::Other)?;
+                self.visit(fallback, v)?;
+            }
             Query::IntRange { field, lo, hi } => {
                 let (lower, upper) = (sortable_int(*lo), sortable_int(*hi));
                 self.point_query(v, field, Leaf::Point(field.clone(), lower, upper))?;
@@ -554,11 +530,6 @@ impl Analyzer<'_> {
                     // which isVerified does not take as verified
                     let s = self.sub(v, Occur::Must, Parent::of(false));
                     self.visit(&named.query, s)?;
-                } else if let Some(exact) = c.0.as_any().downcast_ref::<IndexSortExact>() {
-                    // IndexSortSortedNumericDocValuesRangeQuery.visit: the
-                    // query itself a leaf, then the fallback query
-                    self.leaf(v, Leaf::Other)?;
-                    self.visit(&exact.0, v)?;
                 } else if let Some(blended) = c.0.as_any().downcast_ref::<crate::blended_term_query::BlendedTermQuery>() {
                     // BlendedTermQuery.visit (every field accepted): the
                     // terms under a SHOULD sub-visitor
