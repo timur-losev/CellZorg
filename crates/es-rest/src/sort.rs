@@ -254,6 +254,7 @@ pub struct GeoDistanceSort {
     pub mode: Option<Mode>,
     pub validation: Option<GeoValidation>,
     pub ignore_unmapped: bool,
+    pub nested: Option<NestedSort>,
 }
 
 /// One sort entry: ScoreSortBuilder, FieldSortBuilder or
@@ -283,6 +284,7 @@ pub struct ScriptSort {
     pub ty: ScriptSortType,
     pub order: Order,
     pub mode: Option<Mode>,
+    pub nested: Option<NestedSort>,
 }
 
 const SCRIPT_SORT_FIELDS: &[&str] = &["script", "type", "order", "mode", "nested"];
@@ -391,6 +393,7 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
     let (mut script, mut number) = (None, None);
     let mut order = Order::Asc;
     let mut mode: Option<(Mode, &JNode)> = None;
+    let mut nested = None;
     for (k, v) in fields {
         if !SCRIPT_SORT_FIELDS.contains(&k.as_str()) {
             return Err(xcp(v.key.unwrap_or(at(v)), unknown_field(NAME, k, SCRIPT_SORT_FIELDS)));
@@ -403,6 +406,11 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
         };
         if !supported {
             return Err(xcp(at(v), format!("[{NAME}] {k} doesn't support values of type: {}", v.val.token_name())));
+        }
+        if k == "nested" {
+            // its setter may be queued; the value is parsed as it comes
+            nested = Some(parse_nested_sort(v).map_err(|(loc, e)| xcp(loc, format!("[{NAME}] failed to parse field [nested]")).with_cause(e))?);
+            continue;
         }
         let text = || match &v.val {
             JVal::Str(s) => s.clone(),
@@ -422,7 +430,7 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
                 }
                 "order" => order = Order::from_text(&text())?,
                 "mode" => mode = Some((Mode::from_text(&text())?, v)),
-                _ => return Err(EsException::not_supported("the [nested] option of a [_script] sort is not supported yet")),
+                _ => unreachable!("declared"),
             }
             Ok(())
         })();
@@ -453,7 +461,7 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
     if !missing.is_empty() {
         return Err(EsException::illegal_argument(format!("Required [{}]", missing.join(", "))));
     }
-    Ok(ScriptSort { script: script.expect("checked"), ty: number.expect("checked"), order, mode: mode.map(|(m, _)| m) })
+    Ok(ScriptSort { script: script.expect("checked"), ty: number.expect("checked"), order, mode: mode.map(|(m, _)| m), nested })
 }
 
 /// ObjectParser.parse on a value that is not START_OBJECT: the parser moves
@@ -496,6 +504,7 @@ fn parse_geo_distance(node: &JNode) -> Result<GeoDistanceSort, EsException> {
         mode: None,
         validation: None,
         ignore_unmapped: false,
+        nested: None,
     };
     let reset = |field_name: &Option<String>, name: &str, v: &JNode| match field_name {
         Some(f) if f != name => Err(EsException::parsing(
@@ -511,9 +520,8 @@ fn parse_geo_distance(node: &JNode) -> Result<GeoDistanceSort, EsException> {
                 parse_geo_points(items, &mut points)?;
                 field_name = Some(name.clone());
             }
-            JVal::Obj(_) if name == "nested" => {
-                return Err(EsException::not_supported("the [nested] option of a [_geo_distance] sort is not supported yet"))
-            }
+            // NestedSortBuilder.fromXContent, its failure unwrapped
+            JVal::Obj(_) if name == "nested" => g.nested = Some(parse_nested_sort(v).map_err(|(_, e)| e)?),
             JVal::Obj(_) => {
                 reset(&field_name, name, v)?;
                 field_name = Some(name.clone());
@@ -1207,6 +1215,9 @@ enum Source {
         /// the collector scores the documents (the sort has a _score
         /// entry, or track_scores): else the script's _score reads 0
         scores: bool,
+        /// the value mode (sortMode, else MAX descending and MIN
+        /// ascending), which only a nested context's children use
+        mode: Mode,
     },
     /// GeoDistanceSortBuilder's comparator source: each of a doc's points'
     /// distances to each of the sort's points, reduced by the mode; a doc
@@ -1492,7 +1503,7 @@ pub fn build(
             SortSpec::GeoDistance(g) => {
                 build_geo_distance(g, mapping, types, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
             }
-            SortSpec::Script(s) => build_script(s, types)?,
+            SortSpec::Script(s) => build_script(s, types, index, uuid, nested_scope)?,
         });
     }
     if fields.len() == 1 && fields[0].ty == SortType::Score && !fields[0].reverse {
@@ -1625,14 +1636,7 @@ fn build_mapped(
             None
         }
         Some(ns) => {
-            // validateMaxChildrenExistOnlyInTopLevelNestedSort
-            let mut child = ns.nested.as_deref();
-            while let Some(c) = child {
-                if c.max_children != i32::MAX {
-                    return Err(shard_exception("max_children is only supported on top level of nested sort".into()));
-                }
-                child = c.nested.as_deref();
-            }
+            check_nested_max_children(ns, &shard_exception)?;
             resolve_nested(ns, types, nested_scope, &shard_exception)?
         }
     };
@@ -1718,6 +1722,18 @@ fn build_mapped(
     let mut sort_field = build_resolved(f, resolved, Some((mapping, flattened_key)), None, index, uuid)?;
     sort_field.nested = nested.map(Box::new);
     Ok(sort_field)
+}
+
+/// FieldSortBuilder.validateMaxChildrenExistOnlyInTopLevelNestedSort
+fn check_nested_max_children(nested: &NestedSort, shard_exception: &dyn Fn(String) -> EsException) -> Result<(), EsException> {
+    let mut child = nested.nested.as_deref();
+    while let Some(c) = child {
+        if c.max_children != i32::MAX {
+            return Err(shard_exception("max_children is only supported on top level of nested sort".into()));
+        }
+        child = c.nested.as_deref();
+    }
+    Ok(())
 }
 
 /// SortBuilder.resolveNested: the root documents are the nested scope's
@@ -2060,8 +2076,23 @@ fn check_fielddata(resolved: &Resolved, index: &str) -> Result<(), EsException> 
 /// version script's values are bytes too, those it does not give as
 /// bytes encoded by the version field type's format; a doc without one
 /// sorts last (the comparator source's null missing value).
-fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortField, EsException> {
+fn build_script(
+    s: &ScriptSort,
+    types: &crate::dsl::FieldMap,
+    index: &str,
+    uuid: &str,
+    nested_scope: Option<&str>,
+) -> Result<SortField, EsException> {
     use crate::script_score::ScriptContext;
+    let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
+    // fieldComparatorSource: the nested context first
+    let nested = match &s.nested {
+        Some(ns) => {
+            check_nested_max_children(ns, &shard_exception)?;
+            resolve_nested(ns, types, nested_scope, &shard_exception)?
+        }
+        None => None,
+    };
     let context = match s.ty {
         ScriptSortType::Number => ScriptContext::NumberSort,
         ScriptSortType::String => ScriptContext::StringSort,
@@ -2076,11 +2107,18 @@ fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortFiel
         name: Some("_script".to_string()),
         ty: if s.ty == ScriptSortType::Number { SortType::Double } else { SortType::String },
         reverse: s.order == Order::Desc,
-        missing_last: s.ty == ScriptSortType::Version && s.order != Order::Desc,
-        source: Source::Script { script: std::sync::Arc::new(script), ty: s.ty, scores: false },
+        // BytesRefFieldComparatorSource with no missing value: last
+        // (a root without children, the only document without a value)
+        missing_last: s.ty != ScriptSortType::Number && s.order != Order::Desc,
+        source: Source::Script {
+            script: std::sync::Arc::new(script),
+            ty: s.ty,
+            scores: false,
+            mode: s.mode.unwrap_or(if s.order == Order::Desc { Mode::Max } else { Mode::Min }),
+        },
         format: ValueFormat::Raw,
         shortcut: Shortcut::None,
-        nested: None,
+        nested: nested.map(Box::new),
     })
 }
 
@@ -2128,6 +2166,12 @@ fn build_geo_distance(
     // IndexGeoPointFieldData, never LatLonPointIndexFieldData: the
     // distances as doubles)
     if let Some(rt) = types.runtime.get(&g.field) {
+        if g.nested.is_some() {
+            return Err(EsException::not_supported(format!(
+                "the [nested] option of a [_geo_distance] sort on the runtime field [{}] is not supported yet",
+                g.field
+            )));
+        }
         if rt.ty != es_data::mapping::runtime::RuntimeType::GeoPoint {
             return Err(EsException::illegal_argument(format!(
                 "unable to apply geo distance sort to field [{}] of type [{}]",
@@ -2217,19 +2261,29 @@ fn build_geo_distance(
             )))
         }
     };
-    // nested: validateMissingNestedPath, outside a nested scope
-    if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)).filter(|_| nested_scope.is_none()) {
-        let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
-        if !in_root {
-            return Err(EsException::new(
-                "query_shard_exception",
-                format!("it is mandatory to set the [nested] context on the nested sort field: [{}].", g.field),
-                400,
-            )
-            .with_index(index, uuid));
+    // nested: without a nested sort, validateMissingNestedPath outside a
+    // nested scope (an unmapped field's too: it resolves its nested sort)
+    let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
+    let nested = match &g.nested {
+        None => {
+            if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)).filter(|_| nested_scope.is_none()) {
+                let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
+                if !in_root {
+                    return Err(shard_exception(format!(
+                        "it is mandatory to set the [nested] context on the nested sort field: [{}].",
+                        g.field
+                    )));
+                }
+            }
+            None
         }
-    }
-    let single = mode == Mode::Min && g.unit == es_data::geo::DistanceUnit::METERS.0 && !reverse && points.len() == 1;
+        Some(ns) => {
+            check_nested_max_children(ns, &shard_exception)?;
+            resolve_nested(ns, types, nested_scope, &shard_exception)?
+        }
+    };
+    let single =
+        nested.is_none() && mode == Mode::Min && g.unit == es_data::geo::DistanceUnit::METERS.0 && !reverse && points.len() == 1;
     if single {
         // the LatLonPointSortField constructor checks the point (Lucene's
         // GeoUtils, whatever the validation method)
@@ -2255,7 +2309,7 @@ fn build_geo_distance(
         },
         format: ValueFormat::Raw,
         shortcut: Shortcut::None,
-        nested: None,
+        nested: nested.map(Box::new),
     })
 }
 
@@ -2544,12 +2598,27 @@ impl SortField {
     /// A script sort's values of a segment's hits, in their order: the
     /// leaf script's execute on each (setDocument, with the hit's score
     /// for a script that reads _score); None for any other sort field
-    fn script_values(&self, seg: &SegmentHandle, doc_base: i32, hits: &[&Hit]) -> Result<Option<Vec<SortValue>>, EsException> {
-        let Source::Script { script, ty, .. } = &self.source else {
+    /// With a nested context (`nested`: the leaf's root and inner docs),
+    /// a hit's value comes from its children's (`nested_script_value`).
+    fn script_values(
+        &self,
+        seg: &SegmentHandle,
+        doc_base: i32,
+        hits: &[&Hit],
+        nested: Option<(&[i32], &[i32])>,
+    ) -> Result<Option<Vec<SortValue>>, EsException> {
+        let Source::Script { script, ty, mode, .. } = &self.source else {
             return Ok(None);
         };
         let leaf = script.leaf(seg);
         let mut out = Vec::with_capacity(hits.len());
+        if let Some((roots, inner)) = nested {
+            for h in hits {
+                let local = (h.doc - doc_base) as usize;
+                out.push(self.nested_script_value(&leaf, *ty, *mode, local, nested_children(roots, inner, local), h.score)?);
+            }
+            return Ok(Some(out));
+        }
         for h in hits {
             // the hits carry the unscored scores when the collector does
             // not score (`scripts_read_unscored`)
@@ -2571,6 +2640,64 @@ impl SortField {
             });
         }
         Ok(Some(out))
+    }
+
+    /// A script sort's value of a root document from its children, the
+    /// script run on each (every child has a value): NUMBER through
+    /// DoubleValuesComparatorSource (missing Double.MAX_VALUE), STRING as
+    /// the lowest or highest bytes (missing null).
+    fn nested_script_value(
+        &self,
+        leaf: &crate::script_score::LeafScript<'_>,
+        ty: ScriptSortType,
+        mode: Mode,
+        local: usize,
+        children: &[i32],
+        score: f32,
+    ) -> Result<SortValue, EsException> {
+        let max_children = self.nested.as_ref().map_or(i32::MAX, |n| n.max_children).max(0) as usize;
+        let taken = &children[..children.len().min(max_children)];
+        match ty {
+            ScriptSortType::Number => {
+                if local == 0 || taken.is_empty() {
+                    return Ok(SortValue::Double(f64::MAX));
+                }
+                if mode == Mode::Median {
+                    return Err(EsException::illegal_argument("Unsupported sort mode: MEDIAN"));
+                }
+                let mut values = Vec::with_capacity(taken.len());
+                for &c in taken {
+                    values.push(leaf.sort_value(c, score).map_err(EsException::from_error)?.as_f64().unwrap_or(0.0));
+                }
+                Ok(SortValue::Double(match mode {
+                    Mode::Min => values.iter().fold(f64::INFINITY, |m, v| java_min(m, *v)),
+                    Mode::Max => values.iter().fold(f64::NEG_INFINITY, |m, v| java_max(m, *v)),
+                    Mode::Sum => values.iter().sum(),
+                    _ => values.iter().sum::<f64>() / values.len() as f64,
+                }))
+            }
+            ScriptSortType::String => {
+                let mut picked: Option<Vec<u8>> = None;
+                for &c in taken {
+                    let bytes = match leaf.sort_value(c, score).map_err(EsException::from_error)? {
+                        painless::Value::Str(s) => s.as_bytes().to_vec(),
+                        _ => {
+                            return Err(EsException::not_supported(
+                                "a [_script] sort of type [string] whose script returns null is not supported yet",
+                            ))
+                        }
+                    };
+                    picked = Some(match picked {
+                        Some(p) if (mode == Mode::Max) == (p >= bytes) => p,
+                        _ => bytes,
+                    });
+                }
+                Ok(SortValue::Bytes(picked))
+            }
+            ScriptSortType::Version => Err(EsException::not_supported(
+                "the [nested] option of a [_script] sort of type [version] is not supported yet",
+            )),
+        }
     }
 
     /// The comparator's value of one doc.
@@ -2646,27 +2773,27 @@ impl SortField {
                     // FieldData.replaceMissing
                     return Ok(SortValue::Double(f64::INFINITY));
                 }
-                // GeoUtils.distanceValues: GeoDistance.calculate from each
-                // sort point to each of the doc's points, sorted
-                let mut distances = Vec::with_capacity(stored.len() * points.len());
-                for &v in stored {
-                    let lat = decode_latitude((v >> 32) as i32);
-                    let lon = decode_longitude(v as i32);
-                    for from in points {
-                        let meters = if *plane {
-                            plane_distance(from.lat, from.lon, lat, lon)
-                        } else {
-                            haversin_meters(from.lat, from.lon, lat, lon)
-                        };
-                        // DistanceUnit.convert from METERS
-                        distances.push(if *unit == es_data::geo::DistanceUnit::METERS.0 { meters } else { meters * 1.0 / unit });
-                    }
-                }
-                distances.sort_by(|a, b| java_double_cmp(*a, *b));
-                SortValue::Double(pick_double(&distances, *mode))
+                SortValue::Double(pick_double(&geo_distances(points, *plane, *unit, stored), *mode))
             }
         })
     }
+}
+
+/// GeoUtils.distanceValues: GeoDistance.calculate from each sort point to
+/// each of a doc's points (encoded lat/lon longs), sorted.
+fn geo_distances(points: &[es_data::geo::GeoPoint], plane: bool, unit: f64, stored: &[i64]) -> Vec<f64> {
+    let mut distances = Vec::with_capacity(stored.len() * points.len());
+    for &v in stored {
+        let lat = decode_latitude((v >> 32) as i32);
+        let lon = decode_longitude(v as i32);
+        for from in points {
+            let meters = if plane { plane_distance(from.lat, from.lon, lat, lon) } else { haversin_meters(from.lat, from.lon, lat, lon) };
+            // DistanceUnit.convert from METERS
+            distances.push(if unit == es_data::geo::DistanceUnit::METERS.0 { meters } else { meters * 1.0 / unit });
+        }
+    }
+    distances.sort_by(|a, b| java_double_cmp(*a, *b));
+    distances
 }
 
 /// The inner documents of a root document: those after the root before
@@ -2820,6 +2947,41 @@ impl SortField {
                     (None, _) => None,
                 };
                 SortValue::Bytes(value.or_else(|| missing.clone()))
+            }
+            // the distances of each child with points, missing +Infinity
+            Source::GeoDistance { points, plane, unit, mode, .. } => {
+                if local == 0 {
+                    return Ok(SortValue::Double(f64::INFINITY));
+                }
+                if *mode == Mode::Median {
+                    return Err(EsException::illegal_argument("Unsupported sort mode: MEDIAN"));
+                }
+                let mut child_distances: Vec<Vec<f64>> = Vec::new();
+                for &c in children {
+                    let stored: &[i64] = match data {
+                        LeafData::Numeric(v) => v.get(c as usize).map_or(&[][..], Vec::as_slice),
+                        _ => &[],
+                    };
+                    if stored.is_empty() {
+                        continue;
+                    }
+                    if child_distances.len() as i64 + 1 > max_children {
+                        break;
+                    }
+                    child_distances.push(geo_distances(points, *plane, *unit, stored));
+                }
+                if child_distances.is_empty() {
+                    return Ok(SortValue::Double(f64::INFINITY));
+                }
+                SortValue::Double(match mode {
+                    Mode::Min => child_distances.iter().fold(f64::INFINITY, |m, d| java_min(m, d[0])),
+                    Mode::Max => child_distances.iter().fold(f64::NEG_INFINITY, |m, d| java_max(m, d[d.len() - 1])),
+                    Mode::Sum => child_distances.iter().flatten().sum(),
+                    _ => {
+                        let count = child_distances.iter().map(Vec::len).sum::<usize>();
+                        child_distances.iter().flatten().sum::<f64>() / count as f64
+                    }
+                })
             }
             _ => return Err(EsException::internal("a nested sort on a field without field data values".to_string())),
         })
@@ -3159,8 +3321,15 @@ impl ShardSort {
             let mut docs: Vec<i32> = leaf_hits.iter().map(|h| h.doc - leaf.doc_base).collect();
             docs.sort_unstable();
             let data = self.fields.iter().map(|f| f.load(&mut leaf.seg, field_data, &docs)).collect::<Result<Vec<_>, _>>()?;
-            let scripted =
-                self.fields.iter().map(|f| f.script_values(&leaf.seg, leaf.doc_base, leaf_hits)).collect::<Result<Vec<_>, _>>()?;
+            let scripted = self
+                .fields
+                .iter()
+                .zip(&nested_docs)
+                .map(|(f, n)| {
+                    let nested = n.as_ref().map(|(roots, inner)| (roots[li].as_slice(), inner[li].as_slice()));
+                    f.script_values(&leaf.seg, leaf.doc_base, leaf_hits, nested)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             for (i, h) in leaf_hits.iter().enumerate() {
                 let local = (h.doc - leaf.doc_base) as usize;
                 let mut values = Vec::with_capacity(self.fields.len());
@@ -3618,6 +3787,14 @@ pub fn to_wire(spec: &SortSpec) -> Result<es_transport::search::SortBuilder, EsE
                 "the [nested] option of the sort on [{}] over the transport protocol is not supported yet",
                 f.field
             )))
+        }
+        SortSpec::GeoDistance(g) if g.nested.is_some() => {
+            return Err(EsException::not_supported(
+                "the [nested] option of a [_geo_distance] sort over the transport protocol is not supported yet",
+            ))
+        }
+        SortSpec::Script(s) if s.nested.is_some() => {
+            return Err(EsException::not_supported("the [nested] option of a [_script] sort over the transport protocol is not supported yet"))
         }
         SortSpec::Field(f) => SortBuilder::Field {
             field: f.field.clone(),
